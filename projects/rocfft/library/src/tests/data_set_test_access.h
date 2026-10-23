@@ -70,6 +70,10 @@ struct data_set_test_access
             data_set.precision = data_set_t::precision_unset;
         return data_set;
     }
+    static void set_embedding(data_set_t& layout, const std::vector<size_t>& embedding)
+    {
+        layout.embedding = embedding;
+    }
 };
 
 #endif // DATA_SET_TEST_ACCESS_H
