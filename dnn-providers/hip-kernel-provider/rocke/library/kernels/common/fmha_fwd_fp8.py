@@ -96,6 +96,28 @@ class FmhaFwdFp8Spec:
 _FNUZ_FP8_TARGET_FAMILIES = frozenset({"gfx9_mfma"})
 
 
+def arch_fp8_is_fnuz(arch: str) -> bool:
+    """Whether ``arch`` decodes the fp8 byte as FNUZ rather than OCP e4m3fn.
+
+    The one derivation off :data:`_FNUZ_FP8_TARGET_FAMILIES`. It was previously
+    written out at five independent sites, four of which handed ``arch`` to
+    ``ArchTarget.from_gfx`` raw and so raised ``KeyError`` on the decorated or
+    upper-case string a HIP device query returns (``gfx942:sramecc+:xnack-``,
+    ``GFX942``). Normalising here means every caller takes the same answer for
+    the same device.
+    """
+    from rocke.core.arch import ArchTarget, base_arch_from_target_id
+
+    if not arch or not arch.strip():
+        raise ValueError(
+            "fp8 encoding check needs an explicit arch; the correct encoding "
+            "differs per target (FNUZ on gfx9_mfma, OCP on gfx950) and guessing "
+            "it would defeat the check"
+        )
+    target = ArchTarget.from_gfx(base_arch_from_target_id(arch.strip().lower()))
+    return target.target_family in _FNUZ_FP8_TARGET_FAMILIES
+
+
 def is_valid_spec(spec: FmhaFwdFp8Spec, arch: str = "gfx950") -> Tuple[bool, str]:
     """Return ``(ok, reason)`` for one FP8 FMHA fwd config on ``arch``.
 

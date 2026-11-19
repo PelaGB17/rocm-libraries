@@ -30,6 +30,7 @@ import math
 
 import numpy as np
 import pytest
+from rocke.numeric import storage
 from rocke.numeric.compare import max_abs_error, within_tolerance
 from rocke.runtime.device_array import DeviceArray, host_values
 from rocke.tests.gpu import current_device_arch_in
@@ -49,6 +50,7 @@ from ._dense_numeric_gpu import (
     dense_reference,
     filled,
     first_tile_max,
+    fp8_kv,
     operand,
     paged_cache,
     run_dispatched_paged,
@@ -152,6 +154,7 @@ def _spec(
     bottom_right=False,
     kv_block_size=0,
     block_m=None,
+    use_fp8=False,
 ):
     """The SHIPPED gfx942 dense spec for a cohort row, built through the dispatch
     candidate (``gfx942_dense`` via ``dispatch.attention``) rather than hand-rolled.
@@ -210,6 +213,10 @@ def _spec(
             dtype=dtype,
             sliding_window=sliding_window,
             use_sinks=use_sinks,
+            use_fp8=use_fp8,
+            # gfx942 decodes FNUZ, and the factory gates the declared
+            # encoding, so an fp8 request must say so.
+            fp8_fnuz=use_fp8,
             **(
                 {"layout": "paged", "kv_block_size": kv_block_size}
                 if kv_block_size
@@ -250,6 +257,176 @@ def test_dense_numeric_vs_fp32_sdpa(dtype, d, hq, hkv, persistent, causal):
         f"{dtype} D{d} GQA{hq}/{hkv} {'causal' if causal else 'full'} "
         f"{'persist' if persistent else 'default'}",
     )
+
+
+@requires_gfx942_gpu
+@pytest.mark.gpu
+@pytest.mark.parametrize("dtype", ["bf16", "fp16"])
+@pytest.mark.parametrize("causal,sliding_window", [(True, 0), (True, 128), (False, 0)])
+@pytest.mark.parametrize("d,hq,hkv", [(64, 16, 4), (64, 16, 16), (128, 16, 4)])
+def test_fp8_kv_dequant_numeric_vs_fp32_sdpa(dtype, d, hq, hkv, causal, sliding_window):
+    """fp8 KV-dequant dense on gfx942: FNUZ K/V in, dequantised in the loader.
+
+    The bytes are quantised on the FNUZ grid, not the OCP one the gfx950 lane
+    uses: the dequant lowers to identical IR on both targets but gfx942 decodes
+    the byte with the FNUZ exponent bias, so OCP-quantised bytes come out wrong
+    by a factor of two. This assertion is what confirms that choice on silicon
+    rather than from the ISA docs.
+
+    Both head sizes run, because what fp8 actually refuses is the conflict-free
+    transposed V path (the sync-dequant loader fills the natural [token, dim]
+    V_lds, not V^T), and whether that path is on is a tile choice rather than a
+    head size. The D128 tile dispatch ships here leaves it off.
+
+    The reference attends over the SAME dequantised K/V, so the residual is
+    kernel compute error and not quantisation loss, which is why the budget is
+    the ordinary ``attention_tolerance`` of the compute dtype.
+    """
+    # B=2, not 1: the loader's K/V base carries a bt*seqlen_kv*stride_k term that
+    # is identically zero at B=1, so a wrong per-batch offset would pass.
+    B, S = 2, 512
+    scale = 1.0 / math.sqrt(d)
+    q, (k_fp8, k_scale, k_deq), (v_fp8, v_scale, v_deq) = _fp8_inputs(
+        B, S, S, hq, hkv, d, dtype
+    )
+    assert k_scale != v_scale, "K and V must carry different scales"
+
+    # Through the dispatch factory with use_fp8=True, so this runs the binary
+    # routing actually ships rather than one hand-patched to carry the knob.
+    spec = _spec(
+        dtype, d, hq, hkv, False, causal=causal, batch=B, sq=S,
+        sliding_window=sliding_window, use_fp8=True,
+    )  # fmt: skip
+    assert spec.kv_storage_dtype == "fp8e4m3"
+    ok, why = supports_attention_dense(_as_gfx942_spec(spec), arch="gfx942")
+    assert ok, f"fp8 D{d} {dtype} refused: {why}"
+
+    out = filled((B, S, hq, d), dtype)
+    run_attention_dense_torch(
+        spec=spec, q=q, k=k_fp8, v=v_fp8, out=out, scale=scale,
+        k_scale=k_scale, v_scale=v_scale,
+    )  # fmt: skip
+
+    ref, _ = dense_reference(
+        q, k_deq, v_deq, scale, causal=causal, window=sliding_window
+    )
+    assert_close(
+        out,
+        ref,
+        attention_tolerance(dtype),
+        f"fp8 {dtype} D{d} GQA{hq}/{hkv} causal={causal} swa={sliding_window}",
+    )
+
+
+@requires_gfx942_gpu
+@pytest.mark.gpu
+@pytest.mark.parametrize("dtype", ["bf16", "fp16"])
+def test_fp8_kv_chunked_prefill_numeric_vs_fp32_sdpa(dtype):
+    """fp8 KV under a bottom-right band, which dispatch splits over KV segments.
+
+    Dispatch routes this by default for a chunked-prefill request, so it needs
+    its own case: the band shifts the diagonal and the segment split runs a
+    combine epilogue after the fp8 loader, neither of which the plain causal
+    rows exercise.
+    """
+    # B=2 for the same reason as the dequant lane: the batch term of the
+    # loader's K/V base is dead at B=1.
+    d, hq, hkv, B, SQ, SK = 64, 16, 4, 2, 512, 4096
+    scale = 1.0 / math.sqrt(d)
+    q, (k_fp8, k_scale, k_deq), (v_fp8, v_scale, v_deq) = _fp8_inputs(
+        B, SQ, SK, hq, hkv, d, dtype
+    )
+
+    spec = _spec(
+        dtype, d, hq, hkv, False, batch=B, sq=SQ, sk=SK,
+        bottom_right=True, use_fp8=True,
+    )  # fmt: skip
+    assert spec.kv_storage_dtype == "fp8e4m3" and spec.causal_bottom_right
+    out = filled((B, SQ, hq, d), dtype)
+    run_attention_dense_torch(
+        spec=spec, q=q, k=k_fp8, v=v_fp8, out=out, scale=scale,
+        k_scale=k_scale, v_scale=v_scale,
+    )  # fmt: skip
+
+    ref, _ = dense_reference(q, k_deq, v_deq, scale, causal=True, bottom_right=True)
+    assert_close(
+        out,
+        ref,
+        attention_tolerance(dtype),
+        f"fp8 bottom-right {dtype} segs={spec.kv_segments}",
+    )
+
+
+@requires_gfx942_gpu
+@pytest.mark.gpu
+@pytest.mark.parametrize("dtype", ["bf16", "fp16"])
+def test_fp8_kv_lse_matches_reference_and_leaves_o_unchanged(dtype):
+    """fp8 KV with the LSE output, which dispatch routes for an fp8 request.
+
+    Two claims: the LSE values match an fp32 logsumexp over the dequantised
+    scores, and enabling the output does not perturb O. The second is what
+    catches an epilogue that writes LSE over something O still needs.
+    """
+    d, hq, hkv, B, S = 64, 16, 4, 1, 512
+    scale = 1.0 / math.sqrt(d)
+    q, (k_fp8, k_scale, k_deq), (v_fp8, v_scale, v_deq) = _fp8_inputs(
+        B, S, S, hq, hkv, d, dtype
+    )
+
+    # emit_lse is set on the shipped fp8 spec, the way _lse_spec does it: the
+    # factory takes it from the request rather than as a _spec argument.
+    spec = dataclasses.replace(
+        _as_gfx942_spec(_spec(dtype, d, hq, hkv, False, batch=B, sq=S, use_fp8=True)),
+        emit_lse=True,
+    )
+    assert spec.kv_storage_dtype == "fp8e4m3" and spec.emit_lse
+
+    out = filled((B, S, hq, d), dtype)
+    lse = filled((B, hq, S, 1), "fp32")
+    run_attention_dense_torch(
+        spec=spec, q=q, k=k_fp8, v=v_fp8, out=out, lse=lse, scale=scale,
+        k_scale=k_scale, v_scale=v_scale,
+    )  # fmt: skip
+    off = filled((B, S, hq, d), dtype)
+    run_attention_dense_torch(
+        spec=dataclasses.replace(spec, emit_lse=False),
+        q=q, k=k_fp8, v=v_fp8, out=off, scale=scale,
+        k_scale=k_scale, v_scale=v_scale,
+    )  # fmt: skip
+
+    assert same_values(off, out), "emit_lse changed the O output under fp8 KV"
+
+    # The float64 reference over the SAME dequantised K/V returns the causal
+    # logsumexp in the kernel's [B, Hq, Sq, 1] layout, so the LSE check needs
+    # no second hand-rolled softmax.
+    _, ref_lse = dense_reference(q, k_deq, v_deq, scale, causal=True)
+    assert_close(lse, ref_lse, LSE_TOLERANCE, f"fp8 LSE {dtype}")
+
+
+@requires_gfx942_gpu
+@pytest.mark.gpu
+@pytest.mark.parametrize("dtype", ["bf16", "fp16"])
+def test_fp8_kv_non_fp8_array_is_refused_on_gfx942(dtype):
+    """An fp8 spec handed non-fp8 K/V must raise, not read the bytes as codes.
+
+    The refusal that can be made per array is this one. The OCP-vs-FNUZ choice
+    cannot: rocKE names the 8-bit storage ``"fp8e4m3"`` and not the exponent
+    bias, so a device array of OCP-quantised bytes is indistinguishable from
+    FNUZ-quantised ones. That encoding is gated a layer up, on the request, by
+    ``validate_explicit_fp8_encoding``, and pinned on the CPU lane in
+    ``tests/dispatch/attention/test_review_followups.py``.
+    """
+    d, hq, hkv, B, S = 64, 16, 4, 1, 512
+    rng = np.random.default_rng(0)
+    q = operand(rng, (B, S, hq, d), dtype)
+    kv = operand(rng, (B, S, hkv, d), dtype)
+    out = filled((B, S, hq, d), dtype)
+    spec = _spec(dtype, d, hq, hkv, False, use_fp8=True)
+    with pytest.raises(ValueError, match="FNUZ"):
+        run_attention_dense_torch(
+            spec=spec, q=q, k=kv, v=kv, out=out,
+            scale=1.0 / math.sqrt(d), k_scale=1.0, v_scale=1.0,
+        )  # fmt: skip
 
 
 @requires_gfx942_gpu
@@ -336,6 +513,38 @@ _BOTTOM_RIGHT_COHORT = [
     ("bf16", 64, 16, 4, False, True, 512, 576),
     ("bf16", 64, 16, 4, True, False, 256, 1024),
 ]
+
+
+def _fp8_inputs(B, SQ, SK, hq, hkv, d, dtype, seed=0):
+    """Q and FNUZ-quantised K/V for an fp8 case, chosen so an assertion can fail.
+
+    FNUZ, not OCP: gfx942 decodes the fp8 byte with the FNUZ exponent bias, so
+    bytes quantised on the OCP grid are wrong by a factor of two. Both come
+    back as ``"fp8e4m3"`` device arrays, which is the 8-bit storage name rocKE
+    has -- the grid they were quantised on is this helper's choice, not
+    something the array records.
+
+    Unscaled standard normals for Q and K sharpen the softmax enough that
+    max|O| lands well above the tolerance, so a zero output, a dropped V tile
+    or a swapped scale all fail. It still averages roughly a hundred keys per
+    row (measured effective count, not a few), which is why the claim here is
+    about the magnitude rather than the spread. With the ``* 0.3`` inputs this
+    lane used before, max|O| fell to 0.019 on a bottom-right SQ=512/SK=4096
+    shape, under the old 6e-2 absolute bound, so an all-zero output passed and
+    a dropped V tile moved the result less than the tolerance.
+
+    V is scaled up so its per-tensor fp8 scale differs from K's. Sharing one
+    distribution made k_scale == v_scale, which left a swapped pair invisible.
+
+    Returns ``(q, (codes, scale, dequantised), ...)`` for K then V, where the
+    dequantised values are the K/V the kernel actually attends over, so a
+    reference built on them isolates kernel error from quantisation loss.
+    """
+    rng = np.random.default_rng(seed)
+    q = operand(rng, (B, SQ, hq, d), dtype)
+    k = storage.round_to(rng.standard_normal((B, SK, hkv, d)), dtype)
+    v = storage.round_to(rng.standard_normal((B, SK, hkv, d)) * 4, dtype)
+    return q, fp8_kv(k, dtype, encoding="fnuz"), fp8_kv(v, dtype, encoding="fnuz")
 
 
 @requires_gfx942_gpu

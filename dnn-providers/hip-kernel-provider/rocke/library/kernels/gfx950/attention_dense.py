@@ -99,23 +99,25 @@ from rocke.core.ir import IRBuilder, KernelDef, PtrType, Value, F32, I32, I64, F
 from rocke.helpers.attention import (
     mfma_32x32x16_for_dtype,
     pv32_v_load_paired,
-    dequant_fp8x8_to_dtype,
 )
 from rocke.helpers.attention_arch_caps import attn_arch_caps
 from rocke.helpers.attention_band import is_band_bound_below_i32_far
 from rocke.helpers.schedule import MFMA, VALU, TRANS, DS_READ
 from rocke.helpers.spec import align_up as _align_up
+from kernels.common._attention_fp8_kv_load import issue_fp8_kv_dequant_tile_load
 from kernels.common.attention_dense_spec import (
     AttentionDenseSpec as _AttentionDenseSpecBase,
+    Fp8KvStorageSpecMixin,
     DENSE_TILE_GEOMETRIES,
     INT32_LIMIT,
     attention_dense_cache_key,
     check_dense_scale,
     check_dense_spec_preflight,
+    require_fp8_kv_dtype,
     require_fp8_kv_scale,
-    require_ocp_fp8_kv,
     validate_dense_launch,
 )
+from kernels.common._attention_fp8_kv_load import fp8_kv_chunks_per_thread
 from kernels.common.attention_dense_decode import (
     NONPERSIST_DECODES,
     PERSIST_DECODES,
@@ -208,10 +210,8 @@ _DEFAULT_GFX950_LAYOUT = GFX950_DENSE_LAYOUTS["default"]
 _DEFAULT_LDS_NUM_BUFFERS = 2
 _DEFAULT_LDS_K_ROW_PAD = 8
 
-# KV-cache storage formats this body can dequantize on load. ``None`` keeps the
-# KV at the compute ``dtype`` (2 bytes); ``"fp8e4m3"`` stores K/V as 1-byte
-# float8_e4m3fn in HBM and dequants to bf16/fp16 in the loader.
-_KV_STORAGE_DTYPES = frozenset({"fp8e4m3"})
+# KV-cache storage formats live in KV_STORAGE_DTYPES / Fp8KvStorageSpecMixin
+# (kernels/common/attention_dense_spec.py), shared with gfx942.
 # lds_v_row_pad: bf16 elements of V-row padding for the transposed PV read
 #   (ds_read_b64_tr_b16). The transpose read has a stricter bank pattern than
 #   K's ds_read_b128, so it needs a LARGER pad than the K pad (8): a measured
@@ -271,7 +271,7 @@ check_bias_constants(_MASK_SENTINEL, LOG2E)
 
 
 @dataclass(frozen=True)
-class Gfx950AttentionDenseSpec(_AttentionDenseSpecBase):
+class Gfx950AttentionDenseSpec(Fp8KvStorageSpecMixin, _AttentionDenseSpecBase):
     """gfx950 dense-attention spec and architecture-specific codegen policy."""
 
     lds_v_row_pad: int = _DEFAULT_GFX950_LAYOUT["lds_v_row_pad"]
@@ -294,13 +294,11 @@ class Gfx950AttentionDenseSpec(_AttentionDenseSpecBase):
     use_additive_bias: bool = field(default=False, kw_only=True)
     # KV-cache storage format. None keeps KV at the compute dtype; "fp8e4m3"
     # reads 1-byte fp8 KV and dequants to dtype in the loader (Q stays dtype).
-    # Lives here, not on the shared spec: only this arch's loader decodes fp8.
+    # Declared HERE, not on Fp8KvStorageSpecMixin, which carries only the
+    # behaviour: attention_dense_cache_key walks dataclasses.fields in order,
+    # so moving this field would move every gfx950 spec_hash, fp8 or not.
+    # gfx950 decodes the fp8 byte as OCP e4m3.
     kv_storage_dtype: str | None = field(default=None, kw_only=True)
-
-    @property
-    def kv_elem_bytes(self) -> int:
-        """1 byte per stored K/V element under fp8 KV, else the shared 2."""
-        return 1 if self.kv_storage_dtype == "fp8e4m3" else 2
 
     def _supports_noncausal_window(self) -> bool:
         return True
@@ -414,14 +412,7 @@ class Gfx950AttentionDenseSpec(_AttentionDenseSpecBase):
 
     def __post_init__(self) -> None:
         super().__post_init__()
-        if (
-            self.kv_storage_dtype is not None
-            and self.kv_storage_dtype not in _KV_STORAGE_DTYPES
-        ):
-            raise ValueError(
-                f"kv_storage_dtype must be None or one of "
-                f"{sorted(_KV_STORAGE_DTYPES)}, got {self.kv_storage_dtype}"
-            )
+        self.validate_kv_storage_dtype()
         if self.lds_v_row_pad < 0 or self.lds_v_row_pad % 8 != 0:
             raise ValueError(
                 "lds_v_row_pad must be a non-negative multiple of 8 bf16 "
@@ -684,9 +675,6 @@ class Gfx950AttentionDenseSpec(_AttentionDenseSpecBase):
         # claim an hq/kv -- mirrors _shape_name_parts dropping sq/sk.
         return () if self.runtime_shape else super()._head_name_parts()
 
-    def _kv_storage_name_parts(self) -> tuple[str, ...]:
-        return (f"kv{self.kv_storage_dtype}",) if self.kv_storage_dtype else ()
-
     def _algorithm_name_parts(self) -> tuple[str, ...]:
         parts = list(super()._algorithm_name_parts())
         if self.wide_lds_dma:
@@ -921,18 +909,19 @@ def supports_attention_dense(
     if not ok:
         return False, why
     if spec.kv_storage_dtype is not None:
-        # The fp8 loader streams KV in flat groups of 8 elems per thread, so the
-        # tile element count must divide evenly by threads*8. Without this gate
-        # the loader asserts at codegen (BN*D % (THREADS*8)). threads =
-        # num_waves*64.
-        threads = spec.num_waves * 64
-        if (spec.block_n * spec.head_size) % (threads * 8) != 0:
-            return False, (
-                f"fp8 dense requires block_n*head_size="
-                f"{spec.block_n * spec.head_size} divisible by threads*8="
-                f"{threads * 8} (block_n={spec.block_n}, "
-                f"head_size={spec.head_size}, num_waves={spec.num_waves})"
+        # The fp8 loader streams KV in flat groups of FP8_KV_CHUNK_ELEMS per
+        # thread with no tail guard, so the tile element count must divide
+        # evenly. Ask the loader itself rather than restating its arithmetic:
+        # a second copy of the rule here could drift from the loop that runs,
+        # and its ValueError text already names every term.
+        try:
+            fp8_kv_chunks_per_thread(
+                block_n=spec.block_n,
+                head_size=spec.head_size,
+                threads=spec.num_waves * 64,
             )
+        except ValueError as exc:
+            return False, f"fp8 dense: {exc} (num_waves={spec.num_waves})"
         # fp8 KV dequant feeds a bf16 or fp16 MFMA (the base spec already limits
         # dtype to those two). Sinks on dense are a separate ticket, and the fp8
         # loader has no sink path yet, so gate that combination out here rather
@@ -1782,44 +1771,32 @@ def build_attention_dense(
 
     def _sync_fp8_load(ptr, lds, buf_val, tile_key0, scale_p, packed_k):
         """Aligned fp8 KV: flat n=8 global load -> unfused-scale dequant -> bf16 LDS
-        store, into the same K_lds/V_lds layout the bf16 path fills. The global
-        load is unbounded, so OOB keys are clamped below (the pipeline
-        over-prefetches one tile past the last consumed KV tile)."""
-        total = BN * D
-        assert total % (THREADS * 8) == 0, (
-            f"fp8 sync loader: BN*D={total} must be divisible by THREADS*8="
-            f"{THREADS * 8}"
+        store, into the same K_lds/V_lds layout the bf16 path fills.
+
+        The loop itself is the shared loader in
+        ``kernels.common._attention_fp8_kv_load``; this closure only binds the
+        tile geometry and the addressing this kernel captures. The OOB clamp,
+        the per-chunk ``_stride_k()`` call (runtime-shape cache-key safety) and
+        the emission order all live with the helper, so the gfx942 dense call
+        site cannot drift from this one."""
+        issue_fp8_kv_dequant_tile_load(
+            b,
+            ptr=ptr,
+            lds=lds,
+            buf_val=buf_val,
+            tile_key0=tile_key0,
+            scale=scale_p,
+            kv_base=k_base,
+            kv_row_stride=_stride_k,
+            seqlen_kv=seqlen_kv_p,
+            tid=tid,
+            threads=THREADS,
+            block_n=BN,
+            head_size=D,
+            kv_dtype=kv_dtype,
+            dtype=dtype,
+            packed_group=K_GROUP if packed_k else 1,
         )
-        for it in range(total // (THREADS * 8)):
-            e0 = b.mul(b.add(b.const_i32(it * THREADS), tid), b.const_i32(8))
-            key = b.div(e0, b.const_i32(D))
-            d0 = b.mod(e0, b.const_i32(D))
-            # The software pipeline prefetches tile j+1 at the end of iter j; on the
-            # last iteration that tile can fall past seqlen_kv (its data is never
-            # consumed). Clamp OOB keys to row 0 so the unbounded global load stays
-            # in-bounds instead of faulting -- the bf16 path gets this for free from
-            # its bounds-checked buffer resource.
-            kv_row = b.add(tile_key0, key)
-            kv_row = b.select(b.cmp_lt(kv_row, seqlen_kv_p), kv_row, b.const_i32(0))
-            # _stride_k(), not the baked constant: on the runtime-shape path the
-            # head counts are kernargs, so two specs differing only in heads share
-            # a cache key and a symbol. Baking Hkv*D here made them lower to
-            # different IR under that one key, and the launcher cache then served
-            # whichever fp8 binary compiled first to both.
-            addr = b.add(
-                b.add(k_base, b.mul(kv_row, _stride_k())),
-                d0,
-            )
-            deq = dequant_fp8x8_to_dtype(
-                b, b.global_load_vN(ptr, addr, kv_dtype, 8), scale_p, dtype
-            )
-            if packed_k:
-                row = b.div(key, b.const_i32(K_GROUP))
-                col = b.add(b.mul(b.mod(key, b.const_i32(K_GROUP)), b.const_i32(D)), d0)
-            else:
-                row = key
-                col = d0
-            b.smem_store_vN(lds, [buf_val, row, col], deq, 8)
 
     def load_tile(buf_val, tile_idx):
         tk0 = b.mul(tile_idx, b.const_i32(BN))
@@ -4662,11 +4639,19 @@ def run_attention_dense_torch(
         # Validate here too, not only in the dispatch binding: direct callers of
         # this runner bypass that guard. Both call the same checker, so the two
         # entry points cannot drift apart.
-        require_ocp_fp8_kv((("k", k), ("v", v)))
+        require_fp8_kv_dtype((("k", k), ("v", v)), arch=arch)
         # Same checker the dispatch binding uses, so a direct caller of this
         # runner gets the identical refusal rather than a second wording.
         for name, s in (("k_scale", k_scale), ("v_scale", v_scale)):
             require_fp8_kv_scale(name, s, "fp8 dense")
+    elif k_scale is not None or v_scale is not None:
+        # A bf16 spec has no scale kernargs to pack these into, so dropping them
+        # silently would hide the caller's mistake. gfx942 refuses the same way.
+        raise ValueError(
+            "k_scale / v_scale are fp8-KV arguments but spec.kv_storage_dtype is "
+            f"{spec.kv_storage_dtype!r}; the kernel has no scale kernargs to pack "
+            "them into"
+        )
     if spec.varlen and (cu_seqlens_q is None or cu_seqlens_kv is None):
         raise ValueError(
             "varlen=True requires cu_seqlens_q and cu_seqlens_kv (int32 [batch+1]); "

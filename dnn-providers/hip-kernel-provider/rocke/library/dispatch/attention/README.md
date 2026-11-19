@@ -115,7 +115,7 @@ the pinned spec does not change. The binding (`bind_dense_attention_torch`) hand
 tensor views, in logical `[B, S, H, D]` order, to `run_attention_dense_torch`, which
 launches the layouts `admit_dense_launch_strides` accepts and raises `ValueError` with
 the decline reason for any other. A request with `use_attn_bias=True` needs packed
-Q, K, V and O.
+Q, K, V and O, and so does one with `use_fp8=True`.
 
 ## Tuning knob space
 

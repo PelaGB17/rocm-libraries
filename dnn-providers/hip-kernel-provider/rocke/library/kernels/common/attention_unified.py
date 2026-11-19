@@ -556,20 +556,17 @@ def _reject_fp8_format_arch_mismatch(
 ) -> Optional[Tuple[bool, str]]:
     if not problem.use_fp8:
         return None
-    from rocke.core.arch import ArchTarget
-
-    from .fmha_fwd_fp8 import _FNUZ_FP8_TARGET_FAMILIES
+    from .fmha_fwd_fp8 import arch_fp8_is_fnuz
 
     try:
-        target = ArchTarget.from_gfx(arch)
+        arch_is_fnuz = arch_fp8_is_fnuz(arch)
     except KeyError as e:
         return False, str(e)
-    arch_is_fnuz = target.target_family in _FNUZ_FP8_TARGET_FAMILIES
     if problem.fp8_fnuz != arch_is_fnuz:
         native = "e4m3fnuz/e5m2fnuz" if arch_is_fnuz else "OCP e4m3fn/e5m2"
         declared = "fnuz" if problem.fp8_fnuz else "OCP"
         return False, (
-            f"fp8 K/V on {arch} (target_family={target.target_family!r}) "
+            f"fp8 K/V on {arch} "
             f"decodes as {native}, but the problem declares {declared}-quantised "
             f"K/V (fp8_fnuz={problem.fp8_fnuz}); the mismatch would silently "
             f"mis-decode K/V. Quantise K/V to the arch-native format and set "

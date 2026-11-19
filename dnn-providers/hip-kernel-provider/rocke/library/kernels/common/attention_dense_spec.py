@@ -589,14 +589,123 @@ class AttentionDenseSpec:
         return kernel_name_join(*parts)
 
 
-#: The one element type an fp8 KV loader decodes. The K/V pointers are declared
-#: OCP fp8e4m3, so a bf16 or FNUZ (``fp8e4m3fnuz``) array is read as OCP and
-#: silently produces wrong output.
+#: KV-cache storage formats a dense spec may declare. ``None`` (the default)
+#: keeps KV at the compute dtype. Shared by every arch's dense spec so the two
+#: ``__post_init__`` validations cannot admit different sets.
+KV_STORAGE_DTYPES = frozenset({"fp8e4m3"})
+
+
+@dataclass(frozen=True)
+class Fp8KvStorageSpecMixin:
+    """The fp8 KV-cache storage knob, shared by the arch dense specs.
+
+    ``None`` keeps K/V at the compute dtype. ``"fp8e4m3"`` reads 1-byte fp8 K/V
+    and dequantises to the compute dtype in the loader, leaving Q alone. The
+    *encoding* of that byte is the target's native e4m3, FNUZ on the
+    ``gfx9_mfma`` family and OCP on gfx950, and is checked on the host by
+    :func:`require_fp8_kv_dtype`.
+
+    Mixed into each arch spec rather than folded into the shared base, because
+    the base is the class the C++ engine mirrors and only an arch's own loader
+    decodes fp8. List it BEFORE the base in the bases so these definitions win,
+    and call :meth:`validate_kv_storage_dtype` from the arch's ``__post_init__``:
+    the mixin deliberately defines no ``__post_init__`` of its own, so it cannot
+    silently swallow or reorder an arch's validation.
+
+    Behaviour only: the ``kv_storage_dtype`` FIELD stays declared on each arch
+    spec, and this mixin must never declare one. ``attention_dense_cache_key``
+    builds an ORDERED tuple over ``dataclasses.fields``, so a field declared
+    here would sort ahead of the arch's own fields and move every gfx950
+    ``spec_hash`` -- including the non-fp8 ones -- while changing no value.
+    ``TestGfx950ScalarKnobGates`` pins those hashes and is what catches it.
+    """
+
+    @property
+    def kv_elem_bytes(self) -> int:
+        """1 byte per stored K/V element under fp8 KV, else the shared 2."""
+        return 1 if self.kv_storage_dtype == "fp8e4m3" else 2
+
+    def validate_kv_storage_dtype(self) -> None:
+        """Reject a storage format no loader implements."""
+        if (
+            self.kv_storage_dtype is not None
+            and self.kv_storage_dtype not in KV_STORAGE_DTYPES
+        ):
+            raise ValueError(
+                f"kv_storage_dtype must be None or one of "
+                f"{sorted(KV_STORAGE_DTYPES)}, got {self.kv_storage_dtype}"
+            )
+
+    def _kv_storage_name_parts(self) -> tuple[str, ...]:
+        # fp8 KV changes the emitted loader, so it must split the symbol:
+        # without this an fp8 and a bf16 spec at one shape share a kernel name.
+        return (f"kv{self.kv_storage_dtype}",) if self.kv_storage_dtype else ()
+
+
+#: The two e4m3 encodings an fp8 KV loader can be handed, in rocKE's own dtype
+#: names (``rocke.runtime.device_array.array_info`` reports these). gfx950
+#: decodes the byte as OCP, the gfx9_mfma family as FNUZ.
 OCP_FP8_KV_DTYPE = "fp8e4m3"
+FNUZ_FP8_KV_DTYPE = "fp8e4m3fnuz"
+
+#: ``str(torch.float8_e4m3fn)``. ``torch_interop._TORCH_ELEMENT_TYPE`` folds this
+#: onto :data:`OCP_FP8_KV_DTYPE`, the 8-bit storage name a rocKE device array also
+#: carries, so ``array_info`` alone cannot tell a positive OCP claim from encoding
+#: agnostic bytes. The raw torch dtype string can.
+OCP_FP8_TORCH_DTYPE = "torch.float8_e4m3fn"
 
 
-def require_ocp_fp8_kv(named_arrays) -> None:
-    """Raise unless every ``(name, array)`` is OCP fp8 K/V.
+def declares_ocp_fp8(array) -> bool:
+    """True when ``array`` NAMES the OCP e4m3 encoding, as only a torch tensor can.
+
+    A rocKE ``DeviceArray`` / ``HostArray`` of the same bytes is ``"fp8e4m3"``,
+    which says 8-bit e4m3 storage and nothing about the exponent bias, so it is
+    not a claim and this returns False for it.
+    """
+    return str(getattr(array, "dtype", "")) == OCP_FP8_TORCH_DTYPE
+
+
+def fp8_kv_dtypes_for_arch(arch: str) -> tuple[str, ...]:
+    """The e4m3 dtype names an fp8 KV loader accepts on ``arch``.
+
+    The dequant chain the loaders emit (``cvt_pk_f32_fp8x4``) is *identical IR*
+    on every target, but the hardware decodes the byte as its own native fp8
+    format: e4m3fnuz (bias 8, no inf, a single NaN at 0x80, no -0) on the
+    ``gfx9_mfma`` family, OCP e4m3fn (bias 7, no inf either -- the "fn" is
+    finite -- with NaN at 0x7f/0xff) on gfx950 and gfx11. Handing a kernel the
+    other encoding is not an error the kernel can detect -- it silently decodes
+    to different numbers -- so the dtype is checked on the host instead. The
+    max-magnitude byte makes the gap concrete: 0x7f is 240 under FNUZ and NaN
+    under OCP.
+
+    ``fmha_fwd_fp8.arch_fp8_is_fnuz`` is the one derivation off
+    ``_FNUZ_FP8_TARGET_FAMILIES``, shared with ``is_valid_spec``,
+    ``attention_unified._reject_fp8_format_arch_mismatch``,
+    ``dispatch.attention.tuning_specs.validate_explicit_fp8_encoding`` and the
+    fp8 decode benchmarks, so every caller normalises the arch string the same
+    way. See the G3 note in ``kernels.common.fmha_fwd_fp8`` for the full
+    statement.
+
+    Why a FNUZ arch takes *two* names and an OCP arch takes one: the encodings
+    share a bit layout, and rocKE only names the FNUZ one. ``"fp8e4m3"`` is the
+    8-bit e4m3 *storage* type -- what a ``DeviceArray`` carries, and what
+    ``torch.float8_e4m3fn`` maps to (``torch_interop._TORCH_ELEMENT_TYPE``) --
+    so it makes no claim about which bias the bytes were quantised with. A
+    FNUZ target therefore accepts it and decodes it as FNUZ, which is the only
+    thing the hardware can do. ``"fp8e4m3fnuz"`` is a *positive* claim of the
+    FNUZ encoding that only a torch tensor can make, so an OCP target refuses
+    it. The encoding the caller actually intends is gated a layer up, on the
+    request, by ``dispatch.attention.tuning_specs.validate_explicit_fp8_encoding``.
+    """
+    from .fmha_fwd_fp8 import arch_fp8_is_fnuz
+
+    if arch_fp8_is_fnuz(arch):
+        return (OCP_FP8_KV_DTYPE, FNUZ_FP8_KV_DTYPE)
+    return (OCP_FP8_KV_DTYPE,)
+
+
+def require_fp8_kv_dtype(named_arrays, *, arch: str) -> None:
+    """Raise unless every ``(name, array)`` carries ``arch``'s native fp8 e4m3.
 
     The single home of the fp8 K/V dtype rule. It lives beside
     :attr:`AttentionDenseSpec.kv_elem_bytes`, which is what makes the rule
@@ -604,16 +713,42 @@ def require_ocp_fp8_kv(named_arrays) -> None:
     instead of two. ``kernels`` may not import ``dispatch``, so a checker that
     both layers share has to live here. Each array is anything
     :func:`rocke.runtime.device_array.array_info` describes.
+
+    Parametrised by ``arch`` rather than pinned to OCP: gfx950 dense decodes
+    the byte as OCP and gfx942 dense decodes it as FNUZ, and a second copy of
+    the rule for the second arch is how the two wordings drift. What each arch
+    accepts, and why the FNUZ list is the longer one, is
+    :func:`fp8_kv_dtypes_for_arch`. A non-fp8 array (bf16, fp16) is refused
+    either way: its bytes would be read as fp8 codes and silently produce
+    wrong output.
+
+    A torch tensor NAMES its encoding even where ``array_info`` folds the OCP
+    spelling onto the storage name, so :func:`declares_ocp_fp8` reads it back
+    and a FNUZ target refuses it. Accepting it would halve every value, and
+    OCP ``-0`` (0x80) is the FNUZ NaN, so one such key poisons every row that
+    attends to it.
     """
     from rocke.runtime.device_array import array_info
 
+    accepted = fp8_kv_dtypes_for_arch(arch)
+    label = "FNUZ" if FNUZ_FP8_KV_DTYPE in accepted else "OCP"
     for name, array in named_arrays:
-        dtype = array_info(array).dtype
-        if dtype != OCP_FP8_KV_DTYPE:
+        if label == "FNUZ" and declares_ocp_fp8(array):
             raise ValueError(
-                f"fp8 dense expects OCP fp8 {name} ({OCP_FP8_KV_DTYPE}), got "
-                f"{dtype!r}; a bf16 or FNUZ array is read as OCP fp8 and "
-                "silently produces wrong output"
+                f"fp8 dense on {arch} expects FNUZ fp8 {name}, got a torch "
+                f"{OCP_FP8_TORCH_DTYPE!r} tensor, which names the OCP "
+                f"encoding; {arch} decodes the byte as FNUZ, which halves "
+                "every value and reads OCP -0 (0x80) as NaN. Quantise K/V on "
+                "the FNUZ grid, or pass the bytes as a rocKE device array, "
+                "which names the 8-bit storage and claims no encoding"
+            )
+        dtype = array_info(array).dtype
+        if dtype not in accepted:
+            raise ValueError(
+                f"fp8 dense on {arch} expects {label} fp8 {name} "
+                f"({' or '.join(accepted)}), got {dtype!r}; {arch} decodes the "
+                f"fp8 byte as {label}, so a non-fp8 array or the other e4m3 "
+                f"encoding is read as {label} and silently produces wrong output"
             )
 
 
@@ -836,7 +971,7 @@ def _launch_shape(
 def require_fp8_kv_scale(name: str, value, label: str) -> float:
     """Return one per-tensor fp8 dequant scale as a float, or raise.
 
-    The companion of :func:`require_ocp_fp8_kv`, and the single home of the
+    The companion of :func:`require_fp8_kv_dtype`, and the single home of the
     missing-scale rule. Both the dispatch binding and the runner enforce it, so
     it lives here for the same reason the dtype rule does: ``kernels`` may not
     import ``dispatch``. Defaulting a missing scale to 1.0 would silently
@@ -889,11 +1024,19 @@ def attention_dense_cache_key(spec: AttentionDenseSpec, *, arch: str) -> tuple:
             return spec.resolved_nonpersist_decode
         return getattr(spec, name)
 
+    # Fields the spec says to drop while unset. A field added to an arch that
+    # did not have it would otherwise append a pair to this ordered tuple and
+    # move every existing key on that arch, including the ones that never set
+    # it. An arch that already carries the field must NOT list it here, or its
+    # keys move instead: see Gfx942AttentionDenseSpec.cache_key_omitted_when_unset.
+    omit_unset = frozenset(getattr(spec, "cache_key_omitted_when_unset", ()))
+
     rest = tuple(
         (f.name, _value(f.name))
         for f in _dataclass_fields(spec)
         if f.name not in skip
         and not (f.name in DEFAULT_OFF_DENSE_OPTIONS and _value(f.name) is False)
+        and not (f.name in omit_unset and _value(f.name) is None)
     )
     return (arch, type(spec), rest)
 
