@@ -286,7 +286,7 @@ def test_every_tile_matches_default_wgm(n0, n1, wgm, wgmxcc, persistent):
 @pytest.mark.parametrize("persistent", [False, True])
 @pytest.mark.parametrize("rcpError", [-2.0 ** -20, 2.0 ** -20])
 def test_large_grids_and_wgm(persistent, rcpError):
-    """Wide WGM, large grids, and a v_rcp_f64 that is off by 2^-20 either way."""
+    """Wide WGM, large grids, and a v_rcp_f32 that is off by 2^-20 either way."""
     rng = random.Random(1151)
     for _ in range(40):
         n0, n1 = rng.randint(1, 4096), rng.randint(1, 4096)
