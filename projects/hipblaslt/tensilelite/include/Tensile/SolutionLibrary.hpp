@@ -29,6 +29,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <Tensile/Tensile.hpp>
@@ -44,6 +45,75 @@ namespace TensileLite
  *
  * \copydoc TensileLite::SolutionLibrary
  */
+
+    /**
+     * Start a query's match record on a problem type that keeps one, such as
+     * ContractionProblemGemm; do nothing for any other.
+     *
+     * @param problem The query's problem.
+     * @return Nothing.
+     * @throws Nothing.
+     */
+    template <typename MyProblem>
+    void clearQueryMatches(MyProblem const& problem)
+    {
+        if constexpr(requires { problem.clearQueryMatches(); })
+            problem.clearQueryMatches();
+    }
+
+    /**
+     * Record on a problem type that keeps one how its query matched the
+     * solution at `index`; do nothing for any other.
+     *
+     * @param problem The query's problem.
+     * @param index   The solution's index.
+     * @param tag     How a row matched it.
+     * @return Nothing.
+     * @throws Nothing beyond allocation failure.
+     */
+    template <typename MyProblem, typename Tag>
+    void recordQueryMatch(MyProblem const& problem, int index, Tag tag)
+    {
+        if constexpr(requires { problem.recordQueryMatch(index, tag); })
+            problem.recordQueryMatch(index, tag);
+    }
+
+    /**
+     * The matches a problem type that keeps them recorded for its last query,
+     * as recordQueryMatch wrote them; empty for any other.
+     *
+     * @param problem The query's problem.
+     * @return A copy of the matches.
+     * @throws Nothing beyond allocation failure.
+     */
+    template <typename MyProblem>
+    auto queryMatchesOf(MyProblem const& problem)
+    {
+        if constexpr(requires { problem.queryMatches(); })
+            return problem.queryMatches();
+        else
+            return std::vector<std::pair<int, int>>{};
+    }
+
+    template <typename MyProblem>
+    using QueryMatches = decltype(queryMatchesOf(std::declval<MyProblem const&>()));
+
+    /**
+     * Record saved matches again, for a cached result that skips the query
+     * that recorded them.
+     *
+     * @param problem The query's problem.
+     * @param matches What queryMatchesOf returned for the query that filled
+     *                the cache.
+     * @return Nothing.
+     * @throws Nothing beyond allocation failure.
+     */
+    template <typename MyProblem>
+    void replayQueryMatches(MyProblem const& problem, QueryMatches<MyProblem> const& matches)
+    {
+        for(auto const& [index, tag] : matches)
+            recordQueryMatch(problem, index, tag);
+    }
 
     enum class SolutionLibrarySearchType
     {

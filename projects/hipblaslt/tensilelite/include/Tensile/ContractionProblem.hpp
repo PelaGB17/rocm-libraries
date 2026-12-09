@@ -26,6 +26,10 @@
 
 #pragma once
 
+#include <optional>
+#include <utility>
+#include <vector>
+
 #include <Tensile/Activation.hpp>
 #include <Tensile/KernelLanguageTypes.hpp>
 #include <Tensile/PerformanceMetricTypes.hpp>
@@ -1764,7 +1768,50 @@ namespace TensileLite
                                  std::vector<rocisa::DataType> const& gateResidualDataTypeWhiteList
                                  = std::vector<rocisa::DataType>());
 
+        /**
+         * Forget what the last library query given this problem matched. A
+         * master library calls it at the start of each query.
+         */
+        void clearQueryMatches() const
+        {
+            m_queryMatches.clear();
+        }
+
+        /**
+         * Record how a query given this problem matched the solution at
+         * `index`. The query writes it on its own problem, so concurrent
+         * queries, each with its own problem, cannot see each other's.
+         */
+        void recordQueryMatch(int index, SolutionMatchingTag tag) const
+        {
+            for(auto& match : m_queryMatches)
+                if(match.first == index)
+                {
+                    match.second = tag;
+                    return;
+                }
+            m_queryMatches.emplace_back(index, tag);
+        }
+
+        /** How the last query given this problem matched the solution at `index`. */
+        std::optional<SolutionMatchingTag> queryMatchOf(int index) const
+        {
+            for(auto const& match : m_queryMatches)
+                if(match.first == index)
+                    return match.second;
+            return std::nullopt;
+        }
+
+        /** Every match the last query given this problem recorded. */
+        std::vector<std::pair<int, SolutionMatchingTag>> const& queryMatches() const
+        {
+            return m_queryMatches;
+        }
+
     private:
+        // Written by queries on a const problem; see recordQueryMatch.
+        mutable std::vector<std::pair<int, SolutionMatchingTag>> m_queryMatches;
+
         TensorOps m_aOps;
         TensorOps m_bOps;
         TensorOps m_cOps;

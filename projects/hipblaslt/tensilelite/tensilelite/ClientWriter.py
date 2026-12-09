@@ -32,6 +32,7 @@ import time
 from pathlib import Path
 from enum import Enum
 from glob import glob
+from typing import Any, List
 
 from .SolutionStructs.Problem import ProblemType, ProblemSizesMock, ProblemSizesMockDummy
 from .SolutionStructs import ActivationArgs, BiasTypeArgs, FactorDimArgs, GateTypeArgs
@@ -1032,7 +1033,8 @@ def writeClientConfig(
     else:
       filename = os.path.join(sourceDir, "%s.ini"%configBase)
 
-    if len(newLibrary.solutions)==0:
+    librarySolutionList = librarySolutions(newLibrary)
+    if not librarySolutionList:
       raise RuntimeError ("No valid solutions found")
 
     resultsFileName = None
@@ -1042,10 +1044,29 @@ def writeClientConfig(
       else:
         resultsFileName = os.path.join(stepBaseDir, "../Data", stepName+".csv")
 
-    newSolution = next(iter(newLibrary.solutions.values()))
+    newSolution = librarySolutionList[0]
     writeClientConfigIni(forBenchmark, problemSizes, biasTypeArgs, factorDimArgs, activationArgs, icacheFlushArgs, newSolution.problemType, sourceDir, codeObjectFiles, resultsFileName, filename, deviceId, gfxName, libraryFile, gateTypeArgs, probSolMap)
 
     return filename
+
+def librarySolutions(library) -> List[Any]:
+  """The solutions of a master library, including those of its lazy shards.
+
+  A lazy master holds none itself: each placeholder's shard holds its own.
+
+  Args:
+    library: A MasterSolutionLibrary.
+
+  Returns:
+    Its solutions, then those of each shard.
+
+  Raises:
+    None.
+  """
+  rv = list(library.solutions.values())
+  for shard in getattr(library, "lazyLibraries", {}).values():
+    rv.extend(shard.solutions.values())
+  return rv
 
 def CreateBenchmarkClientParametersForSizes(libraryRootPath, problemSizes, dataFilePath, configFile, deviceId, gfxName, problemTypeDict=None, archs=None):
 
