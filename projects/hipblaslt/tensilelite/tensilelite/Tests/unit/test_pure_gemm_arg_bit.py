@@ -101,6 +101,17 @@ def _capability(monkeypatch, value):
 # getUniqueNamePrefix labels end in a random 16-character suffix.
 _UNIQUE = re.compile(r"(?<=_)[A-Za-z0-9]{16}(?=_|:|$|\s)")
 
+# s_prefetch_inst_pc_rel <byte-offset>, null, <cache-line count> is scalar
+# instruction prefetch (gfx1250 HasScalarInstPrefetch). Both operands are
+# layout-derived: the offset is the distance to the prefetched block and the
+# count is ceil(remaining-bytes / cache-line). Adding the pure-gemm bit code
+# legitimately lengthens the kernel, so the LAST prefetch's byte span can tip a
+# cache-line boundary (e.g. count 22 -> 23) even though the bit "only adds code".
+# That is not what this test asserts, so canonicalize both operands to keep the
+# string diff on real instruction changes. Local to this gfx1250-only test; it
+# does not touch shared codegen, so non-gfx1250 projects are unaffected.
+_PREFETCH = re.compile(r"(s_prefetch_inst_pc_rel)\s+-?\d+\s*,\s*null\s*,\s*\d+")
+
 
 def _code(asm):
     """Instruction / label lines without comments, metadata and unique-label suffixes."""
@@ -109,7 +120,9 @@ def _code(asm):
         line = line.split("//")[0].strip()
         if not line or line.startswith((".", "/*", "*")):
             continue
-        out.append(_UNIQUE.sub("U", line))
+        line = _UNIQUE.sub("U", line)
+        line = _PREFETCH.sub(r"\1 OFF, null, N", line)
+        out.append(line)
     return out
 
 
