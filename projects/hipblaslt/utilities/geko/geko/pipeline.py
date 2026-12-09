@@ -19,6 +19,7 @@ Public entry points:
 
 from __future__ import annotations
 
+import hashlib
 import shutil
 from pathlib import Path
 from typing import Any, List, Mapping, Sequence
@@ -27,7 +28,7 @@ import pandas as pd
 
 from geko import bench, library, logger, optim, search, _set_log_level
 from geko.config_generator.load_input_config import gemm_configs_from_gemm_dataframe, validate_mx_arch_support
-from geko.bench.utils import update_lib_source
+from geko.bench.utils import is_built_custom_library, update_lib_source
 from geko.config_generator.constants import VALID_BACKENDS
 from geko.constants import SUPPORTED_ARCH, canonical_arch
 from geko.library.uid_uniqueness import require_solution_id_gen
@@ -166,6 +167,74 @@ def run_bench(
     return 0
 
 
+def _source_fingerprint(src: Path) -> str:
+    """Fingerprint the files of a library source directory.
+
+    Args:
+        src: The source directory.
+
+    Returns:
+        The SHA-256 of the relative path and contents of every file, in path order.
+
+    Raises:
+        OSError: If a file cannot be read.
+    """
+    digest = hashlib.sha256()
+    for path in sorted(p for p in src.rglob("*") if p.is_file()):
+        digest.update(path.relative_to(src).as_posix().encode())
+        digest.update(b"\0")
+        digest.update(path.read_bytes())
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def _build_reference_library(
+    hipblaslt_path: Path, src: Path, ref_dir: Path, workdir: Path, log_file: Path
+) -> Path:
+    """Build the reference custom library, or reuse the one built from the same source.
+
+    A rebuild can assign other SolutionUIDs to the solutions whose logic stores
+    none, so the summarize and search results cached against an earlier build
+    are deleted before rebuilding.
+
+    Args:
+        hipblaslt_path: hipBLASLt checkout root.
+        src: The reference library's logic directory.
+        ref_dir: Output directory of the reference build.
+        workdir: The run's working directory, which holds the caches.
+        log_file: The workload file, whose stem names the summarize output.
+
+    Returns:
+        The reference build's ``MatchTable.yaml``.
+
+    Raises:
+        FileNotFoundError: If the build writes no ``MatchTable.yaml``.
+    """
+    stamp = workdir / "ref_build.source"
+    fingerprint = _source_fingerprint(src)
+    built_match_table = ref_dir / "MatchTable.yaml"
+    if (
+        stamp.is_file()
+        and stamp.read_text() == fingerprint
+        and built_match_table.is_file()
+        and is_built_custom_library(ref_dir)
+    ):
+        logger.info(f"Reusing reference custom library '{ref_dir}', built from the same source")
+        return built_match_table
+
+    stamp.unlink(missing_ok=True)
+    (workdir / (log_file.stem + ".out")).unlink(missing_ok=True)
+    shutil.rmtree(workdir / "search", ignore_errors=True)
+    logger.info(f"Building reference custom library from '{src}' into '{ref_dir}'")
+    library.operations.create(hipblaslt_path, src, ref_dir)
+    if not built_match_table.is_file():
+        raise FileNotFoundError(
+            f"Expected MatchTable.yaml in '{ref_dir}' after building reference custom library"
+        )
+    stamp.write_text(fingerprint)
+    return built_match_table
+
+
 def run_search(
     hipblaslt_path: str,
     log_file: str,
@@ -245,20 +314,12 @@ def run_search(
         if not custom_lib_src.is_dir():
             raise FileNotFoundError(f"custom_lib_src not found: '{custom_lib_src}'")
 
-        logger.info(
-            f"Building reference custom library from '{custom_lib_src}' into '{ref_custom_lib_dir}'"
+        built_match_table = _build_reference_library(
+            hipblaslt_path, custom_lib_src, ref_custom_lib_dir, workdir, Path(log_file)
         )
-        library.operations.create(hipblaslt_path, custom_lib_src, ref_custom_lib_dir)
-
-        cwd_match_table = Path.cwd() / "MatchTable.yaml"
-        if not cwd_match_table.is_file():
-            raise FileNotFoundError(
-                f"Expected MatchTable.yaml in current working directory '{Path.cwd()}' "
-                "after building reference custom library"
-            )
 
         match_table_path = workdir / "ref_matchtable.yaml"
-        shutil.copyfile(cwd_match_table, match_table_path)
+        shutil.copyfile(built_match_table, match_table_path)
         logger.info(f"Copied reference MatchTable to '{match_table_path}'")
 
     summary_df, uniq_df = bench.log.summarize(
@@ -272,6 +333,7 @@ def run_search(
         custom_lib_dir=ref_custom_lib_dir,
         force_benchmark=True,
         adaptive=False,  # fast probe to rank GEMMs, not an accurate measurement
+        match_table_path=match_table_path,
     )
     if uniq_df.empty:
         logger.warning("No GEMM operations found after filtering. Consider lowering keep_thr")

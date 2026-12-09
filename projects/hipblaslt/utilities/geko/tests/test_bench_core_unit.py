@@ -93,6 +93,80 @@ def test_run_cache_hit_returns_parsed_output(monkeypatch: pytest.MonkeyPatch, tm
     assert called["parse"] == 1
 
 
+@pytest.mark.parametrize("require_uids, reruns", [(False, False), (True, True)])
+def test_run_cache_without_uids_reruns_only_when_uids_are_required(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, require_uids: bool, reruns: bool
+) -> None:
+    """A cached output that records no SolutionUID is rerun when the caller needs UIDs.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+        tmp_path: Pytest temporary-directory fixture.
+        require_uids: Whether the caller requires UIDs.
+        reruns: Whether the bench is expected to run again.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the bench runs, or does not, against the expectation.
+    """
+    hip = tmp_path / "hip"
+    (hip / "build/release/clients").mkdir(parents=True)
+    bench_file = tmp_path / "bench.yaml"
+    bench_file.write_text("[]\n")
+    out_file = tmp_path / "bench.out"
+    ran = []
+    monkeypatch.setattr(bcore, "verify_output", lambda *_a, **_k: True)
+    monkeypatch.setattr(
+        bcore,
+        "parse_benchmark_output",
+        lambda _p: pd.DataFrame([{"us": 1.0, **({"solutionUid": "0u7"} if ran else {})}]),
+    )
+    monkeypatch.setattr(bcore.subprocess, "run", lambda *_a, **_k: ran.append(True))
+
+    out = bcore.run(hip, bench_file, out_file, cache=True, require_uids=require_uids)
+
+    assert bool(ran) is reruns
+    assert ("solutionUid" in out.columns) is reruns
+
+
+@pytest.mark.parametrize("require_uids, reruns", [(False, False), (True, True)])
+def test_run_cache_with_some_uids_missing_reruns_only_when_uids_are_required(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, require_uids: bool, reruns: bool
+) -> None:
+    """A cached output where one GEMM has no SolutionUID serves timing-only callers.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+        tmp_path: Pytest temporary-directory fixture.
+        require_uids: Whether the caller requires UIDs.
+        reruns: Whether the bench is expected to run again.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the bench runs, or does not, against the expectation.
+    """
+    hip = tmp_path / "hip"
+    (hip / "build/release/clients").mkdir(parents=True)
+    bench_file = tmp_path / "bench.yaml"
+    bench_file.write_text("[]\n")
+    ran = []
+    monkeypatch.setattr(bcore, "verify_output", lambda *_a, **_k: True)
+    monkeypatch.setattr(
+        bcore,
+        "parse_benchmark_output",
+        lambda _p: pd.DataFrame({"us": [1.0, 2.0], "solutionUid": ["0u7", None]}),
+    )
+    monkeypatch.setattr(bcore.subprocess, "run", lambda *_a, **_k: ran.append(True))
+
+    bcore.run(hip, bench_file, tmp_path / "bench.out", cache=True, require_uids=require_uids)
+
+    assert bool(ran) is reruns
+
+
 def test_run_single_device_sets_custom_lib_env_and_calls_subprocess(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -375,7 +449,7 @@ def test_compare_happy_path_with_verify(monkeypatch: pytest.MonkeyPatch, tmp_pat
         "scaleB": 1,
         "kernel": "k",
         "solution": "s",
-        "solutionIdx": 7,
+        "solutionUid": "0u7",
         "hipblaslt-Gflops": 1.0,
         "hipblaslt-GB/s": 2.0,
         "us": 10.0,
@@ -393,7 +467,7 @@ def test_compare_happy_path_with_verify(monkeypatch: pytest.MonkeyPatch, tmp_pat
         if p.endswith("verify.yaml"):
             return pd.DataFrame([
                 {
-                    **{k: v for k, v in common.items() if k not in {"kernel", "solution", "solutionIdx", "lib", "lib_source", "error", "hipblaslt-Gflops", "hipblaslt-GB/s", "us", "lowest_avg_freq", "lowest_median_freq", "avg_MCLK", "median_MCLK"}},
+                    **{k: v for k, v in common.items() if k not in {"kernel", "solution", "solutionUid", "lib", "lib_source", "error", "hipblaslt-Gflops", "hipblaslt-GB/s", "us", "lowest_avg_freq", "lowest_median_freq", "avg_MCLK", "median_MCLK"}},
                     "norm_error": 1.0,
                     "atol": "failed",
                     "rtol": "ok",
@@ -419,6 +493,104 @@ def test_compare_happy_path_with_verify(monkeypatch: pytest.MonkeyPatch, tmp_pat
     assert created["n"] == 1
     assert out.iloc[0]["ratio"] == pytest.approx(2.0)
     assert out.iloc[0]["error_tuned"] == pytest.approx(1e6)
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_compare_reads_the_reference_build_match_table(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, explicit: bool
+) -> None:
+    """With a custom reference build, its MatchTable annotates the reference pass by default.
+
+    Args:
+        monkeypatch: Pytest fixture used to stub the build, bench and annotation.
+        tmp_path: Temporary directory for the checkout, libraries and builds.
+        explicit: Whether ``match_table_path`` is passed, which still wins.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If another table is read.
+    """
+    hip = tmp_path / "hip"
+    (hip / "build/release/device-library").mkdir(parents=True)
+    lib_dir = tmp_path / "libs"
+    lib_dir.mkdir()
+    ref = tmp_path / "ref"
+    dat = ref / "library" / "gfx942" / "TensileLibrary_lazy_gfx942.dat"
+    dat.parent.mkdir(parents=True)
+    dat.write_text("built")
+
+    class _Lib:
+        """A library whose bench input is an empty list."""
+
+        name = "libA"
+
+        def create_bench_input(
+            self, benchmark_dir: Path, duration: float, verify: bool, beta: object, adaptive: bool
+        ) -> tuple:
+            """Write an empty bench input.
+
+            Args:
+                benchmark_dir: Output directory.
+                duration: Unused.
+                verify: Unused.
+                beta: Unused.
+                adaptive: Unused.
+
+            Returns:
+                The bench file and no verify file.
+
+            Raises:
+                None.
+            """
+            bench_file = Path(benchmark_dir) / "libA_bench.yaml"
+            bench_file.write_text("[]\n")
+            return bench_file, None
+
+    monkeypatch.setattr(bcore.library, "load_collection", lambda _p: [_Lib()])
+    monkeypatch.setattr(bcore.library.operations, "create", lambda *_a, **_k: None)
+    tables = []
+
+    def _update(df: pd.DataFrame, match: Path) -> pd.DataFrame:
+        """Record the table and annotate the rows.
+
+        Args:
+            df: Bench rows.
+            match: The MatchTable path.
+
+        Returns:
+            The rows with a ``lib_source``.
+
+        Raises:
+            None.
+        """
+        tables.append(Path(match))
+        return df.assign(lib_source="default")
+
+    monkeypatch.setattr(bcore, "update_lib_source", _update)
+    row = {
+        "transA": "N", "transB": "N", "batch_count": 1, "m": 16, "n": 16, "k": 16,
+        "a_type": "f16_r", "b_type": "f16_r", "c_type": "f16_r", "d_type": "f16_r",
+        "compute_type": "c_f32_r", "kernel": "k", "solution": "s", "solutionUid": "0u7",
+        "hipblaslt-Gflops": 1.0, "hipblaslt-GB/s": 2.0, "us": 10.0,
+    }
+    monkeypatch.setattr(bcore, "run", lambda *_a, **_k: pd.DataFrame([row]))
+    chosen = tmp_path / "chosen.yaml"
+
+    bcore.compare(
+        hip,
+        lib_dir,
+        custom_lib_dir=tmp_path / "custom",
+        ref_custom_lib_dir=ref,
+        match_table_path=chosen if explicit else None,
+        benchmark_dir=tmp_path / "bench",
+        verify=False,
+        cache=False,
+        devices=[0],
+    )
+
+    assert tables == [chosen if explicit else ref / "MatchTable.yaml"]
 
 
 ADAPTIVE_OUTPUT_HEADER = (
@@ -448,7 +620,7 @@ def test_parse_output_only_adds_known_result_columns(tmp_path: Path) -> None:
     df = bcore.parse_benchmark_output(f)
 
     inputs = set(ADAPTIVE_OUTPUT_HEADER.split(",hipblaslt-Gflops")[0].split(","))
-    parser_added = {"kernel", "solution", "solutionIdx", "scaleA", "scaleB"}
+    parser_added = {"kernel", "solution", "solutionUid", "scaleA", "scaleB"}
     unclassified = set(df.columns) - inputs - parser_added - set(bcore.UNIQ_COLS)
     assert not unclassified
 
@@ -490,7 +662,7 @@ def _result_row(is_tuned: bool, **extra) -> dict:
         "us": 5.0 if is_tuned else 10.0,
         "kernel": "k",
         "solution": "s",
-        "solutionIdx": 7,
+        "solutionUid": 7,
         **extra,
     }
 

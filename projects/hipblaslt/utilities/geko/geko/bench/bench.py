@@ -29,7 +29,12 @@ from tqdm import tqdm
 from pathlib import Path
 from typing import List, Sequence
 
-from geko.bench.utils import parse_benchmark_output, update_lib_source, is_built_custom_library
+from geko.bench.utils import (
+    is_built_custom_library,
+    parse_benchmark_output,
+    require_solution_uids,
+    update_lib_source,
+)
 from geko import library
 from geko.constants import GEMM_FIELDS, GEMM_LOG_FIELDS
 from geko.bench import log
@@ -51,7 +56,7 @@ UNIQ_COLS = (
     "solution", 
     "lib", 
     "lib_source", 
-    "solutionIdx",
+    "solutionUid",
     "lowest_avg_freq", 
     "lowest_median_freq", 
     "avg_MCLK", 
@@ -68,6 +73,35 @@ UNIQ_COLS = (
 )
 
 
+def _cache_usable(output_file: Path, bench_file: Path, require_uids: bool) -> bool:
+    """Tell whether a cached bench output can stand in for a new run.
+
+    Args:
+        output_file: The cached output.
+        bench_file: The bench YAML the output must match.
+        require_uids: Whether the output must record a SolutionUID.
+
+    Returns:
+        True when the output matches ``bench_file`` and, if ``require_uids``,
+        records SolutionUIDs.
+
+    Raises:
+        None.
+    """
+    if not verify_output(output_file, bench_file):
+        return False
+    if not require_uids:
+        return True
+    try:
+        require_solution_uids(parse_benchmark_output(output_file), output_file)
+        has_uids = True
+    except ValueError:
+        has_uids = False
+    if not has_uids:
+        logger.info(f"Cached output '{output_file}' records no SolutionUIDs, benchmarking again")
+    return has_uids
+
+
 def run(
     hipblaslt_path: str | Path,
     bench_file: str | Path,
@@ -78,6 +112,7 @@ def run(
     bench_freq: bool = False,
     min_chunk_size: int = 1,
     silent: bool = False,
+    require_uids: bool = False,
 ) -> pd.DataFrame:
     """Execute hipBLASLt benchmark and parse results.
 
@@ -99,6 +134,9 @@ def run(
             False to avoid the small collection/output overhead; enable when
             you actually want the frequency data. Defaults to False.
         silent (bool, optional): If True, disable progress logging. Defaults to False.
+        require_uids (bool, optional): If True, a cached output in which no GEMM
+            has a SolutionUID, such as one written before Geko recorded UIDs,
+            is benchmarked again instead of used. Defaults to False.
 
     Returns:
         pd.DataFrame: DataFrame with benchmark results including performance metrics.
@@ -162,7 +200,7 @@ def run(
     if mute_for_progress:
         logger.setLevel(logging.WARNING)
 
-    using_cache = cache and verify_output(output_file, bench_file)
+    using_cache = cache and _cache_usable(output_file, bench_file, require_uids)
     if using_cache:  # Using an old benchmark
         logger.info(f"Using cached output in '{output_file}'")
         return parse_benchmark_output(output_file)
@@ -196,7 +234,7 @@ def run(
             self.output_file = self.bench_file.with_suffix(".out")
             
         def run(self) -> bool:
-            using_cache = cache and verify_output(self.output_file, self.bench_file)
+            using_cache = cache and _cache_usable(self.output_file, self.bench_file, require_uids)
             if using_cache:  # Using an old benchmark
                 logger.info(f"Using cached output in '{self.output_file}'")
                 return True
@@ -461,7 +499,8 @@ def compare(
             If None, compare against the default shipped hipBLASLt library.
         match_table_path (str | Path | None, optional): MatchTable.yaml path
             used to annotate reference lib source in update_lib_source.
-            Defaults to hipBLASLt build MatchTable when None.
+            Defaults to the MatchTable of ``ref_custom_lib_dir`` when that is
+            set, else to the hipBLASLt build MatchTable.
         benchmark_dir (str | Path, optional): Output directory for benchmark files.
             Defaults to "benchmarks".
         verify (bool, optional): Whether to run accuracy verification tests.
@@ -500,11 +539,13 @@ def compare(
     custom_lib_dir = Path(custom_lib_dir)
     benchmark_dir = Path(benchmark_dir)
     ref_custom_lib_dir = Path(ref_custom_lib_dir) if ref_custom_lib_dir is not None else None
-    match_table_path = (
-        Path(match_table_path)
-        if match_table_path is not None
-        else Path(hipblaslt_path) / "build/release/device-library/MatchTable.yaml"
-    )
+    if match_table_path is not None:
+        match_table_path = Path(match_table_path)
+    elif ref_custom_lib_dir is not None:
+        # The reference pass runs that build, whose UIDs only its own table maps.
+        match_table_path = ref_custom_lib_dir / "MatchTable.yaml"
+    else:
+        match_table_path = Path(hipblaslt_path) / "build/release/device-library/MatchTable.yaml"
     if ref_custom_lib_dir is not None and not is_built_custom_library(ref_custom_lib_dir):
         raise ValueError(f"Reference custom library not built in '{ref_custom_lib_dir}'")
 

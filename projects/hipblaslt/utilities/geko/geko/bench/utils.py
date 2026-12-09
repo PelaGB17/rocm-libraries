@@ -38,13 +38,6 @@ def ensure_scale_columns(df):
 # split CSV fields.
 _COMPLEX_CSV_RE = re.compile(r'\(([^()]*,[^()]*)\)')
 
-import yaml
-try:
-    SafeLoader = yaml.CSafeLoader
-except (ModuleNotFoundError, AttributeError):
-    SafeLoader = yaml.SafeLoader
-
-
 def is_built_custom_library(custom_lib_dir: str | Path) -> bool:
     """Return True when custom_lib_dir contains compiled TensileLite library artifacts."""
     custom_lib_dir = Path(custom_lib_dir)
@@ -83,21 +76,26 @@ def parse_benchmark_output(file: str | Path) -> pd.DataFrame:
         
         kernel_col = []
         solution_col = []
-        solution_idx_col = []
+        # One entry per block: the bench prints no UID line for UID 0.
+        solution_uid_col = []
         for b in blocks:
+            uid = None
             for line in b.split("\n"):
                 if "--kernel name" in line:
                     kernel_col.append(line.split("--kernel name:")[1].strip())
                 if "--Solution name" in line:
                     solution_col.append(line.split("--Solution name:")[1].strip())
-                if "--Solution index" in line:
-                    solution_idx_col.append(line.split("--Solution index:")[1].strip())
+                if "--Solution UID" in line:
+                    uid = line.split("--Solution UID:")[1].strip()
+            solution_uid_col.append(uid)
         if kernel_col:
             df["kernel"] = kernel_col
         if solution_col:
             df["solution"] = solution_col
-        if solution_idx_col:
-            df["solutionIdx"] = solution_idx_col
+        # A GEMM that ran a solution with no UID keeps an empty cell; callers
+        # that identify or replay solutions check with require_solution_uids.
+        if any(uid is not None for uid in solution_uid_col):
+            df["solutionUid"] = solution_uid_col
 
         ensure_scale_columns(df)
         required_cols = list(GEMM_FIELDS) + list(PERF_FIELDS)
@@ -108,6 +106,43 @@ def parse_benchmark_output(file: str | Path) -> pd.DataFrame:
         raise ValueError("The benchmark output file may be corrupted")
 
     return df
+
+
+def require_solution_uids(df: pd.DataFrame, source: str | Path) -> None:
+    """Fail by name when a GEMM of a parsed bench output has no SolutionUID.
+
+    ``parse_benchmark_output`` leaves out the ``solutionUid`` column when no
+    GEMM has a UID, and leaves the cell empty for a GEMM without one, so a
+    reader that identifies or replays solutions calls this first.
+
+    Args:
+        df: Output of ``parse_benchmark_output``.
+        source: Bench output the frame was parsed from, for the message.
+
+    Returns:
+        None.
+
+    Raises:
+        ValueError: If ``df`` has no ``solutionUid`` column or a row without a UID.
+    """
+    if "solutionUid" not in df.columns:
+        raise ValueError(
+            f"{source}: none of the {len(df)} GEMMs ran a solution with a SolutionUID. "
+            "Solutions without a UID, such as rocRoller and JIT kernels, cannot be "
+            "tuned by UID."
+        )
+    missing = [i for i, uid in enumerate(df["solutionUid"]) if pd.isna(uid)]
+    if missing:
+        gemms = "; ".join(
+            ", ".join(f"{c}={df[c].iloc[i]}" for c in ("m", "n", "k") if c in df.columns)
+            or f"row {i}"
+            for i in missing
+        )
+        raise ValueError(
+            f"{source}: {len(missing)} of {len(df)} GEMMs ran a solution with no "
+            f"SolutionUID ({gemms}). Solutions without a UID, such as rocRoller and JIT "
+            "kernels, cannot be tuned by UID."
+        )
 
 
 def parse_benchmark_output_dir(benchmark_dir: str | Path, suffix: str = "") -> pd.DataFrame:
@@ -154,28 +189,36 @@ def as_dashboard_format(df: pd.DataFrame) -> pd.DataFrame:
         columns={k: k.removesuffix("_tuned") for k in df.columns if k.endswith("_tuned")},
         inplace=True,
     )
-    df.rename(columns={"kernel": "solution_name", "solutionIdx": "solution_index"}, inplace=True)
+    df.rename(columns={"kernel": "solution_name", "solutionUid": "solution_uid"}, inplace=True)
     return df
 
 def update_lib_source(df: pd.DataFrame, match_table_path: str | Path) -> pd.DataFrame:
-    """Inserting a lib_source column to DataFrame showing the source of the libraries
+    """Insert the source logic directory for each solution UID.
     
     Args: 
-        df (DataFrame): Input DataFrame to insert new column.
-        match_table_path (str | Path): Path to MatchTable.yaml to extract the solutions.
+        df: Input DataFrame to update.
+        match_table_path: Path to the generated UID-keyed MatchTable.
     
     Returns:
-        pd.DataFrame: Updated DataFrame
+        Updated DataFrame.
 
     Raises:
-        FileNotFoundError: If MatchTable.yaml files not found in the path.
+        FileNotFoundError: If MatchTable does not exist.
+        KeyError: If a solution UID is absent from MatchTable.
+        ValueError: If MatchTable is invalid, or no GEMM in ``df`` has a UID.
     """
+    # Imported here because geko.library imports geko.bench at package load time.
+    from geko.library.solution_uid import decode_solution_uid, load_solution_uid_index
+
+    require_solution_uids(df, "benchmark results")
     try:
-        with open(match_table_path) as f:
-            match_table = yaml.load(f, Loader=SafeLoader)
-            df["lib_source"] = [Path(match_table[int(idx)][0]).parts[-2] for idx in df['solutionIdx']]
+        uid_index = load_solution_uid_index(match_table_path)
+        df["lib_source"] = [
+            Path(uid_index[decode_solution_uid(uid)][0]).parts[-2]
+            for uid in df["solutionUid"]
+        ]
     except FileNotFoundError:
-            logger.warning("MatchTable.yaml file not found.")
-            df["lib_source"] = "NotFound"
+        logger.warning("MatchTable.yaml file not found.")
+        df["lib_source"] = "NotFound"
 
     return df

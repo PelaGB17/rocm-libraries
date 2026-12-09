@@ -342,7 +342,7 @@ def test_run_search_success_writes_final_libs(monkeypatch: pytest.MonkeyPatch, t
     )
 
     winners = summary.copy()
-    winners["solutionIdx"] = 0
+    winners["solutionUid"] = "0u1"
 
     monkeypatch.setattr(pipeline.bench.log, "summarize", lambda *_a, **_k: (summary, summary))
     monkeypatch.setattr(pipeline.search, "configure", lambda *_a, **_k: [{"M": 16}])
@@ -414,9 +414,15 @@ def test_run_search_with_custom_lib_src_builds_ref_lib_and_uses_ref_matchtable(
         ]
     )
     winners = summary.copy()
-    winners["solutionIdx"] = 0
+    winners["solutionUid"] = 0
 
-    monkeypatch.setattr(pipeline.bench.log, "summarize", lambda *_a, **_k: (summary, summary))
+    summarized = {}
+
+    def _fake_summarize(*_a, **kwargs):
+        summarized["match_table_path"] = kwargs.get("match_table_path")
+        return summary, summary
+
+    monkeypatch.setattr(pipeline.bench.log, "summarize", _fake_summarize)
     monkeypatch.setattr(pipeline.search, "configure", lambda *_a, **_k: [{"M": 16}])
     monkeypatch.setattr(pipeline.search, "run", lambda *_a, **_k: winners)
 
@@ -426,14 +432,16 @@ def test_run_search_with_custom_lib_src_builds_ref_lib_and_uses_ref_matchtable(
             p.mkdir(parents=True, exist_ok=True)
             (p / "lib.yaml").write_text("x\n")
 
-    cwd_match = tmp_path / "MatchTable.yaml"
-    cwd_match.write_text("{}\n")
+    # A table another build left in the working directory must not be used.
+    (tmp_path / "MatchTable.yaml").write_text("stale: []\n")
 
     created = {}
 
     def _fake_create(_hip, src, out):
         created["src"] = Path(src)
         created["out"] = Path(out)
+        Path(out).mkdir(parents=True, exist_ok=True)
+        (Path(out) / "MatchTable.yaml").write_text("{}\n")
 
     monkeypatch.setattr(pipeline.library.operations, "create", _fake_create)
 
@@ -471,9 +479,92 @@ def test_run_search_with_custom_lib_src_builds_ref_lib_and_uses_ref_matchtable(
 
     assert created["src"] == src_lib
     assert created["out"] == workdir / "ref_build"
-    assert (workdir / "ref_matchtable.yaml").is_file()
+    assert (workdir / "ref_matchtable.yaml").read_text() == "{}\n"
     assert extracted["match_table"] == workdir / "ref_matchtable.yaml"
+    assert summarized["match_table_path"] == workdir / "ref_matchtable.yaml"
     assert analyze_called["ref_custom_lib_dir"] == workdir / "ref_build"
+
+
+def test_reference_build_is_reused_for_the_same_source(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A resume reuses the reference build; a changed source rebuilds it and drops the caches.
+
+    Args:
+        monkeypatch: Pytest fixture used to stub the library build.
+        tmp_path: Temporary directory for the source, build and working directory.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the build is repeated for the same source, or a
+            rebuild keeps results cached against the earlier build.
+    """
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "logic.yaml").write_text("a\n")
+    workdir = tmp_path / "w"
+    workdir.mkdir()
+    ref_dir = workdir / "ref_build"
+    builds = []
+
+    def _fake_create(_hip: Path, _src: Path, out: Path) -> None:
+        """Write the artifacts a built library has.
+
+        Args:
+            _hip: Unused hipBLASLt path.
+            _src: Unused source directory.
+            out: Build output directory.
+
+        Returns:
+            None.
+
+        Raises:
+            None.
+        """
+        builds.append(out)
+        dat = Path(out) / "library" / "gfx942" / "TensileLibrary_lazy_gfx942.dat"
+        dat.parent.mkdir(parents=True, exist_ok=True)
+        dat.write_text("built")
+        (Path(out) / "MatchTable.yaml").write_text("{}\n")
+
+    monkeypatch.setattr(pipeline.library.operations, "create", _fake_create)
+
+    def _build() -> Path:
+        """Build the reference library for the workload ``wkld.yaml``.
+
+        Args:
+            None.
+
+        Returns:
+            The build's MatchTable path.
+
+        Raises:
+            FileNotFoundError: If the fake build writes no MatchTable.
+        """
+        return pipeline._build_reference_library(
+            tmp_path, src, ref_dir, workdir, tmp_path / "wkld.yaml"
+        )
+
+    assert _build() == ref_dir / "MatchTable.yaml"
+    assert len(builds) == 1
+
+    cached_summary = workdir / "wkld.out"
+    cached_search = workdir / "search" / "processed.csv"
+    cached_search.parent.mkdir()
+    cached_summary.write_text("cached")
+    cached_search.write_text("cached")
+
+    _build()
+    assert len(builds) == 1
+    assert cached_summary.is_file() and cached_search.is_file()
+
+    (src / "logic.yaml").write_text("b\n")
+    _build()
+    assert len(builds) == 2
+    assert not cached_summary.exists()
+    assert not (workdir / "search").exists()
 
 
 def test_run_search_success_without_analysis_result(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -500,7 +591,7 @@ def test_run_search_success_without_analysis_result(monkeypatch: pytest.MonkeyPa
         ]
     )
     winners = summary.copy()
-    winners["solutionIdx"] = 0
+    winners["solutionUid"] = "0u1"
 
     monkeypatch.setattr(pipeline.bench.log, "summarize", lambda *_a, **_k: (summary, summary))
     monkeypatch.setattr(pipeline.search, "configure", lambda *_a, **_k: [{"M": 16}])
@@ -549,7 +640,7 @@ def test_run_search_keeps_existing_artifacts_when_winners_unchanged(monkeypatch:
         ]
     )
     winners = summary.copy()
-    winners["solutionIdx"] = 0
+    winners["solutionUid"] = "0u1"
     winners.to_csv(workdir / "winners.csv", index=False)
 
     lib_dir = workdir / "libs"

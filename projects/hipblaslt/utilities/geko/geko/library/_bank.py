@@ -26,6 +26,11 @@ from pathlib import Path
 from typing import Set, List, Tuple, Sequence
 
 from geko.library import Library
+from geko.library.solution_uid import (
+    decode_solution_uid,
+    decode_solution_uid_column,
+    load_solution_uid_index,
+)
 from geko.constants import GEMM_FIELDS
 from geko import bench
 from geko.search import SEARCH_PROFILES
@@ -135,6 +140,55 @@ def _scale_tol(flops, tol, c=9.0, cap=2.5, max_delta=0.03):
     # Prevent overly permissive pruning when base tolerance is already high.
     return min(scaled_tol, tol + max_delta)
 
+def _solutions_by_uid(lib: Library, cluster_dir: Path, custom_lib_dir: Path) -> dict:
+    """Map each SolutionUID the cluster build reports to its solution in ``lib``.
+
+    Solutions that record a ``SolutionUID`` map by it. For logic that records
+    none, TensileCreateLibrary draws a UID for each solution when it builds it,
+    so those UIDs come from the ``MatchTable.yaml`` of the cluster build, which
+    names each by its ``SolutionIndex``. A cluster can mix both.
+
+    Args:
+        lib: The cluster library that was built and benchmarked.
+        cluster_dir: Working directory of the cluster, for messages.
+        custom_lib_dir: Build directory of the cluster library.
+
+    Returns:
+        Mapping from decoded SolutionUID to solution dict.
+
+    Raises:
+        ValueError: If a solution records no UID and the build has no
+            MatchTable, or the table gives a solution that records a UID
+            another one.
+    """
+    by_uid = {
+        decode_solution_uid(s["SolutionUID"]): s for s in lib.solutions if "SolutionUID" in s
+    }
+    if len(by_uid) == len(lib.solutions):
+        return by_uid
+    table_path = Path(custom_lib_dir) / "MatchTable.yaml"
+    try:
+        uid_index = load_solution_uid_index(table_path)
+    except FileNotFoundError as error:
+        raise ValueError(
+            f"Cluster '{cluster_dir}' has solutions that record no SolutionUID and its "
+            f"build has no '{table_path}' to resolve the UIDs the benchmark reports"
+        ) from error
+    by_index = {int(s["SolutionIndex"]): s for s in lib.solutions}
+    for uid, location in uid_index.items():
+        solution = by_index.get(int(location[1]))
+        if solution is None:
+            continue
+        if "SolutionUID" not in solution:
+            by_uid[uid] = solution
+        elif decode_solution_uid(solution["SolutionUID"]) != uid:
+            raise ValueError(
+                f"Cluster '{cluster_dir}': '{table_path}' maps UID {uid} to SolutionIndex "
+                f"{location[1]}, which records {solution['SolutionUID']}"
+            )
+    return by_uid
+
+
 def min_assigment(
     hipblaslt_path: Path,
     lib: Library,
@@ -203,6 +257,8 @@ def min_assigment(
         df = bench.utils.parse_benchmark_output(log_file)
         if len(df.groupby(list(GEMM_FIELDS))) != len(bench_data):
             raise ValueError()
+        # Output from before SolutionUIDs were logged, or with a GEMM without one.
+        bench.utils.require_solution_uids(df, log_file)
     except (FileNotFoundError, ValueError):
         df = bench.run(
             hipblaslt_path,
@@ -214,15 +270,16 @@ def min_assigment(
             silent=True if len(devices) == 1 else False,  # Only mute for single-device runs
         )
 
+    bench.utils.require_solution_uids(df, log_file)
     df = df.drop_duplicates().reset_index(drop=True)
-    df["solutionIdx"] = df["solutionIdx"].astype(int)
+    df["solutionUid"] = decode_solution_uid_column(df["solutionUid"], str(log_file))
 
     df["GEMMID"] = df.groupby(list(GEMM_FIELDS)).ngroup()
     df["EFF"] = df.groupby(list(GEMM_FIELDS))["hipblaslt-Gflops"].transform(lambda x: x / x.max())
     df = df[df["EFF"] > (1.0 - tol)]
 
     valid_sols = []
-    for gsi, row in df.groupby("solutionIdx"):
+    for gsi, row in df.groupby("solutionUid"):
         valid_sols.append((gsi, set(row["GEMMID"].values.tolist())))
 
     keep_indices = solve_set_cover(set(df["GEMMID"]), valid_sols)
@@ -234,11 +291,18 @@ def min_assigment(
         )
         return copy.deepcopy(lib.solutions), copy.deepcopy(lib.sizes)
 
+    solutions_by_uid = _solutions_by_uid(lib, cluster_dir, custom_lib_dir)
+    unknown = [uid for uid in keep_indices if uid not in solutions_by_uid]
+    if unknown:
+        raise ValueError(
+            f"Cluster '{cluster_dir}' benchmark reported SolutionUIDs {unknown} that "
+            "no solution of the cluster has"
+        )
     new_sizes = []
-    new_sols = copy.deepcopy([lib.solutions[i] for i in keep_indices])
+    new_sols = copy.deepcopy([solutions_by_uid[uid] for uid in keep_indices])
     for i, (_, gemm) in enumerate(df.groupby("GEMMID")):
-        gemm = gemm[gemm["solutionIdx"].isin(keep_indices)]  # Filter non-picked solutions
-        best_sol_idx = gemm.iloc[gemm["EFF"].argmax()]["solutionIdx"]  # Max perf from picked solutions
+        gemm = gemm[gemm["solutionUid"].isin(keep_indices)]  # Filter non-picked solutions
+        best_sol_idx = gemm.iloc[gemm["EFF"].argmax()]["solutionUid"]  # Max perf from picked solutions
         new_sol_idx = keep_indices.index(best_sol_idx)  # New solution index
         size = [[int(dim) for dim in gemm.iloc[0][["m", "n", "batch_count", "k"]].values], [new_sol_idx, 0.0]]
         new_sizes.append(size)
