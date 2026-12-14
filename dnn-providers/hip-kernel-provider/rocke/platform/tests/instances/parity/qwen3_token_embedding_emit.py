@@ -25,6 +25,10 @@
 # validated) and a non-default kernel name. Few stress combinations beyond
 # that: the kernel is one flat gather loop.
 #
+# Configs 16..20 add the smallest hidden, a non-power-of-two row count and
+# more vec/block combinations. They also keep the index range contiguous:
+# run_diff stops at the first index the emitter does not know.
+#
 # Configs 23..29 are rejected: an unknown arch, an unsupported dtype, a vec
 # outside {1, 2, 4, 8} that survives __post_init__ but fails the builder's
 # global_load_vN width check, a hidden that is not a positive multiple of
@@ -84,6 +88,21 @@ def _spec(idx: int) -> "Qwen3TokenEmbeddingSpec | tuple":
         )
     if idx == 15:
         return Qwen3TokenEmbeddingSpec(hidden=2048, dtype="bf16", vec=4, block_size=256)
+    # Configs 16..20 close the gap before the cross-arch block: run_diff stops
+    # at the first index the emitter does not know, so 21.. would never run.
+    if idx == 16:
+        # The smallest legal hidden: one vec-wide row per token.
+        return Qwen3TokenEmbeddingSpec(hidden=8, vec=8)
+    if idx == 17:
+        # A row count that is not a power of two (257 vec-chunks per row).
+        return Qwen3TokenEmbeddingSpec(hidden=2056)
+    if idx == 18:
+        return Qwen3TokenEmbeddingSpec(hidden=1024, dtype="bf16", vec=2, block_size=64)
+    if idx == 19:
+        return Qwen3TokenEmbeddingSpec(hidden=4096, dtype="f16", vec=4, block_size=128)
+    if idx == 20:
+        # The scalar-width-adjacent vec with a hidden that is not a power of two.
+        return Qwen3TokenEmbeddingSpec(hidden=6, vec=2, block_size=32)
     # ---- Cross-arch: the builder takes the arch as a keyword argument ----
     if idx == 21:
         # gfx1151 shares the wave32 profile with gfx1250: identical IR.
@@ -123,6 +142,22 @@ def _spec(idx: int) -> "Qwen3TokenEmbeddingSpec | tuple":
         # the same kernel.
         return Qwen3TokenEmbeddingSpec(name="rocke_qwen3_embed\nx")
     raise SystemExit(f"unknown config index {idx}")
+
+
+# Configs both engines must reject, with the reason each one pins: run_diff
+# requires the regex in both engines' stderr (BOTH_REJECTED alone accepts any
+# reason, a typo included). The native emitter reports each as
+# "builder error: <message>" with no stdout, the Python emitter as its
+# exception line, so the gate also compares the two messages themselves.
+_EXPECTED_REJECTIONS = {
+    23: r"unknown gfx target 'gfx000'; known: ",
+    24: r"dtype must be fp16/bf16",
+    25: r"unsupported vector width for global_load_vN: 1",
+    26: r"hidden must be a positive multiple of vec",
+    27: r"vec must be 1/2/4/8",
+    28: r"vec must be 1/2/4/8",
+    29: r"dtype must be fp16/bf16",
+}
 
 
 def _build(spec, arch="gfx1250"):
