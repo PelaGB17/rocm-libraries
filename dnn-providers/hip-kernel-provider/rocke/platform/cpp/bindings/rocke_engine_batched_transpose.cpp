@@ -46,8 +46,8 @@
  *   workgroup_size_float          a bool (optional): max_workgroup_size is
  *                                 recorded as a float, as Python does for float
  *                                 tiles.
- * A spec whose LDS staging size is not positive is a NotImplementedError: Python
- * builds it and lowers an empty or negative LDS pool the C++ lowerer drops.
+ * A spec whose LDS staging size is zero or negative (lds_pad <= -tile_n) builds
+ * and lowers as Python does, down to the `[0 x i8]` / `[-128 x i8]` pool.
  * A str subclass or an int subclass is read by value, as Python reads it.
  */
 #include <pybind11/pybind11.h>
@@ -166,21 +166,6 @@ auto with_kernel(const py::dict& d, const py::object& arch_arg, const char* fn, 
             raise(PyExc_ZeroDivisionError, reason);
         throw py::value_error("invalid batched_transpose2d spec: "
                               + exact_reason(reason, s.dtype_object, arch));
-    }
-    /* The staging buffer of a pad this negative is empty or negative: Python
-     * builds the kernel and its lowerer emits a zero or negative LDS pool
-     * (`global [-128 x i8]`), which the C++ lowerer does not (it drops the pool,
-     * or wraps a size past 32 bits). A kernel nobody can launch; refused, not
-     * lowered differently. */
-    const long long lds_bytes
-        = (long long)s.spec.tile_m * ((long long)s.spec.tile_n + s.spec.lds_pad) * 2;
-    if(lds_bytes <= 0)
-    {
-        raise(PyExc_NotImplementedError,
-              "the C++ engine does not lower a batched_transpose2d spec whose LDS staging "
-              "size is not positive (lds_pad="
-                  + std::to_string(s.spec.lds_pad) + " gives " + std::to_string(lds_bytes)
-                  + " bytes); use the python backend");
     }
     rocke_ir_builder_t b;
     std::memset(&b, 0, sizeof(b));

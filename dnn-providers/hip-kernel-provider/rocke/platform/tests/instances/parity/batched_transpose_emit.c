@@ -17,6 +17,7 @@
  *
  * Optional argv[2] = mode: "ll" (default), "ir", "verify".
  */
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -120,6 +121,29 @@ static int make_spec(int idx, rocke_batched_transpose2d_spec_t* spec, const char
         spec->tile_n = 1;
         spec->vec = 2;
         break;
+    /* 14..16 build with an LDS staging size of zero or below: Python lowers a
+     * `[0 x i8]` / `[-128 x i8]` / `[-2**38 x i8]` pool; so does the lowerer. */
+    case 14:
+        spec->tile_m = 64;
+        spec->tile_n = 64;
+        spec->vec = 8;
+        spec->dtype = "f16";
+        spec->lds_pad = -64;
+        break;
+    case 15:
+        spec->tile_m = 32;
+        spec->tile_n = 32;
+        spec->vec = 4;
+        spec->dtype = "bf16";
+        spec->lds_pad = -33;
+        break;
+    case 16:
+        spec->tile_m = 64;
+        spec->tile_n = 64;
+        spec->vec = 8;
+        spec->dtype = "f16";
+        spec->lds_pad = INT_MIN;
+        break;
     default:
         return -1;
     }
@@ -130,7 +154,7 @@ int main(int argc, char** argv)
 {
     if(argc < 2)
     {
-        fprintf(stderr, "usage: %s <config_index 0..13> [mode]\n", argv[0]);
+        fprintf(stderr, "usage: %s <config_index 0..16> [mode]\n", argv[0]);
         return 2;
     }
     int idx = atoi(argv[1]);

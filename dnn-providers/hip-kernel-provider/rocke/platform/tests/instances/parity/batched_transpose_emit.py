@@ -80,6 +80,21 @@ def _spec(idx: int):
     if idx == 13:
         # (tile_m * tile_n) // vec floors to -2.
         return BatchedTranspose2DSpec(tile_m=-3, tile_n=1, vec=2)
+    # Configs 14..16 build, with an LDS staging size of zero or below: Python
+    # lowers a `[0 x i8]` / `[-128 x i8]` / `[-2**38 x i8]` pool (appended after
+    # the rejected configs so every earlier index keeps its meaning).
+    if idx == 14:
+        return BatchedTranspose2DSpec(
+            tile_m=64, tile_n=64, vec=8, dtype="f16", lds_pad=-64
+        )
+    if idx == 15:
+        return BatchedTranspose2DSpec(
+            tile_m=32, tile_n=32, vec=4, dtype="bf16", lds_pad=-33
+        )
+    if idx == 16:
+        return BatchedTranspose2DSpec(
+            tile_m=64, tile_n=64, vec=8, dtype="f16", lds_pad=-(2**31)
+        )
     raise SystemExit(f"unknown config index {idx}")
 
 
@@ -103,7 +118,7 @@ def main() -> int:
     return run_emit(
         _spec,
         _build,
-        usage="usage: batched_transpose_emit.py <config_index 0..13> [mode]\n",
+        usage="usage: batched_transpose_emit.py <config_index 0..16> [mode]\n",
     )
 
 

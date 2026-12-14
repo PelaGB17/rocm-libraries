@@ -222,6 +222,14 @@ def batched_cases():
             dict(tile_m=Fraction(64), tile_n=64),
             dict(tile_m=Decimal(64)),
             dict(tile_m=64.0, dtype="bf16", lds_pad=True, name=""),
+            # A zero, a negative and a past-32-bit-negative LDS staging size:
+            # Python lowers a `[0 x i8]` / `[-N x i8]` pool, the lowerer the same.
+            dict(lds_pad=-64),
+            dict(lds_pad=-65),
+            dict(lds_pad=-(2**31)),
+            dict(tile_m=16, tile_n=16, vec=2, lds_pad=-16),
+            dict(tile_m=32, tile_n=32, vec=4, lds_pad=-1000),
+            dict(tile_m=64.0, lds_pad=-64.0),
         ]
     ):
         yield f"combo[{i}]", kwargs, "gfx950"

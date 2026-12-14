@@ -44,14 +44,11 @@ differ are these, each a ``NotImplementedError`` from the engine side:
   carry it;
 * a numeric field Python builds with that is outside a C int (``lds_pad`` below
   -2**31, a float of 1e30 magnitude);
-* ``batched_transpose2d`` only: an LDS staging size ``tile_m * int(tile_n +
-  lds_pad) * 2`` that is zero or negative. Python builds the kernel and its
-  lowerer emits a ``[0 x i8]`` / ``[-128 x i8]`` LDS pool (it emits the pool
-  whenever an allocation is used, whatever its size); the C++ lowerer gates the
-  pool on a positive size and clamps the pool maximum at 0, so it emits none
-  (or a different size past 32 bits). Matching that needs the 64-bit pool
-  layout the qwen3_sampler branch carries in the same function, so it is
-  refused here until that lands.
+* (``batched_transpose2d`` only) an LDS staging size ``tile_m * int(tile_n +
+  lds_pad) * 2`` that is zero or negative is NOT in this list: Python builds the
+  kernel and lowers a ``[0 x i8]`` / ``[-128 x i8]`` pool (emitted whenever an
+  allocation is used, sized as the max over the slots), and the C++ lowerer
+  emits the same pool in 64 bits, so the output is identical.
 
 Per field:
 
@@ -69,6 +66,8 @@ dtype: a str (subclass) equal to f16 / fp16 / bf16 builds; any other value is
   lone surrogate read as Python prints them).
 lds_pad: bool, int, float, Fraction, Decimal: built by Python; carried as the
   integer that gives the LDS width (``int(tile_n + lds_pad)``, so -8.5 is -9).
+  A pad of ``-tile_n`` or below gives a zero or negative LDS staging size: Python
+  lowers an empty or negative pool and so does the C++ lowerer (identical text).
 name: a str (subclass) or None; ``""`` and any falsy non-str (0, False, [], 0.0)
   are dropped from the name as Python's join drops them; a truthy non-str is
   Python's join ``TypeError``.
@@ -121,8 +120,9 @@ _REQUIRED_SYMBOLS = (
 )
 _ARCH = "gfx950"
 
-# Parity configs that build (0..8) and the ones both engines refuse (9..13).
-_VALID_INDICES = list(range(0, 9))
+# Parity configs that build (0..8, and 14..16 with a zero or negative LDS staging
+# size) and the ones both engines refuse (9..13).
+_VALID_INDICES = list(range(0, 9)) + [14, 15, 16]
 _REFUSED_INDICES = list(range(9, 14))
 
 
@@ -731,34 +731,28 @@ def test_verify_entry_matches_python_diagnostics():
 @pytest.mark.parametrize(
     "kwargs",
     [
-        dict(lds_pad=-64),
-        dict(lds_pad=-65),
+        dict(lds_pad=-64),  # 64 * 0 * 2 = 0 bytes: a `[0 x i8]` pool
+        dict(lds_pad=-65),  # -128 bytes
         dict(lds_pad=-(10**5)),
-        dict(lds_pad=-(2**31)),
+        dict(lds_pad=-(2**31)),  # past 32 bits: -2**38 bytes
         dict(tile_m=16, tile_n=16, vec=2, lds_pad=-16),
         dict(tile_m=32, tile_n=32, vec=4, lds_pad=-1000),
     ],
 )
-def test_non_positive_lds_staging_is_refused_not_lowered_differently(kwargs):
-    """Python builds a kernel whose LDS pool is zero or negative; the C++
-    lowerer cannot reproduce that text, so every cpp entry refuses it."""
+def test_non_positive_lds_staging_lowers_the_same_pool_as_python(kwargs):
+    """Python builds a kernel whose LDS pool is zero or negative and lowers a
+    `[0 x i8]` / `[-N x i8]` global (the pool is emitted whenever an allocation is
+    used, its size the max over the slots); the C++ lowerer does the same, so
+    every entry matches Python's IR and LLVM text."""
     spec = BatchedTranspose2DSpec(**kwargs)
-    build_batched_transpose2d(spec)  # Python builds it ...
-    fields = batched_transpose2d_spec_to_dict(spec)
-    for entry in (
-        native.batched_transpose_serialize_ir,
-        native.batched_transpose_lower_llvm,
-        native.batched_transpose_verify,
-    ):
-        with pytest.raises(
-            NotImplementedError, match="LDS staging size is not positive"
-        ):
-            entry(fields, _ARCH)
-    for mode in ("cpp", "both"):
-        with pytest.raises(NotImplementedError, match="lds_pad"):
-            lower_batched_transpose2d(spec, backend=mode)
-    # ... and the python backend still does.
-    assert lower_batched_transpose2d(spec, backend="python").backend == "python"
+    build_batched_transpose2d(spec)
+    _both_directions(spec)
+    pool = _python_text(spec, _ARCH)
+    assert "x i8] poison" in pool
+    # the verifier reports the same diagnostics
+    assert native.batched_transpose_verify(
+        batched_transpose2d_spec_to_dict(spec), _ARCH
+    ) == [str(d) for d in verify(build_batched_transpose2d(spec, _ARCH))]
 
 
 def _python_text(spec, arch):
@@ -782,8 +776,8 @@ def _not_carried(spec, arch):
     for value in (spec.tile_m, spec.tile_n, spec.vec, width - int(spec.tile_n)):
         if not -(2**31) <= int(value) <= 2**31 - 1:
             return "int"
-    if int(spec.tile_m) * width * 2 <= 0:
-        return "lds"
+    # (A zero or negative LDS staging size is carried: Python's `[0 x i8]` /
+    # `[-128 x i8]` pool is the lowerer's too.)
     return None
 
 
@@ -853,4 +847,4 @@ def test_the_values_the_engine_cannot_carry_are_few_and_named():
         reason = _not_carried(spec, arch)
         if reason:
             reasons.setdefault(reason, []).append(label)
-    assert set(reasons) == {"string", "int", "lds"}, reasons
+    assert set(reasons) == {"string", "int"}, reasons
