@@ -12616,6 +12616,209 @@ TEST_F(TestGraph, BuildPlansHeuristicsChoiceUsesExactCapForRankedWorkspaceKnob)
     EXPECT_TRUE(_engineConfigWorkspaceReads.empty());
 }
 
+TEST_F(TestGraph, BuildPlansRankedWorkspaceLimitIgnoresNotSupportedAndPropagatesOtherErrors)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    // 1. Older same-major backend returning HIPDNN_STATUS_NOT_SUPPORTED is ignored.
+    {
+        hipdnn_frontend::GraphTestUtils graph;
+        prepareFilterGraph(graph, {10}, /*workspaceSize=*/-1, /*ranked=*/true);
+        graph.deselect_workspace_greater_than(100);
+        _engineConfigWorkspace[10] = 50;
+
+        EXPECT_CALL(*_mockBackend, backendSetAttribute(_, _, _, _, _)).Times(AnyNumber());
+        EXPECT_CALL(*_mockBackend,
+                    backendSetAttribute(GraphTestUtils::executionPlanHandleFor(10),
+                                        HIPDNN_ATTR_EXECUTION_PLAN_WORKSPACE_LIMIT_EXT,
+                                        HIPDNN_TYPE_INT64,
+                                        1,
+                                        NotNull()))
+            .WillOnce(Return(HIPDNN_STATUS_NOT_SUPPORTED));
+        mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/50);
+
+        const auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
+        ASSERT_TRUE(result.is_good()) << result.get_message();
+        EXPECT_TRUE(graph.isExecutionPlanFinalized());
+    }
+
+    // 2. Any other backend error on HIPDNN_ATTR_EXECUTION_PLAN_WORKSPACE_LIMIT_EXT propagates.
+    {
+        hipdnn_frontend::GraphTestUtils graph;
+        prepareFilterGraph(graph, {10}, /*workspaceSize=*/-1, /*ranked=*/true);
+        graph.deselect_workspace_greater_than(100);
+        _engineConfigWorkspace[10] = 50;
+
+        EXPECT_CALL(*_mockBackend, backendSetAttribute(_, _, _, _, _)).Times(AnyNumber());
+        EXPECT_CALL(*_mockBackend,
+                    backendSetAttribute(GraphTestUtils::executionPlanHandleFor(10),
+                                        HIPDNN_ATTR_EXECUTION_PLAN_WORKSPACE_LIMIT_EXT,
+                                        HIPDNN_TYPE_INT64,
+                                        1,
+                                        NotNull()))
+            .WillOnce(Return(HIPDNN_STATUS_INTERNAL_ERROR));
+        mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(0));
+
+        const auto result = graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE);
+        EXPECT_EQ(result.code, ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED);
+        EXPECT_NE(result.get_message().find("Failed to set the execution plan workspace limit"),
+                  std::string::npos)
+            << result.get_message();
+        EXPECT_FALSE(graph.isExecutionPlanFinalized());
+    }
+}
+
+TEST_F(TestGraph, CheckSupportRejectsFinalizedRankedPlanWhenWorkspaceLimitTightens)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+    hipdnn_frontend::GraphTestUtils graph;
+    prepareFilterGraph(graph, {10}, /*workspaceSize=*/-1, /*ranked=*/true);
+    graph.deselect_workspace_greater_than(100);
+    _engineConfigWorkspace[10] = 80;
+
+    EXPECT_CALL(*_mockBackend, backendSetAttribute(_, _, _, _, _)).Times(AnyNumber());
+    mockPlanFinalize(10, HIPDNN_STATUS_SUCCESS, Exactly(1), "", /*workspaceSize=*/80);
+
+    ASSERT_TRUE(graph.build_plans(BuildPlanPolicy::HEURISTICS_CHOICE).is_good());
+    ASSERT_TRUE(graph.isExecutionPlanFinalized());
+    EXPECT_TRUE(graph.check_support().is_good());
+
+    // Lowering the workspace limit below the finalized ranked plan's workspaceSize filters it.
+    graph.deselect_workspace_greater_than(79);
+    const auto tightened = graph.check_support();
+    EXPECT_EQ(tightened.code, ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED);
+}
+
+TEST_F(TestGraph, CanCapRankedPlanDeclinesEngineLookupOrKnobUnpackFailureAndIneligibleKnobs)
+{
+    ::testing::FLAGS_gmock_verbose = "error";
+
+    // 1. Engine lookup failure and null engine descriptor both decline capping.
+    for(const bool nullEngine : {false, true})
+    {
+        hipdnn_frontend::GraphTestUtils graph;
+        prepareFilterGraph(graph, {10}, /*workspaceSize=*/-1, /*ranked=*/true);
+        graph.deselect_workspace_greater_than(100);
+        _engineConfigWorkspace[10] = 500;
+
+        EXPECT_CALL(*_mockBackend,
+                    backendGetAttribute(GraphTestUtils::engineConfigHandleFor(10),
+                                        HIPDNN_ATTR_ENGINECFG_ENGINE,
+                                        HIPDNN_TYPE_BACKEND_DESCRIPTOR,
+                                        1,
+                                        _,
+                                        NotNull()))
+            .WillOnce([nullEngine](hipdnnBackendDescriptor_t,
+                                   hipdnnBackendAttributeName_t,
+                                   hipdnnBackendAttributeType_t,
+                                   int64_t,
+                                   int64_t*,
+                                   void* out) {
+                *static_cast<hipdnnBackendDescriptor_t*>(out) = nullptr;
+                return nullEngine ? HIPDNN_STATUS_SUCCESS : HIPDNN_STATUS_INTERNAL_ERROR;
+            });
+
+        EXPECT_EQ(graph.check_support().code, ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED);
+    }
+
+    // 2. unpackKnobsFromDescriptors() failure declines capping.
+    {
+        hipdnn_frontend::GraphTestUtils graph;
+        prepareFilterGraph(graph, {10}, /*workspaceSize=*/-1, /*ranked=*/true);
+        graph.deselect_workspace_greater_than(100);
+        _engineConfigWorkspace[10] = 500;
+
+        int engineStorage = 0;
+        auto engineDesc = reinterpret_cast<hipdnnBackendDescriptor_t>(&engineStorage);
+        EXPECT_CALL(*_mockBackend,
+                    backendGetAttribute(GraphTestUtils::engineConfigHandleFor(10),
+                                        HIPDNN_ATTR_ENGINECFG_ENGINE,
+                                        HIPDNN_TYPE_BACKEND_DESCRIPTOR,
+                                        1,
+                                        _,
+                                        NotNull()))
+            .WillOnce([engineDesc](hipdnnBackendDescriptor_t,
+                                   hipdnnBackendAttributeName_t,
+                                   hipdnnBackendAttributeType_t,
+                                   int64_t,
+                                   int64_t*,
+                                   void* out) {
+                *static_cast<hipdnnBackendDescriptor_t*>(out) = engineDesc;
+                return HIPDNN_STATUS_SUCCESS;
+            });
+        EXPECT_CALL(
+            *_mockBackend,
+            backendGetAttribute(
+                engineDesc, HIPDNN_ATTR_ENGINE_KNOB_INFO, HIPDNN_TYPE_BACKEND_DESCRIPTOR, _, _, _))
+            .WillOnce(Return(HIPDNN_STATUS_INTERNAL_ERROR));
+
+        EXPECT_EQ(graph.check_support().code, ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED);
+    }
+
+    // 3. Non-matching knob ID, deprecated workspace knob, and non-INT64 workspace knob all decline.
+    {
+        hipdnn_frontend::GraphTestUtils graph;
+        prepareFilterGraph(graph, {10}, /*workspaceSize=*/-1, /*ranked=*/true);
+        graph.deselect_workspace_greater_than(100);
+        _engineConfigWorkspace[10] = 500;
+
+        int engineStorage = 0;
+        int otherKnobStorage = 0;
+        int deprecatedKnobStorage = 0;
+        int floatKnobStorage = 0;
+        auto engineDesc = reinterpret_cast<hipdnnBackendDescriptor_t>(&engineStorage);
+        auto otherKnob = reinterpret_cast<hipdnnBackendDescriptor_t>(&otherKnobStorage);
+        auto deprecatedKnob = reinterpret_cast<hipdnnBackendDescriptor_t>(&deprecatedKnobStorage);
+        auto floatKnob = reinterpret_cast<hipdnnBackendDescriptor_t>(&floatKnobStorage);
+
+        EXPECT_CALL(*_mockBackend,
+                    backendGetAttribute(GraphTestUtils::engineConfigHandleFor(10),
+                                        HIPDNN_ATTR_ENGINECFG_ENGINE,
+                                        HIPDNN_TYPE_BACKEND_DESCRIPTOR,
+                                        1,
+                                        _,
+                                        NotNull()))
+            .WillOnce([engineDesc](hipdnnBackendDescriptor_t,
+                                   hipdnnBackendAttributeName_t,
+                                   hipdnnBackendAttributeType_t,
+                                   int64_t,
+                                   int64_t*,
+                                   void* out) {
+                *static_cast<hipdnnBackendDescriptor_t*>(out) = engineDesc;
+                return HIPDNN_STATUS_SUCCESS;
+            });
+        mockKnobInfoQueryRepeated(_mockBackend, engineDesc, {otherKnob, deprecatedKnob, floatKnob});
+        setupKnobDescriptorMockRepeated(_mockBackend,
+                                        otherKnob,
+                                        "test.other_knob",
+                                        "Other knob",
+                                        false,
+                                        HIPDNN_TYPE_INT64,
+                                        int64_t{1},
+                                        int64_t{0},
+                                        int64_t{10});
+        setupKnobDescriptorMockRepeated(_mockBackend,
+                                        deprecatedKnob,
+                                        "global.workspace_size_limit",
+                                        "Deprecated limit",
+                                        true,
+                                        HIPDNN_TYPE_INT64,
+                                        int64_t{500},
+                                        int64_t{0},
+                                        int64_t{500});
+        setupKnobDescriptorMockRepeated(_mockBackend,
+                                        floatKnob,
+                                        "global.workspace_size_limit",
+                                        "Float limit",
+                                        false,
+                                        HIPDNN_TYPE_DOUBLE,
+                                        double{500.0},
+                                        double{0.0},
+                                        double{500.0});
+
+        EXPECT_EQ(graph.check_support().code, ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED);
+    }
+}
+
 TEST_F(TestGraph, BuildPlansHeuristicsChoiceRejectsAllPlansFinalizedOverWorkspaceLimit)
 {
     ::testing::FLAGS_gmock_verbose = "error";

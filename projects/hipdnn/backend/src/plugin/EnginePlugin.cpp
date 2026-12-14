@@ -275,6 +275,13 @@ std::vector<int64_t>
 
     engineIds.resize(numEngines);
 
+    validateApplicableEngineIds(engineIds, _allEngineIds);
+    return engineIds;
+}
+
+void EnginePlugin::validateApplicableEngineIds(const std::vector<int64_t>& engineIds,
+                                               const std::vector<int64_t>& allEngineIds)
+{
     // The provider's order is a preference for engines that the fallback
     // policy does not rank explicitly. Validate without sorting it away.
     for(auto it = engineIds.begin(); it != engineIds.end(); ++it)
@@ -283,14 +290,12 @@ std::vector<int64_t>
         {
             throw HipdnnException(HIPDNN_STATUS_PLUGIN_ERROR, "Duplicate engine IDs found");
         }
-        if(std::find(_allEngineIds.begin(), _allEngineIds.end(), *it) == _allEngineIds.end())
+        if(std::find(allEngineIds.begin(), allEngineIds.end(), *it) == allEngineIds.end())
         {
             throw HipdnnException(HIPDNN_STATUS_PLUGIN_ERROR,
                                   "Engine ID not found in the plugin's known IDs");
         }
     }
-
-    return engineIds;
 }
 
 void EnginePlugin::getEngineDetails(hipdnnEnginePluginHandle_t handle,

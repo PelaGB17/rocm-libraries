@@ -618,6 +618,41 @@ TEST(TestSlottedEngine, AMultiLaunchSlotBesideSingleLaunchSlotsIsApplicableAndBu
     EXPECT_EQ(fixture.log().launches[1].kernel, testId(0x21));
 }
 
+TEST(TestSlottedEngine, SavedGraphRetainsSerializedBytesOnlyWithSerializationNoteAndNonEmptyGraph)
+{
+    const auto note
+        = static_cast<int32_t>(HIPDNN_BEHAVIOR_NOTE_SUPPORTS_EXECUTION_PLAN_SERIALIZATION);
+    const TestGraph graph(makeGraphId(0x41));
+    const TestGraphWithoutBytes emptyGraph;
+
+    // Without the behavior note, savedGraph() stays null even when graph bytes are non-empty.
+    {
+        SlottedEngineFixture fixture(defaultSlotKernels());
+        const auto context = build(fixture, graph);
+        const auto* plan = static_cast<const SlotProgramPlan<StubHandle>*>(&context.plan());
+        EXPECT_EQ(plan->savedGraph(), nullptr);
+    }
+
+    // With the behavior note and non-empty graph bytes, savedGraph() retains an exact copy.
+    {
+        SlottedEngineFixture fixture(defaultSlotKernels(), {}, {}, {}, {note});
+        const auto context = build(fixture, graph);
+        const auto* plan = static_cast<const SlotProgramPlan<StubHandle>*>(&context.plan());
+        ASSERT_NE(plan->savedGraph(), nullptr);
+        const auto expected = graph.bytes();
+        ASSERT_EQ(plan->savedGraph()->size(), expected.size);
+        EXPECT_EQ(std::memcmp(plan->savedGraph()->data(), expected.data, expected.size), 0);
+    }
+
+    // With the behavior note and empty graph bytes, savedGraph() stays null.
+    {
+        SlottedEngineFixture fixture(defaultSlotKernels(), {}, {}, {}, {note});
+        const auto context = build(fixture, emptyGraph);
+        const auto* plan = static_cast<const SlotProgramPlan<StubHandle>*>(&context.plan());
+        EXPECT_EQ(plan->savedGraph(), nullptr);
+    }
+}
+
 } // namespace
 
 #endif // HIPDNN_ENABLE_KERNEL_INGESTOR

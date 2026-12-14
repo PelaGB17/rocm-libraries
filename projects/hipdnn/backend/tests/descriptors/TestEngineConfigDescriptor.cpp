@@ -388,6 +388,163 @@ TEST_F(TestEngineConfigDescriptor, WorkspaceLimitSkipsDeprecatedKnob)
     EXPECT_EQ(config->withWorkspaceLimit(512), nullptr);
 }
 
+TEST_F(TestEngineConfigDescriptor, WorkspaceLimitEdgeCasesCoverUnconstrainedBoundsAndFallbacks)
+{
+    using namespace hipdnn_flatbuffers_sdk::data_objects;
+    constexpr auto NAME = hipdnn_plugin_sdk::WORKSPACE_SIZE_LIMIT_KNOB_NAME;
+    EXPECT_CALL(*getMockEngine(), getEngineId()).WillRepeatedly(Return(1));
+    EXPECT_CALL(*getMockEngine(), getGraph()).WillRepeatedly(Return(getMockGraphDescriptor()));
+    EXPECT_CALL(*getMockGraphDescriptor(), getHandle()).WillRepeatedly(Return(_mockHandle.get()));
+    EXPECT_CALL(*_mockHandle, getPluginResourceManager())
+        .WillRepeatedly(Return(_mockEnginePluginResourceManager));
+    EXPECT_CALL(*_mockEnginePluginResourceManager, getWorkspaceSize(_, _, _)).Times(0);
+    EXPECT_CALL(*_mockEnginePluginResourceManager, destroyEngineDetails(_, _)).Times(AnyNumber());
+
+    EXPECT_CALL(*getMockEngine(), isFinalized()).WillRepeatedly(Return(true));
+    const auto makeConfig = [&](const std::optional<KnobSettingT>& existing) {
+        EngineConfigT ranked;
+        ranked.engine_id = 1;
+        if(existing)
+        {
+            ranked.knobs.push_back(std::make_unique<KnobSettingT>(*existing));
+        }
+        auto cfg = std::make_shared<EngineConfigDescriptor>();
+        cfg->setAttribute(
+            HIPDNN_ATTR_ENGINECFG_ENGINE, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 1, &_mockEngineWrapper);
+        cfg->setEngineConfig(ranked, /*deferWorkspace=*/true);
+        cfg->finalize();
+        return cfg;
+    };
+    hipdnnPluginConstData_t activeDetails{nullptr, 0};
+    EXPECT_CALL(*_mockEnginePluginResourceManager, getEngineDetails(_, _, _))
+        .WillRepeatedly([&](auto, auto, hipdnnPluginConstData_t* out) { *out = activeDetails; });
+    const auto runWithDetails = [&](const EngineDetailsT& details,
+                                    const std::shared_ptr<EngineConfigDescriptor>& cfg,
+                                    int64_t limit) {
+        flatbuffers::FlatBufferBuilder builder;
+        builder.Finish(EngineDetails::Pack(builder, &details));
+        activeDetails = {builder.GetBufferPointer(), builder.GetSize()};
+        return cfg->withWorkspaceLimit(limit);
+    };
+
+    const auto emptyCfg = makeConfig(std::nullopt);
+
+    // 1. No knobs vector (empty details) returns nullptr.
+    {
+        EngineDetailsT details;
+        details.engine_id = 1;
+        EXPECT_EQ(runWithDetails(details, emptyCfg, 512), nullptr);
+    }
+
+    // 2. Unrelated knob preceding an unconstrained workspace-limit knob (range == nullptr)
+    //    tightens directly to limit.
+    {
+        EngineDetailsT details;
+        details.engine_id = 1;
+        auto other = std::make_unique<KnobT>();
+        other->knob_id = "test.unrelated";
+        IntValueT otherDefault;
+        otherDefault.value = 1;
+        other->default_value.Set(otherDefault);
+        details.knobs.push_back(std::move(other));
+        auto knob = std::make_unique<KnobT>();
+        knob->knob_id = NAME;
+        IntValueT defaultValue;
+        defaultValue.value = 4096;
+        knob->default_value.Set(defaultValue);
+        details.knobs.push_back(std::move(knob));
+        const auto limited = runWithDetails(details, emptyCfg, 777);
+        ASSERT_NE(limited, nullptr);
+        const auto* capped
+            = flatbuffers::GetRoot<EngineConfig>(limited->getSerializedEngineConfig().ptr);
+        ASSERT_EQ(capped->knobs()->size(), 1U);
+        EXPECT_EQ(capped->knobs()->Get(0)->value_as_IntValue()->value(), 777);
+    }
+
+    // 3. valid_values combined with [min_value, max_value] bounds clamps to intersection.
+    {
+        EngineDetailsT details;
+        details.engine_id = 1;
+        auto knob = std::make_unique<KnobT>();
+        knob->knob_id = NAME;
+        IntValueT defaultValue;
+        defaultValue.value = 4096;
+        knob->default_value.Set(defaultValue);
+        IntConstraintT range;
+        range.min_value = 256;
+        range.max_value = 1024;
+        range.valid_values = {64, 512, 2048};
+        knob->constraint.Set(range);
+        details.knobs.push_back(std::move(knob));
+        const auto limited = runWithDetails(details, emptyCfg, 1500);
+        ASSERT_NE(limited, nullptr);
+        const auto* capped
+            = flatbuffers::GetRoot<EngineConfig>(limited->getSerializedEngineConfig().ptr);
+        EXPECT_EQ(capped->knobs()->Get(0)->value_as_IntValue()->value(), 512);
+        // Below min_value=256 (even though 64 is in valid_values) returns nullptr.
+        EXPECT_EQ(runWithDetails(details, emptyCfg, 128), nullptr);
+    }
+
+    // 4. Empty valid_values falls back to range; invalid min_value < 0 or step <= 0 returns nullptr.
+    for(const auto [minVal, step] : std::array<std::pair<int64_t, int64_t>, 2>{{{-1, 16}, {0, 0}}})
+    {
+        EngineDetailsT details;
+        details.engine_id = 1;
+        auto knob = std::make_unique<KnobT>();
+        knob->knob_id = NAME;
+        IntValueT defaultValue;
+        defaultValue.value = 4096;
+        knob->default_value.Set(defaultValue);
+        IntConstraintT range;
+        range.min_value = minVal;
+        range.max_value = 4096;
+        range.step = step;
+        range.valid_values = {};
+        knob->constraint.Set(range);
+        details.knobs.push_back(std::move(knob));
+        EXPECT_EQ(runWithDetails(details, emptyCfg, 512), nullptr);
+    }
+
+    // 5. Non-IntValue default or non-IntValue existing setting returns nullptr.
+    {
+        EngineDetailsT details;
+        details.engine_id = 1;
+        auto knob = std::make_unique<KnobT>();
+        knob->knob_id = NAME;
+        FloatValueT floatDefault;
+        floatDefault.value = 1024.0;
+        knob->default_value.Set(floatDefault);
+        details.knobs.push_back(std::move(knob));
+        EXPECT_EQ(runWithDetails(details, emptyCfg, 512), nullptr);
+    }
+    {
+        KnobSettingT badExisting;
+        badExisting.knob_id = NAME;
+        StringValueT strVal;
+        strVal.value = "unlimited";
+        badExisting.value.Set(strVal);
+        const auto badCfg = makeConfig(badExisting);
+        EXPECT_EQ(badCfg->withWorkspaceLimit(512), nullptr);
+    }
+
+    // 6. Negative default value (e.g. -1 unlimited sentinel) still tightens to limit.
+    {
+        EngineDetailsT details;
+        details.engine_id = 1;
+        auto knob = std::make_unique<KnobT>();
+        knob->knob_id = NAME;
+        IntValueT defaultValue;
+        defaultValue.value = -1;
+        knob->default_value.Set(defaultValue);
+        details.knobs.push_back(std::move(knob));
+        const auto limited = runWithDetails(details, emptyCfg, 256);
+        ASSERT_NE(limited, nullptr);
+        const auto* capped
+            = flatbuffers::GetRoot<EngineConfig>(limited->getSerializedEngineConfig().ptr);
+        EXPECT_EQ(capped->knobs()->Get(0)->value_as_IntValue()->value(), 256);
+    }
+}
+
 // A finalized config is shared by execution plans built on other threads. With a deferred
 // workspace, concurrent readers must all see one serialized form and one workspace query.
 TEST_F(TestEngineConfigDescriptor, DeferredWorkspaceConfigIsSafeToReadConcurrentlyAfterFinalize)
