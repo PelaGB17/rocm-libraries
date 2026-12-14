@@ -249,6 +249,26 @@ bool test_null_arguments()
     // NULL arch is the Python default (gfx950); NULL name is None.
     ok &= build_ok(b, rocke_build_transpose_bc_new(&b, &spec, nullptr), "build NULL arch");
     ok &= build_ok(b, rocke_build_transpose_bc_new(&b, &null_name, "gfx950"), "build NULL name");
+    // The _ex entry: a kernel name and a float work-group size replace what the
+    // spec derives (the Python builder's output for a float tile).
+    ok &= check(rocke_build_transpose_bc_ex(nullptr, &spec, "gfx950", "n", true) == nullptr,
+                "build_ex NULL builder");
+    ok &= check_builder_refusal(b,
+                                rocke_build_transpose_bc_ex(&b, nullptr, "gfx950", "n", true),
+                                "build_ex NULL spec",
+                                "NULL spec");
+    {
+        rocke_kernel_def_t* k
+            = rocke_build_transpose_bc_ex(&b, &spec, "gfx950", "custom/name", true);
+        char* text = nullptr;
+        const bool good = k != nullptr && rocke_ir_builder_ok(&b)
+                          && rocke_ir_serialize(k, &text) == ROCKE_OK && text != nullptr
+                          && contains(text, "kernel @custom/name ")
+                          && contains(text, "max_workgroup_size = f:64.0");
+        ok &= check(good, "build_ex names the kernel and records a float work-group size");
+        std::free(text);
+        rocke_ir_builder_free(&b);
+    }
     return ok;
 }
 

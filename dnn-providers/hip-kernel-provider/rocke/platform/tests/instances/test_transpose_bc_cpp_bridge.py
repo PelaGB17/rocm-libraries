@@ -15,76 +15,61 @@ SUBCLASS of the right value is valid), takes ``tile_m % vec`` and
 ``tile_m // vec`` (``lanes_per_col`` / ``lanes_per_row``) and compares their
 product with the arch caps; the builder formats every field into the kernel
 name and reads ``use_buffer_io`` only for its truth value. The Python domain is
-therefore wider than a C struct. The binding and the router
-(``transpose_bc_bridge.py``) hold the rule "in the twin's domain: identical
-output; Python refuses: Python's exact error; Python would build it but the
-struct cannot hold it: ``TypeError``, never a quiet conversion". "Router"
-below means ``lower_transpose_bc(spec, backend="cpp")``; "native" means
-``rocke_engine.transpose_bc_serialize_ir(dict, arch)``. The decisions were read
-off Python's own behaviour, not assumed:
+therefore wider than a C struct, and the bridge keeps what Python does
+(``transpose_bc_native_args`` in ``transpose_bc_bridge.py``):
 
-tile_m, tile_n (int)
-  * ``int`` and ``int`` subclass that fits a C int: identical output, or the
-    identical refusal; the block size is a product of two lane counts and is
-    quoted whole (64-bit in the twin, never wrapped: ``tile_m=tile_n=2**31 - 2,
-    vec=2`` reads ``block_size 1152921500311879681 > 1024``).
-  * ``int`` beyond 32 bits: Python refuses at the block size cap (with its
-    exact number); the router replays that exact error, native raises
-    ``TypeError`` (the struct holds a C int).
-  * integral ``float`` (64.0): Python builds (the kernel name reads ``64.0x64``);
-    the struct holds no float: router and native raise ``TypeError`` for a
-    spec Python builds, and the router replays Python's error for one it
-    refuses.
-  * ``bool`` (True): Python refuses (not a multiple of vec); router replays,
-    native raises ``TypeError``.
-  * ``str`` / ``None``: Python raises its own ``TypeError`` from ``%``; router
-    replays it; native raises ``TypeError``.
-vec (int)
-  * ``int`` / ``int`` subclass in {2, 4, 8}: identical IR. Any other value
-    (0 and negatives included, checked before any division, so no
-    ``ZeroDivisionError``): the identical ``vec must be in {2, 4, 8} (got N)``.
-  * ``bool`` / ``float`` / ``str`` / ``None``: Python refuses (``got True`` /
-    ``got 8`` for '8' / ``got None``) or raises its own ``TypeError`` (8.0
-    cannot be interpreted as an integer); the router replays it; native raises
-    ``TypeError``.
-dtype (str)
-  * ``str`` / ``str`` subclass equal to f16 or bf16 (``fp16`` is NOT accepted
-    by this validator): identical IR.
-  * any other ``str`` (case, whitespace, control characters, quotes,
-    backslashes, non-ASCII, a NUL, a lone surrogate): Python's ``ValueError``
-    ``unsupported dtype <repr>``. The C reason quotes the dtype raw, so the
-    binding rebuilds that text with Python's own ``repr`` from the object; the
-    text is identical, whole.
-  * a non-``str`` (None, 5, bytes): Python's ``ValueError`` ``unsupported
-    dtype <repr>``; router replays it; native raises ``TypeError`` (the struct
-    holds a string).
-use_buffer_io (any object)
-  * Python reads it only for its truth value (``"buf" if self.use_buffer_io``,
-    ``self.use_buffer_io and dtype == "f16"``), so every object is in the
-    domain and the binding reads the truth value: True / False, 0 / 1, "" / "x",
-    [] / [1], None, an object with ``__bool__`` all give the identical IR. It
-    is read after the validity gate, as Python reads it: a spec Python refuses
-    is refused with its error whatever ``use_buffer_io`` is, and a
-    ``__bool__`` that raises raises the same error here (as it does in Python,
-    from ``kernel_name``).
-name (str or None)
-  * ``str`` / ``str`` subclass, including non-ASCII, empty and control
-    characters, a ``/`` (the join turns it into ``_``) and a very long one:
-    identical IR (no length limit in the twin). ``None`` and ``""`` drop the
-    prefix, as in Python.
-  * a NUL inside the name, or a lone surrogate: Python builds; a C string
-    cannot carry it, so router and native raise ``TypeError``.
-  * truthy non-str (5, a tuple): Python's join raises ``TypeError``; the router
-    replays it. Falsy non-str (0): Python builds (the prefix is dropped); router
-    and native raise ``TypeError``.
-arch (str)
-  * a known gfx name: identical IR; an unknown one (including "", other case,
-    trailing space or newline, quotes, non-ASCII, a NUL, a lone surrogate):
-    Python's ``ValueError`` ``invalid transpose_bc spec: "unknown gfx target
-    <repr>; known: [...]. ..."``, whole (the reason is 289 characters; it
-    travels in a caller buffer, not the builder's 256-byte error record) and
-    with Python's repr of the arch, identical.
-  * a non-``str``: replayed (router) / ``TypeError`` (native).
+* a spec whose fields are all plain (an int that is not a bool and fits a C int,
+  a str, a name that is None or a carriable str) goes to the engine as it is;
+  ``use_buffer_io`` is any object, read by the binding for its truth value after
+  the validity gate, as Python reads it;
+* any other spec first goes through the Python builder, which raises its exact
+  error for a spec it refuses (the same type and text, in Python's order);
+* a spec Python builds is carried to the twin as what the builder derived: the
+  integer each tile field stands for (``int()``), the kernel name Python gave it
+  (a float tile reads ``64.0x64``, a falsy non-str name is dropped) and whether
+  ``max_workgroup_size`` is a float; the C++ output is then identical;
+* ``NotImplementedError`` ONLY for what the C++ engine truly cannot carry,
+  listed below.
+
+``test_every_field_value_native_outcome_equals_python`` runs the (field, value)
+probes of ``transpose_value_matrix.py`` (None, bool, int subclass, integral and
+fractional float, numeric and non-numeric str, str subclass, bytes, objects with
+``__index__`` / ``__float__`` / ``__int__`` / ``__str__`` / ``__bool__``, huge
+ints, "", Fraction, Decimal, inf, nan) through Python (construct, validate,
+build, ``kernel_name``, lower, serialize) and through routed ``cpp``, routed
+``both`` and the direct binding fed the router's arguments: a build is identical
+IR and LLVM text, a refusal the identical exception type and message. The only
+values that differ are a name (or kernel name) with a NUL or a lone surrogate (a
+C string cannot carry it) and a numeric field Python builds with that is
+outside a C int; both are a ``NotImplementedError`` from the engine side.
+
+Per field:
+
+tile_m, tile_n: an int (subclass) in a C int: native validator, identical. A
+  float (64.0) or a Fraction: built by Python as ``64.0x64`` with a float
+  ``max_workgroup_size``: identical via the derived name and float flag
+  (the C++ lowerer reads a float work-group size as Python's ``int()`` does). A
+  Decimal is built by Python's lowerer, while its serializer raises: the router
+  raises that same error for the IR entry. bool / str / None / beyond 32 bits:
+  Python refuses (or raises its own TypeError): its exact error.
+vec: an int (subclass) in {2, 4, 8}; any other value (0 included, checked before
+  any division) is ``vec must be in {2, 4, 8} (got N)`` with Python's own
+  ``{vec}`` formatting (``got True`` / ``got None`` / ``got 8`` for '8').
+dtype: a str (subclass) equal to f16 or bf16 (``fp16`` is NOT accepted by this
+  validator); any other value is Python's ``unsupported dtype <repr>`` (the
+  binding rebuilds the text with Python's repr from the object).
+use_buffer_io: any object, by its truth value; a ``__bool__`` that raises
+  raises the same error, after the validity gate.
+name: a str (subclass) or None; ``""`` and any falsy non-str (0, False, [], 0.0)
+  are dropped from the name as Python's join drops them; a truthy non-str is
+  Python's join ``TypeError``.
+arch: a str; unknown ones are Python's ``unknown gfx target <repr>`` text,
+  whole (289 characters, through a caller buffer) with Python's repr.
+
+The direct binding itself (``rocke_engine.transpose_bc_*(dict, arch)``) keeps
+its own typed contract for a raw dict: an int field that is a bool, a float or
+beyond 32 bits is a ``TypeError``; the Python-faithful entry is the router and
+``transpose_bc_native_args``.
 """
 
 from __future__ import annotations
@@ -108,6 +93,7 @@ from rocke.instances.common.transpose_bc import (
 )
 from rocke.instances.common.transpose_bc_bridge import (
     lower_transpose_bc,
+    transpose_bc_native_args,
     transpose_bc_spec_to_dict,
 )
 
@@ -115,6 +101,9 @@ from rocke.instances.common.transpose_bc_bridge import (
 # directory on sys.path (the emitter imports its sibling _emit_common).
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "parity"))
 from transpose_bc_emit import _spec as _parity_spec  # noqa: E402
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from transpose_value_matrix import outcome, transpose_bc_cases  # noqa: E402
 
 _REQUIRED_SYMBOLS = (
     "transpose_bc_lower_llvm",
@@ -472,7 +461,12 @@ def _both_directions(spec, arch=_ARCH):
         assert res.llvm_text == lower_kernel_to_llvm(
             build_transpose_bc(spec, arch), arch=arch, backend="python"
         )
-    assert _native_ir(spec, arch) == expected
+    assert (
+        native.transpose_bc_serialize_ir(
+            *transpose_bc_native_args(spec, arch, want_ir=True)
+        )
+        == expected
+    )
 
 
 @pytest.mark.parametrize(
@@ -513,26 +507,45 @@ def test_accepted_values_give_identical_output(kwargs):
 
 
 @pytest.mark.parametrize(
-    "kwargs, field",
+    "kwargs",
     [
-        (dict(tile_m=64.0), "tile_m"),
-        (dict(tile_n=64.0), "tile_n"),
-        (dict(tile_m=32.0, tile_n=32, vec=4), "tile_m"),
-        (dict(name=0), "name"),
-        (dict(name=False), "name"),
-        (dict(name="a\0b"), "name"),
-        (dict(name="\ud800"), "name"),
+        dict(tile_m=64.0),
+        dict(tile_n=64.0),
+        dict(tile_m=32.0, tile_n=32.0, vec=4),
+        dict(tile_m=64.0, use_buffer_io=1),
+        dict(name=0),
+        dict(name=False),
+        dict(name=[]),
+        dict(tile_m=64.0, name="", dtype="bf16"),
     ],
 )
-def test_python_builds_but_the_struct_cannot_hold_it_is_a_type_error(kwargs, field):
+def test_python_builds_a_float_or_falsy_spec_and_the_twin_builds_the_same(kwargs):
+    """Fields the C struct holds as ints or strings but Python takes as a float
+    or a falsy non-str: identical IR and LLVM text, the kernel name
+    (``64.0x64``, no prefix) included."""
+    _both_directions(TransposeBcSpec(**kwargs))
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        dict(name="a\0b"),
+        dict(name="\ud800"),
+        dict(tile_m=64.0, name="a\0b", use_buffer_io=True),
+    ],
+)
+def test_python_builds_but_the_engine_cannot_carry_it_is_not_implemented(kwargs):
     spec = TransposeBcSpec(**kwargs)
     build_transpose_bc(spec)  # Python builds it ...
-    fields = transpose_bc_spec_to_dict(spec)
-    with pytest.raises(TypeError, match=field):
-        native.transpose_bc_serialize_ir(fields, _ARCH)
-    for mode in ("cpp", "both"):  # ... and the twin refuses it, loudly.
-        with pytest.raises(TypeError, match=field):
+    for mode in ("cpp", "both"):  # ... and the engine says it cannot carry it.
+        with pytest.raises(NotImplementedError):
             lower_transpose_bc(spec, backend=mode)
+    with pytest.raises(NotImplementedError):
+        transpose_bc_native_args(spec, _ARCH)
+    with pytest.raises(NotImplementedError):
+        native.transpose_bc_serialize_ir(
+            *transpose_bc_native_args(spec, _ARCH, want_ir=True)
+        )
 
 
 @pytest.mark.parametrize(
@@ -663,7 +676,7 @@ def test_a_raising_truth_value_raises_the_same_error():
         (dict(dtype=None), "dtype"),
         (dict(name=5), "name"),
         (dict(name=b"x"), "name"),
-        (dict(name="a\0b"), "name"),
+        (dict(vec=None), "vec"),
     ],
 )
 def test_binding_rejects_a_wrong_type_with_a_type_error(fields, field):
@@ -704,3 +717,99 @@ def test_verify_entry_matches_python_diagnostics():
         expected = [str(d) for d in verify(build_transpose_bc(spec, arch))]
         got = native.transpose_bc_verify(transpose_bc_spec_to_dict(spec), arch)
         assert got == expected
+
+
+def _python_text(spec, arch):
+    """Python's lowering and serialization, in the order the router runs them."""
+    kernel = build_transpose_bc(spec, arch)
+    ll = lower_kernel_to_llvm(kernel, arch=arch, backend="python")
+    return serialize(kernel) + "\n" + ll
+
+
+def _not_carried(spec, arch):
+    """Why the engine cannot carry a spec Python builds, from Python's own
+    arithmetic (never from the native outcome); None when it can."""
+    name = build_transpose_bc(spec, arch).name
+    try:
+        name.encode("utf-8")
+    except UnicodeEncodeError:
+        return "string"
+    if "\0" in name:
+        return "string"
+    for value in (spec.tile_m, spec.tile_n, spec.vec):
+        if not -(2**31) <= int(value) <= 2**31 - 1:
+            return "int"
+    return None
+
+
+_MATRIX = list(transpose_bc_cases())
+
+
+def test_the_value_matrix_covers_every_field():
+    labels = {label.split("[")[0] for label, _, _ in _MATRIX}
+    assert labels >= {
+        "tile_m",
+        "tile_n",
+        "vec",
+        "dtype",
+        "use_buffer_io",
+        "name",
+        "arch",
+    }
+    assert len(_MATRIX) >= 150
+
+
+@pytest.mark.parametrize(
+    "label, kwargs, arch", _MATRIX, ids=[label for label, _, _ in _MATRIX]
+)
+def test_every_field_value_native_outcome_equals_python(label, kwargs, arch):
+    """Python's outcome (a build: its IR and LLVM text; a refusal: its exception
+    type and message) is the outcome of routed ``cpp``, routed ``both`` and the
+    direct binding fed the router's arguments."""
+
+    def python():
+        return _python_text(TransposeBcSpec(**kwargs), arch)
+
+    def routed(mode):
+        def run():
+            spec = TransposeBcSpec(**kwargs)
+            res = lower_transpose_bc(spec, arch=arch, backend=mode, want_ir=True)
+            return res.ir_text + "\n" + res.llvm_text
+
+        return run
+
+    def direct():
+        spec = TransposeBcSpec(**kwargs)
+        ll = native.transpose_bc_lower_llvm(*transpose_bc_native_args(spec, arch))
+        ir = native.transpose_bc_serialize_ir(
+            *transpose_bc_native_args(spec, arch, want_ir=True)
+        )
+        return ir + "\n" + ll
+
+    expected = outcome(python)
+    reason = (
+        _not_carried(TransposeBcSpec(**kwargs), arch) if expected[0] == "ok" else None
+    )
+    for name, run in (
+        ("cpp", routed("cpp")),
+        ("both", routed("both")),
+        ("direct", direct),
+    ):
+        got = outcome(run)
+        if reason is not None:
+            assert got[:2] == ("err", "NotImplementedError"), (name, reason, got[:3])
+        else:
+            assert got == expected, (name, label)
+
+
+def test_the_values_the_engine_cannot_carry_are_few_and_named():
+    """The matrix holds a bounded, listed set of NotImplementedError cases."""
+    reasons = {}
+    for label, kwargs, arch in _MATRIX:
+        spec = TransposeBcSpec(**kwargs)
+        if outcome(lambda: _python_text(spec, arch))[0] != "ok":
+            continue
+        reason = _not_carried(spec, arch)
+        if reason:
+            reasons.setdefault(reason, []).append(label)
+    assert set(reasons) == {"string"}, reasons

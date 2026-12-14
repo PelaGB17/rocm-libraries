@@ -95,6 +95,17 @@ bool rocke_batched_transpose2d_is_valid_spec(const rocke_batched_transpose2d_spe
 rocke_kernel_def_t* rocke_build_batched_transpose2d_new(
     rocke_ir_builder_t* b, const rocke_batched_transpose2d_spec_t* spec, const char* arch);
 
+/* rocke_build_batched_transpose2d_new with two overrides of what the Python
+ * builder derives from a spec whose fields are not plain ints (a float tile,
+ * a bool or float lds_pad, a falsy non-str name): `kernel_name` (NULL: derive
+ * it from the spec as spec.kernel_name() does) names the kernel as given, and
+ * `block_size_is_float` records the max_workgroup_size attribute as a float. */
+rocke_kernel_def_t* rocke_build_batched_transpose2d_ex(rocke_ir_builder_t* b,
+                                                       const rocke_batched_transpose2d_spec_t* spec,
+                                                       const char* arch,
+                                                       const char* kernel_name,
+                                                       bool block_size_is_float);
+
 #ifdef __cplusplus
 } /* extern "C" */
 #endif

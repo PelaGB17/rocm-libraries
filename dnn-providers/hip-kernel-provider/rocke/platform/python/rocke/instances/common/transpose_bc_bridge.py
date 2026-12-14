@@ -16,32 +16,36 @@
 It lives beside the builder, not in it, so the builder module stays what the
 translator reads.
 
-Domain. The twin's spec is a C struct, so it holds fewer values than this
-module's duck typing lets through: nothing checks the spec at construction and
-``is_valid_spec`` only tests membership and arithmetic, so a bool or an integral
-float builds in Python. ``_native_domain_error`` names the fields the struct
-cannot hold. The cpp route first replays the Python builder for such a spec: a
-spec Python refuses gets Python's exact error, and one Python would build is
-refused with a ``TypeError`` (a result is never taken from the Python builder,
-and a spec the twin cannot represent never builds silently).
+Domain. The spec is a plain dataclass and ``is_valid_spec`` only tests
+membership and arithmetic, so Python builds specs the C struct cannot hold as
+they are (a float tile, a falsy non-str name). :func:`transpose_bc_native_args`
+keeps what Python does with each (see ``_transpose_bridge_common``): a spec in
+the strict domain goes to the engine as it is; any other spec is first run
+through the Python builder, which raises its exact error for a spec it refuses,
+and a spec it builds is carried to the twin as the values the builder derived.
+Only a value the C struct truly cannot carry is a ``NotImplementedError``.
 
-``use_buffer_io`` is the one field read only for its truth value, so any object
-is in the domain and the binding reads its truth value.
+``use_buffer_io`` is read by Python only for its truth value, so any object is
+in the strict domain and the binding reads its truth value.
 """
 
 from __future__ import annotations
 
 from typing import Tuple
 
+from ._transpose_bridge_common import (
+    carriable,
+    derived,
+    is_c_int,
+    to_c_int,
+)
 from .transpose_bc import TransposeBcSpec, build_transpose_bc
 
 __all__ = [
     "lower_transpose_bc",
+    "transpose_bc_native_args",
     "transpose_bc_spec_to_dict",
 ]
-
-_INT32_MIN = -(2**31)
-_INT32_MAX = 2**31 - 1
 
 
 def transpose_bc_spec_to_dict(spec: TransposeBcSpec) -> dict:
@@ -56,44 +60,48 @@ def transpose_bc_spec_to_dict(spec: TransposeBcSpec) -> dict:
     }
 
 
-def _carriable(text: str) -> bool:
-    """Whether a C string can carry ``text``: no NUL, and a UTF-8 form."""
-    if "\0" in text:
+def _strict(spec: TransposeBcSpec, arch: object) -> bool:
+    """Whether every field is in the twin's strict domain: the native readers
+    take the spec dict as it is (an int that is not a bool and fits a C int, a
+    str dtype and arch, a name that is None or a str a C string can carry)."""
+    if not all(is_c_int(getattr(spec, k)) for k in ("tile_m", "tile_n", "vec")):
         return False
-    try:
-        text.encode("utf-8")
-    except UnicodeEncodeError:
+    if not isinstance(spec.dtype, str) or not isinstance(arch, str):
         return False
-    return True
+    return spec.name is None or (isinstance(spec.name, str) and carriable(spec.name))
 
 
-def _native_domain_error(spec: TransposeBcSpec, arch: object) -> "str | None":
-    """The first field of ``spec`` (or ``arch``) the C struct cannot hold, as
-    the refusal text; None when every field is in the twin's domain.
+def transpose_bc_native_args(
+    spec: TransposeBcSpec, arch: object, *, want_ir: bool = False
+) -> Tuple[dict, object]:
+    """``(spec dict, arch)`` for the ``rocke_engine.transpose_bc_*`` entries,
+    such that the engine's outcome is Python's.
 
-    Mirrors ``read_int`` / ``read_str`` of the binding: an int field is an
-    ``int`` that is not a ``bool`` and fits a C ``int``; ``dtype`` and ``arch``
-    are a ``str`` (one a C string cannot carry equals no dtype name or arch, and
-    the binding refuses it with Python's own text); ``name`` is a ``str`` a C
-    string can carry, or None."""
-    for key in ("tile_m", "tile_n", "vec"):
-        v = getattr(spec, key)
-        if (
-            not isinstance(v, int)
-            or isinstance(v, bool)
-            or not _INT32_MIN <= v <= _INT32_MAX
-        ):
-            return f"{key} must be an int that fits a 32-bit C int"
-    if not isinstance(spec.dtype, str):
-        return "dtype must be a str"
-    if spec.name is not None:
-        if not isinstance(spec.name, str):
-            return "name must be a str or None"
-        if not _carriable(spec.name):
-            return "name must be a str without an embedded NUL that has a UTF-8 form"
-    if not isinstance(arch, str):
-        return "arch must be a str"
-    return None
+    A spec outside the strict domain is first run through the Python builder:
+    whatever Python raises for it is raised here, in Python's order (with
+    ``want_ir``, for the serialized-IR entry, also whatever Python's serializer
+    raises for the kernel it built). A spec Python builds is carried as the
+    integers its tile fields stand for, the kernel name Python gave it and
+    whether ``max_workgroup_size`` is a float (``NotImplementedError`` only for
+    a value a C int / C string cannot carry)."""
+    if _strict(spec, arch):
+        return transpose_bc_spec_to_dict(spec), arch
+    kernel = build_transpose_bc(spec, arch)  # Python's own checks
+    if want_ir:
+        from ...core.ir_serialize import serialize
+
+        serialize(kernel)
+    name, size_is_float = derived(kernel, arch)
+    return {
+        "tile_m": to_c_int("tile_m", spec.tile_m),
+        "tile_n": to_c_int("tile_n", spec.tile_n),
+        "vec": to_c_int("vec", spec.vec),
+        "dtype": spec.dtype,
+        "use_buffer_io": spec.use_buffer_io,
+        "name": None,
+        "kernel_name": name,
+        "workgroup_size_float": size_is_float,
+    }, arch
 
 
 def lower_transpose_bc(
@@ -117,16 +125,9 @@ def lower_transpose_bc(
         return ll, serialize(k) if wi else ""
 
     def cpp(entry: str) -> str:
-        why = _native_domain_error(spec, arch)
-        if why is not None:
-            # Python's own verdict first: a spec it refuses is refused with its
-            # exact error. One it builds is outside what the twin can hold.
-            py_fn(False)
-            raise TypeError(f"{why}: {spec!r}")
+        args = transpose_bc_native_args(spec, arch, want_ir=entry == "serialize_ir")
         engine = import_engine()
-        return getattr(engine, f"transpose_bc_{entry}")(
-            transpose_bc_spec_to_dict(spec), arch
-        )
+        return getattr(engine, f"transpose_bc_{entry}")(*args)
 
     return lower_family(
         family="transpose_bc",

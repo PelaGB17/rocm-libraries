@@ -24,10 +24,11 @@
  * dtype or the arch is rebuilt with Python's repr (transpose_binding_glue.hpp).
  *
  * Argument types, per field (the reasoning is in the bridge test's docstring):
- *   tile_m, tile_n, vec   an int that is not a bool and fits a C int (Python's
- *                         duck typing also builds a bool or an integral float,
- *                         and an int beyond 32 bits); anything else is a
- *                         TypeError;
+ *   tile_m, tile_n, vec   an int that is not a bool and fits a C int; anything
+ *                         else is a TypeError. (A spec Python builds with a
+ *                         float or a Fraction is carried by the router as its
+ *                         integers plus the two extra keys below, so this
+ *                         contract holds for a raw dict only.)
  *   dtype                 a str; one a C string cannot carry (a NUL) equals no
  *                         dtype name, so it is the Python's ValueError;
  *   use_buffer_io         any object: Python reads it only for its truth value
@@ -37,8 +38,14 @@
  *                         gate, as Python reads it, and a __bool__ that raises
  *                         raises here;
  *   name                  a str or None (None leaves the prefix out, as in
- *                         Python); one a C string cannot carry (a NUL) is a
- *                         TypeError.
+ *                         Python); one a C string cannot carry (a NUL, a lone
+ *                         surrogate) is a NotImplementedError;
+ *   kernel_name (optional) a str that names the kernel as given, in place of
+ *                         the one derived from the spec (what the Python builder
+ *                         derived for a spec with float tiles or a falsy
+ *                         non-str name); uncarriable: NotImplementedError;
+ *   workgroup_size_float  a bool (optional): max_workgroup_size is recorded as
+ *                         a float, as Python does for float tiles.
  * A str subclass or an int subclass is read by value, as Python reads it.
  */
 #include <pybind11/pybind11.h>
@@ -78,6 +85,9 @@ struct Spec
     std::string name;
     py::object dtype_object; // the dtype as given, for the refusal text
     py::object use_buffer_io; // as given; its truth value is read after the gate
+    std::string kernel_name; // the Python builder's kernel name, when it is not the derived one
+    bool has_kernel_name = false;
+    bool block_size_is_float = false;
 
     explicit Spec(const py::dict& d)
     {
@@ -116,10 +126,21 @@ struct Spec
             else
             {
                 if(!read_str("name", v, "a str or None", name))
-                    throw py::type_error("name must be a str without an embedded NUL "
-                                         "that has a UTF-8 form");
+                    throw_uncarriable("name");
                 spec.name = name.c_str();
             }
+        }
+        if(auto v = get("kernel_name"))
+        {
+            if(!read_str("kernel_name", v, "a str", kernel_name))
+                throw_uncarriable("kernel_name");
+            has_kernel_name = true;
+        }
+        if(auto v = get("workgroup_size_float"))
+        {
+            if(!PyBool_Check(v.ptr()))
+                throw py::type_error("workgroup_size_float must be a bool");
+            block_size_is_float = v.ptr() == Py_True;
         }
         if(recognized != d.size())
             throw py::type_error("unexpected field in TransposeBcSpec");
@@ -150,7 +171,12 @@ auto with_kernel(const py::dict& d, const py::object& arch_arg, const char* fn, 
     }
     rocke_ir_builder_t b;
     std::memset(&b, 0, sizeof(b));
-    rocke_kernel_def_t* k = rocke_build_transpose_bc_new(&b, &s.spec, arch.text.c_str());
+    rocke_kernel_def_t* k
+        = rocke_build_transpose_bc_ex(&b,
+                                      &s.spec,
+                                      arch.text.c_str(),
+                                      s.has_kernel_name ? s.kernel_name.c_str() : nullptr,
+                                      s.block_size_is_float);
     auto guard = rocke_bindings::own_builder(&b, rocke_ir_builder_free);
     if(!k || !rocke_ir_builder_ok(&b))
     {

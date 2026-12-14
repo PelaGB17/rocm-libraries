@@ -274,8 +274,10 @@ bool rocke_batched_transpose2d_is_valid_spec(const rocke_batched_transpose2d_spe
  *
  * Every IR-emitting call is its own statement so the op order is Python's
  * left-to-right order (C++ leaves argument evaluation order unspecified). */
-static rocke_kernel_def_t*
-    bt_build(rocke_ir_builder_t* b, const rocke_batched_transpose2d_spec_t* spec, const char* arch)
+static rocke_kernel_def_t* bt_build(rocke_ir_builder_t* b,
+                                    const rocke_batched_transpose2d_spec_t* spec,
+                                    const char* arch,
+                                    bool block_size_is_float)
 {
     char why[512];
     if(!rocke_batched_transpose2d_is_valid_spec(spec, arch, why, sizeof(why)))
@@ -298,7 +300,10 @@ static rocke_kernel_def_t*
     const int vec = spec->vec;
     const int BS = rocke_batched_transpose2d_block_size(spec);
 
-    rocke_attr_set_int(b, &b->kernel->attrs, "max_workgroup_size", BS);
+    if(block_size_is_float)
+        rocke_attr_set_float(b, &b->kernel->attrs, "max_workgroup_size", (double)BS);
+    else
+        rocke_attr_set_int(b, &b->kernel->attrs, "max_workgroup_size", BS);
 
     rocke_param_opts_t opts_x{};
     opts_x.noalias = true;
@@ -416,9 +421,15 @@ static rocke_kernel_def_t*
 
 /* NULL `b` is refused. Any other refusal initialises `b` (so the caller can
  * read its error and free it) and returns NULL with its sticky error set. The
- * kernel name is not length-limited. */
-rocke_kernel_def_t* rocke_build_batched_transpose2d_new(
-    rocke_ir_builder_t* b, const rocke_batched_transpose2d_spec_t* spec, const char* arch)
+ * kernel name is not length-limited. `kernel_name` (NULL: derive it from the
+ * spec) names the kernel as given; `block_size_is_float` records the
+ * max_workgroup_size attribute as a float, as the Python builder does for a
+ * spec whose tiles are floats. */
+rocke_kernel_def_t* rocke_build_batched_transpose2d_ex(rocke_ir_builder_t* b,
+                                                       const rocke_batched_transpose2d_spec_t* spec,
+                                                       const char* arch,
+                                                       const char* kernel_name,
+                                                       bool block_size_is_float)
 {
     if(b == NULL)
     {
@@ -435,7 +446,7 @@ rocke_kernel_def_t* rocke_build_batched_transpose2d_new(
     {
         try
         {
-            name = bt_kernel_name(spec);
+            name = kernel_name != NULL ? std::string(kernel_name) : bt_kernel_name(spec);
         }
         catch(...)
         {
@@ -452,5 +463,12 @@ rocke_kernel_def_t* rocke_build_batched_transpose2d_new(
         rocke_i_set_err_msg(b, refusal_code, refusal);
         return NULL;
     }
-    return ckc::guard_builder(b, [&]() -> rocke_kernel_def_t* { return bt_build(b, spec, arch); });
+    return ckc::guard_builder(
+        b, [&]() -> rocke_kernel_def_t* { return bt_build(b, spec, arch, block_size_is_float); });
+}
+
+rocke_kernel_def_t* rocke_build_batched_transpose2d_new(
+    rocke_ir_builder_t* b, const rocke_batched_transpose2d_spec_t* spec, const char* arch)
+{
+    return rocke_build_batched_transpose2d_ex(b, spec, arch, NULL, false);
 }

@@ -277,8 +277,10 @@ static void tbc_move(rocke_ir_builder_t* b,
     *off = rocke_b_add(b, *off, delta);
 }
 
-static rocke_kernel_def_t*
-    tbc_build(rocke_ir_builder_t* b, const rocke_transpose_bc_spec_t* spec, const char* arch)
+static rocke_kernel_def_t* tbc_build(rocke_ir_builder_t* b,
+                                     const rocke_transpose_bc_spec_t* spec,
+                                     const char* arch,
+                                     bool block_size_is_float)
 {
     char why[512];
     if(!rocke_transpose_bc_is_valid_spec(spec, arch, why, sizeof(why)))
@@ -294,7 +296,10 @@ static rocke_kernel_def_t*
     const int LANES_N = TN / VEC; /* lanes_per_row */
     const int LANES_M = TM / VEC; /* lanes_per_col */
 
-    rocke_attr_set_int(b, &b->kernel->attrs, "max_workgroup_size", BS);
+    if(block_size_is_float)
+        rocke_attr_set_float(b, &b->kernel->attrs, "max_workgroup_size", (double)BS);
+    else
+        rocke_attr_set_int(b, &b->kernel->attrs, "max_workgroup_size", BS);
 
     rocke_param_opts_t opts_x;
     memset(&opts_x, 0, sizeof(opts_x));
@@ -399,10 +404,15 @@ static rocke_kernel_def_t*
 
 /* NULL `b` is refused. Any other refusal initialises `b` (so the caller can
  * read its error and free it) and returns nullptr with its sticky error set.
- * The kernel name is not length-limited. */
-rocke_kernel_def_t* rocke_build_transpose_bc_new(rocke_ir_builder_t* b,
-                                                 const rocke_transpose_bc_spec_t* spec,
-                                                 const char* arch)
+ * The kernel name is not length-limited. `kernel_name` (NULL: derive it from
+ * the spec) names the kernel as given; `block_size_is_float` records the
+ * max_workgroup_size attribute as a float, as the Python builder does for a
+ * spec whose tiles are floats. */
+rocke_kernel_def_t* rocke_build_transpose_bc_ex(rocke_ir_builder_t* b,
+                                                const rocke_transpose_bc_spec_t* spec,
+                                                const char* arch,
+                                                const char* kernel_name,
+                                                bool block_size_is_float)
 {
     if(b == nullptr)
         return nullptr;
@@ -417,7 +427,7 @@ rocke_kernel_def_t* rocke_build_transpose_bc_new(rocke_ir_builder_t* b,
     {
         try
         {
-            name = tbc_kernel_name(spec);
+            name = kernel_name != nullptr ? std::string(kernel_name) : tbc_kernel_name(spec);
         }
         catch(...)
         {
@@ -432,5 +442,13 @@ rocke_kernel_def_t* rocke_build_transpose_bc_new(rocke_ir_builder_t* b,
         rocke_i_set_err_msg(b, refusal_code, refusal);
         return nullptr;
     }
-    return ckc::guard_builder(b, [&]() -> rocke_kernel_def_t* { return tbc_build(b, spec, arch); });
+    return ckc::guard_builder(
+        b, [&]() -> rocke_kernel_def_t* { return tbc_build(b, spec, arch, block_size_is_float); });
+}
+
+rocke_kernel_def_t* rocke_build_transpose_bc_new(rocke_ir_builder_t* b,
+                                                 const rocke_transpose_bc_spec_t* spec,
+                                                 const char* arch)
+{
+    return rocke_build_transpose_bc_ex(b, spec, arch, nullptr, false);
 }

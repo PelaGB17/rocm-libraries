@@ -17,7 +17,7 @@
  *               by value; anything else is a TypeError, never a quiet
  *               conversion;
  *   str field   a str, subclasses read by value; a str a C string cannot carry
- *               (a NUL, a lone surrogate) is TypeError for a name, and for the
+ *               (a NUL, a lone surrogate) is NotImplementedError for a name, and for the
  *               dtype and the arch a value no valid one equals (the
  *               validator refuses it, with Python's text).
  *
@@ -94,6 +94,19 @@ struct ArchArg
             text = "?";
     }
 };
+
+/* A str the C struct cannot carry although Python builds with it (a NUL, or a
+ * lone surrogate with no UTF-8 form): a NotImplementedError, never a quiet
+ * change of the name. */
+[[noreturn]] inline void throw_uncarriable(const char* key)
+{
+    PyErr_SetString(PyExc_NotImplementedError,
+                    (std::string(key)
+                     + " holds a NUL or a character with no UTF-8 form, which the C++ engine's "
+                       "C string cannot carry; use the python backend")
+                        .c_str());
+    throw py::error_already_set();
+}
 
 /* `reason`, a C validator reason, as Python's text for the same refusal:
  *   unsupported dtype '<raw>'      -> unsupported dtype {dtype!r}
