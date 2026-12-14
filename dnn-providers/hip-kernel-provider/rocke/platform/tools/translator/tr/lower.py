@@ -6231,6 +6231,9 @@ class Fn:
             filled = self.call_filled(f"{cls}.{attr}", fn, node, recv=recv)
             if filled is not None:
                 return filled
+        inh = inherited_helper_method(self.mod, cls, attr) if sig is None else None
+        if inh is not None:
+            return self.call_inherited_method(recv, inh, attr, node)
         if sig is None or fn is None:
             raise Refuse(node, f"method {cls}.{attr} is not translated")
         bound = self.bind_call_args(node, py_params(fn), skip=1)
@@ -6251,6 +6254,26 @@ class Fn:
             else:
                 raise Refuse(node, f"missing argument {pname} to {cls}.{attr}")
         return self.bind(CE(f"{sig.name}({', '.join(args)})", sig.ret, False), attr)
+
+    def call_inherited_method(self, recv: CE, inh: dict, attr: str, node):
+        """self.m() of a method the class inherits from a rocke.* helper base
+        (INHERITED_METHODS): the C twin takes the fields the method reads and
+        returns the value it stores, so the call is the field store
+        self.<store> = twin(self.<read>, ...). Python's method returns None."""
+        cf = self.env.c_func(inh["c"])
+        if cf is None or len(cf.params) != len(inh["args"]):
+            raise Refuse(node, f"no C twin {inh['c']} for inherited method {attr}")
+        if node.args or node.keywords:
+            raise Refuse(node, f"arguments to inherited method {attr}")
+        args = []
+        for path, (pt, _pn) in zip(inh["args"], cf.params):
+            v = recv
+            for part in path.split("."):
+                v = self.field(v, part, node)
+            args.append(self.coerce(v, pt, node))
+        val = CE(f"{cf.name}({', '.join(args)})", cf.ret, False)
+        self.store_field(self.field(recv, inh["store"], node), val, node)
+        return CE("", T.VOID, False)
 
     def platform_py_member(self, cf, attr: str):
         """The Python member a documented C twin mirrors: its doc names the
@@ -10140,6 +10163,23 @@ def rocke_method_entry(env: Env, sname: str, attr: str) -> tuple | None:
     }
     cache[key] = (e, selfs[0])
     return cache[key]
+
+
+def inherited_helper_method(mod, cls: str, attr: str):
+    """A method class cls of module mod inherits from a rocke.* helper base
+    class (WarpTileBlockSizeMixin._init_block_size), as the adapters.py
+    INHERITED_METHODS entry that says how its C twin is called, or None: cls
+    has no body of its own for attr, and a base class defined in a rocke.*
+    module does."""
+    from .adapters import INHERITED_METHODS
+
+    if (cls, attr) in mod.methods:
+        return None
+    pycls = getattr(mod.pymod, cls, None)
+    for k in getattr(pycls, "__mro__", ())[1:]:
+        if attr in k.__dict__ and k.__module__.startswith("rocke."):
+            return INHERITED_METHODS.get((k.__name__, attr))
+    return None
 
 
 def py_params(fn: ast.FunctionDef) -> list[dict]:

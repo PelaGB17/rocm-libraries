@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: MIT
 
 """Rules found porting batched_contraction (gap G4): math.prod of an int
-sequence, "sep".join over a generator expression."""
+sequence, "sep".join over a generator expression, a method inherited from a
+rocke.* helper mixin (WarpTileBlockSizeMixin._init_block_size)."""
 
 from __future__ import annotations
 
@@ -17,7 +18,27 @@ from trtest import ROCKE, TR, overlay_root, platform_probe, strip_holes
 
 PROBE = """\
 import math
+from dataclasses import dataclass
 from typing import Sequence
+
+from rocke.helpers.spec import WarpTileBlockSizeMixin
+
+
+@dataclass(frozen=True)
+class ProbeWarps:
+    warp_m: int = 2
+    warp_n: int = 2
+    warp_k: int = 1
+
+
+@dataclass(frozen=True)
+class ProbeMixSpec(WarpTileBlockSizeMixin):
+    tile: ProbeWarps
+    wave_size: int = 64
+    block_size: int = 0
+
+    def __post_init__(self) -> None:
+        self._init_block_size()
 
 
 def probe_prod(shape: Sequence[int]) -> int:
@@ -51,7 +72,12 @@ def _run(env, abi, out=None):
 @pytest.fixture(scope="module")
 def probe(tmp_path_factory, clang_format):
     root = tmp_path_factory.mktemp("bc_rules")
-    env = platform_probe(root, PROBE)
+    env = platform_probe(
+        root,
+        PROBE,
+        # the classes are public: a private one is dropped as unused
+        edits=[("__all__ = [", '__all__ = [\n    "ProbeWarps",\n    "ProbeMixSpec",')],
+    )
     probe_py = (
         root / "python" / "rocke" / "instances" / "common" / "batched_transpose.py"
     ).read_text()
@@ -80,7 +106,7 @@ def probe(tmp_path_factory, clang_format):
     return _run(env, abi / "rocke"), re.sub(r"\s+", " ", cpp), cpp, abi
 
 
-def _compile_run(probe, tmp_path, calls):
+def _compile_run(probe, tmp_path, calls, extra=""):
     exe = shutil.which("g++")
     if exe is None:
         pytest.skip("no g++")
@@ -90,7 +116,9 @@ def _compile_run(probe, tmp_path, calls):
     )
     driver = tmp_path / "driver.cpp"
     driver.write_text(
-        'extern "C" int run_probe();\nint main() { return run_probe(); }\n'
+        '#include <cstdint>\nextern "C" int run_probe();\n'
+        + extra
+        + "int main() { return run_probe(); }\n"
     )
     bin_path = tmp_path / "rt"
     p = subprocess.run(
@@ -149,4 +177,48 @@ def test_join_over_generator_runtime(probe, tmp_path):
         "}\n"
     )
     run = _compile_run(probe, tmp_path, calls)
+    assert run.returncode == 0, (run.returncode, run.stdout + run.stderr)
+
+
+def test_inherited_mixin_method_translates(probe):
+    assert re.search(
+        r"^translated +ProbeMixSpec\.__post_init__$", probe[0], re.M
+    ), probe[0]
+
+
+def test_inherited_mixin_method_calls_the_twin(probe):
+    assert "rocke_warp_tile_init_block_size(" in probe[1], probe[1]
+
+
+def test_inherited_mixin_method_takes_self_by_mutable_pointer(probe):
+    # the call stores into self, so the generated entry cannot keep a const self
+    header = next((probe[3] / "rocke").glob("instance_batched_transpose.h")).read_text()
+    m = re.search(r"\n(\w[^;]*probe_mix_spec_validate\([^)]*\));", header)
+    assert m is not None, header
+    assert "const rocke" not in m.group(1), m.group(1)
+
+
+def test_inherited_mixin_method_runtime(probe, tmp_path):
+    # block_size is derived from the warp grid while 0, kept when set
+    calls = (
+        'extern "C" int run_probe() {\n'
+        "    rocke_batched_transpose_probe_mix_spec_t a{};\n"
+        "    a.tile = {2, 3, 1};\n"
+        "    a.wave_size = 64;\n"
+        "    rocke_batched_transpose_probe_mix_spec_validate(&a);\n"
+        "    if(a.block_size != 384) return 1;\n"
+        "    rocke_batched_transpose_probe_mix_spec_t b = a;\n"
+        "    b.block_size = 128;\n"
+        "    rocke_batched_transpose_probe_mix_spec_validate(&b);\n"
+        "    if(b.block_size != 128) return 2;\n"
+        "    return 0;\n"
+        "}\n"
+    )
+    twin = (
+        'extern "C" int rocke_warp_tile_init_block_size(int cur, int m, int n, int k, int w)\n'
+        "{\n"
+        "    return cur == 0 ? m * n * k * w : cur;\n"
+        "}\n"
+    )
+    run = _compile_run(probe, tmp_path, calls, twin)
     assert run.returncode == 0, (run.returncode, run.stdout + run.stderr)

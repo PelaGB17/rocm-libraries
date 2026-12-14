@@ -1599,6 +1599,15 @@ def _platform_struct(env: Env, mod: Module, c: str) -> str | None:
     return sname if sname in env.headers.typedef_file else None
 
 
+def _stores_inherited(mod: Module, cls: str, attr: str) -> bool:
+    """attr is a method cls inherits from a rocke.* helper base whose C twin
+    returns the value to store (adapters.INHERITED_METHODS): calling it
+    stores into self."""
+    from .lower import inherited_helper_method
+
+    return inherited_helper_method(mod, cls, attr) is not None
+
+
 def u3_mutating(
     env: Env, mod: Module, cls: str, fn: ast.FunctionDef, seen: set | None = None
 ) -> bool:
@@ -1637,7 +1646,10 @@ def u3_mutating(
         elif (
             isinstance(v, ast.Name)
             and v.id == me
-            and _u3_method(env, mod, cls, attr, seen)
+            and (
+                _u3_method(env, mod, cls, attr, seen)
+                or _stores_inherited(mod, cls, attr)
+            )
         ):
             return True
     return False
