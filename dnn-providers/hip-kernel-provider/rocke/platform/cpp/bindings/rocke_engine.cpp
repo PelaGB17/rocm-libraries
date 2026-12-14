@@ -117,6 +117,9 @@ void register_fused_moe_e2e(py::module_& m);
 /* Defined in rocke_engine_moe_gemm_fused.cpp. */
 void register_moe_gemm_fused(py::module_& m);
 
+/* The batched N-D contraction twin (rocke_engine_batched_contraction.cpp). */
+void register_batched_contraction(py::module_& m);
+
 namespace
 {
 
@@ -3451,4 +3454,7 @@ PYBIND11_MODULE(rocke_engine, m)
 
     /* ---- fused-MoE end-to-end orchestrator (separate TU) ---- */
     register_fused_moe_e2e(m);
+
+    /* ---- batched N-D contraction twin (separate TU) ---- */
+    register_batched_contraction(m);
 }

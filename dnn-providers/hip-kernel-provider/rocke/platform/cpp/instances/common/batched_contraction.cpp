@@ -4,6 +4,7 @@
 
 #include "rocke/instance_batched_contraction.h"
 
+#include <limits.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -59,12 +60,21 @@ rocke_batched_gemm_spec_t
     std::string shape_tag = val_3;
     std::string prefix = py::str(self->name) + std::string("_b") + py::str(shape_tag);
     int64_t batch_count_4 = py_BatchedContractionSpec_batch_count(self);
+    /* HAND EDIT (generated: `(int)batch_count_4`, a silent wrap). The flattened
+     * batch count is an unbounded Python int and BatchedGemmSpec.batch_size a C
+     * int. batch_size is informational (nothing the builder, the validator or
+     * kernel_name reads depends on it), so a count outside a C int saturates
+     * instead of wrapping to a wrong or negative value; the launch grid, which
+     * does carry the count, refuses it (rocke_batched_contraction_grid). */
+    const int batch_size_5 = batch_count_4 > (int64_t)INT_MAX ? INT_MAX
+                             : batch_count_4 < (int64_t)INT_MIN ? INT_MIN
+                                                                : (int)batch_count_4;
     return rocke_batched_gemm_spec_t{.name = py::keep(prefix),
                                      .tile = self->tile,
                                      .trait = self->trait,
                                      .wave_size = self->wave_size,
                                      .block_size = self->block_size,
-                                     .batch_size = (int)batch_count_4};
+                                     .batch_size = batch_size_5};
 }
 
 /* py: kernel_name (batched_contraction.py:151) */
@@ -107,12 +117,22 @@ std::tuple<bool, const char*> py_is_valid_spec(const rocke_batched_contraction_s
         return std::tuple<bool, const char*>{false, py::keep(e_3)};
     }
     rocke_batched_gemm_spec_t to_batched_spec_4 = py_BatchedContractionSpec_to_batched_spec(spec);
-    char reason_5[512] = "";
-    [[maybe_unused]] const bool ok_6
-        = rocke_batched_gemm_is_valid_spec(&to_batched_spec_4, arch, reason_5, sizeof(reason_5));
-    const auto unpack_7 = std::tuple<bool, std::string>{ok_6, std::string(reason_5)};
-    bool ok = std::get<0>(unpack_7);
-    std::string why = std::get<1>(unpack_7);
+    /* HAND EDIT (generated: `char reason_5[512]`, which cut a longer reason,
+     * e.g. the unknown-arch list around a long arch string): the buffer grows
+     * until the sibling's validator fits its whole reason. */
+    std::vector<char> reason_5(512, '\0');
+    bool ok_6;
+    for(;;)
+    {
+        reason_5.assign(reason_5.size(), '\0');
+        ok_6 = rocke_batched_gemm_is_valid_spec(
+            &to_batched_spec_4, arch, reason_5.data(), reason_5.size());
+        if(strlen(reason_5.data()) + 1 < reason_5.size() || reason_5.size() > ((size_t)1 << 28))
+            break;
+        reason_5.assign(reason_5.size() * 2, '\0');
+    }
+    bool ok = ok_6;
+    std::string why = std::string(reason_5.data());
     if(!ok)
     {
         std::string e_8 = std::string("base batched_gemm spec invalid: ") + py::str(why);
@@ -143,6 +163,11 @@ std::array<int64_t, 3>
     py_batched_contraction_grid(const rocke_batched_contraction_spec_t* spec, int m, int n)
 {
     int64_t batch_count_1 = py_BatchedContractionSpec_batch_count(spec);
+    /* HAND EDIT (generated: `(int)batch_count_1`, a silent wrap): the grid's z
+     * extent is the flattened batch count, which the C int[3] cannot carry when
+     * it is out of range. */
+    if(batch_count_1 > (int64_t)INT_MAX || batch_count_1 < (int64_t)INT_MIN)
+        throw ckc::ValueError("result does not fit in C int");
     rocke_batched_gemm_spec_t to_batched_spec_2 = py_BatchedContractionSpec_to_batched_spec(spec);
     int fix_3[3] = {};
     [[maybe_unused]] const rocke_status_t ok_4
@@ -200,7 +225,11 @@ int rocke_batched_contraction_spec_batch_count(const rocke_batched_contraction_s
     return py_adapt::with_reason<int>(reason, reason_cap, -1, [&]() -> int {
         if(self == nullptr)
             throw ckc::ValueError(std::string("NULL spec"));
-        return py_BatchedContractionSpec_batch_count(self);
+        const int64_t count = py_BatchedContractionSpec_batch_count(self);
+        /* HAND EDIT: the lambda's `-> int` narrowed an int64 silently. */
+        if(count > (int64_t)INT_MAX || count < (int64_t)INT_MIN)
+            throw ckc::ValueError(std::string("result does not fit in C int"));
+        return (int)count;
     });
 }
 
