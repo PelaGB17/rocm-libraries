@@ -45,20 +45,19 @@
  * Only then are the converted values handed to the twin. When every field is an
  * exact int / str / bool the twin's own derivation runs (the generated entries
  * rocke_build_qwen3_kv_*_new) and its kernel name is compared with Python's;
- * otherwise the hand-added entries take Python's kernel name and (append) the
- * derived integers in a plan.
+ * otherwise the hand-added `_planned_new` entries take, in a plan, everything
+ * Python derived from the field objects: the kernel name, the integers
+ * (append) and the outcome of each dtype test (the IR type names `_dtype_ir`
+ * resolved, the fp8 branch of the dequant, `== "bf16"`, the quantizer's
+ * canonical name and `!= "bf16"` of the append). The twin therefore builds
+ * what Python builds even for a dtype object whose equality tests disagree.
  *
  * The twin builds exactly what Python would, with these exceptions, each a
  * NotImplementedError and only for a build Python completes (an earlier Python
  * error always wins):
  *   * an integer the build derives (block_size, num_kv_heads, head_dim,
  *     head_dim // 2, either stride), once converted, is outside a C int;
- *   * the kernel name holds a NUL or is not UTF-8 encodable (a C string);
- *   * a dtype object whose equality is not a function of one name: the
- *     comparisons the build makes (the IR type of the storage dtype, the
- *     quantizer's branch and canonical name, the fp8 branch of the dequant) do
- *     not agree on one of the dtype names the twin builds for (for example an
- *     object equal to "fp16" for the first test and to nothing for the next).
+ *   * the kernel name holds a NUL or is not UTF-8 encodable (a C string).
  *
  * A str that is the arch but holds a NUL, and a non-str arch, go through
  * ArchTarget.from_gfx itself for Python's own error.
@@ -287,23 +286,29 @@ bool exact_str_or_none(const py::object& o)
     return o.is_none() || PyUnicode_CheckExact(o.ptr());
 }
 
-/* What a prepared build is handed to the twin with. */
+/* What a prepared build is handed to the twin with. The pointers into the
+ * strings are set by bind(), once the object is where it stays. */
 template <typename Spec, typename Plan>
 struct Prepared
 {
     Spec spec{};
     Plan plan{};
     std::string name; /* spec.name, when faithful */
+    bool has_name = false;
     std::string kernel_name; /* Python's kernel name (UTF-8) */
     bool faithful = false;
+
+    void bind()
+    {
+        plan.kernel_name = kernel_name.c_str();
+        spec.name = has_name ? name.c_str() : nullptr;
+    }
 };
 
 /* ------------------------------ dequant ------------------------------- */
 
-struct DequantNoPlan
-{
-};
-using DequantPrep = Prepared<rocke_qwen3_kv_cache_dequant_spec_t, DequantNoPlan>;
+using DequantPrep
+    = Prepared<rocke_qwen3_kv_cache_dequant_spec_t, rocke_qwen3_kv_cache_dequant_plan_t>;
 
 struct DequantFields
 {
@@ -351,21 +356,13 @@ DequantPrep prepare_dequant(const py::dict& d, const py::object& arch)
     /* build: the fp8 / bf8 branch */
     const bool fp8_branch = eq_name(f.kv_storage_dtype, "fp8e4m3");
 
-    const bool consistent = (std::strcmp(storage, "fp8e4m3") == 0 && fp8_branch)
-                            || (std::strcmp(storage, "bf8e5m2") == 0 && !fp8_branch);
-    if(!consistent || (std::strcmp(output, "fp16") != 0 && std::strcmp(output, "bf16") != 0))
-        not_implemented("a dtype whose equality tests disagree (kv_storage_dtype is "
-                        + py::repr(f.kv_storage_dtype).cast<std::string>() + ", output_dtype is "
-                        + py::repr(f.output_dtype).cast<std::string>()
-                        + "); the twin builds for one dtype name");
-
     DequantPrep p;
     p.kernel_name = kernel_name_bytes(kname);
     p.spec = rocke_qwen3_kv_cache_dequant_spec_default();
     p.spec.kv_storage_dtype = storage;
     p.spec.output_dtype = output;
     p.spec.head_dim = 64; /* validated */
-    p.spec.name = nullptr; /* the named entry never reads it */
+    p.plan.fp8_branch = fp8_branch;
 
     /* The twin names the kernel itself when every field is an exact int / str:
      * its own naming then runs and is checked against Python's. */
@@ -375,7 +372,7 @@ DequantPrep prepare_dequant(const py::dict& d, const py::object& arch)
         if(!f.name.is_none())
         {
             p.name = f.name.cast<std::string>();
-            p.spec.name = p.name.c_str();
+            p.has_name = true;
         }
         p.faithful = true;
     }
@@ -422,6 +419,15 @@ void append_post_init(const AppendFields& f)
         throw py::value_error("Qwen3-30B-A3B KV scaffold is fixed at d64 block16");
 }
 
+/* The quantizer's canonical dtype names are the values of its alias table. */
+const char* canonical_quant_name(const std::string& canon)
+{
+    for(const char* n : {"i8", "fp8e4m3", "bf8e5m2"})
+        if(canon == n)
+            return n;
+    throw std::runtime_error("the quantizer returned the dtype name '" + canon + "'");
+}
+
 AppendPrep prepare_append(const py::dict& d, const py::object& arch)
 {
     AppendFields f(d);
@@ -465,24 +471,17 @@ AppendPrep prepare_append(const py::dict& d, const py::object& arch)
     to_int(f.head_dim);
 
     /* build: _quantize_for_kv_store, for the key and then the value: `== "bf16"`,
-     * then the quantizer's _canon of the other dtypes. */
+     * then the quantizer's _canon of the other dtypes; and the store's `!=`. */
     const bool bf16_branch = eq_name(f.kv_storage_dtype, "bf16");
-    std::string canon;
+    const char* quant = "bf16";
     if(!bf16_branch)
-        canon = py::module_::import("rocke.helpers.quant")
-                    .attr("_canon")(f.kv_storage_dtype)
-                    .cast<std::string>();
+    {
+        const std::string canon = py::module_::import("rocke.helpers.quant")
+                                      .attr("_canon")(f.kv_storage_dtype)
+                                      .cast<std::string>();
+        quant = canonical_quant_name(canon);
+    }
     const bool not_bf16 = compare(f.kv_storage_dtype, py::str("bf16"), Py_NE); /* store_align */
-
-    const bool consistent
-        = (std::strcmp(storage, "bf16") == 0 && bf16_branch && !not_bf16)
-          || ((std::strcmp(storage, "fp8e4m3") == 0 || std::strcmp(storage, "bf8e5m2") == 0)
-              && !bf16_branch && not_bf16 && canon == storage);
-    if(!consistent || (std::strcmp(input, "fp16") != 0 && std::strcmp(input, "bf16") != 0))
-        not_implemented("a dtype whose equality tests disagree (input_dtype is "
-                        + py::repr(f.input_dtype).cast<std::string>() + ", kv_storage_dtype is "
-                        + py::repr(f.kv_storage_dtype).cast<std::string>()
-                        + "); the twin builds for one dtype name");
 
     /* The twin carries C ints. */
     AppendPrep p;
@@ -493,9 +492,11 @@ AppendPrep prepare_append(const py::dict& d, const py::object& arch)
     p.plan.half_head_dim = rope ? carried_int("head_dim // 2", half_i) : 0;
     p.plan.stride_0 = carried_int("the stride block_size * num_kv_heads * head_dim", stride_0_i);
     p.plan.stride_1 = carried_int("the stride num_kv_heads * head_dim", stride_1_i);
+    p.plan.bf16_branch = bf16_branch;
+    p.plan.quant_dtype = quant;
+    p.plan.not_bf16 = not_bf16;
 
     p.kernel_name = kernel_name_bytes(kname);
-    p.plan.kernel_name = p.kernel_name.c_str();
     p.spec = rocke_qwen3_kv_cache_append_rope_spec_default();
     p.spec.input_dtype = input;
     p.spec.kv_storage_dtype = storage;
@@ -503,7 +504,6 @@ AppendPrep prepare_append(const py::dict& d, const py::object& arch)
     p.spec.block_size = 16; /* validated */
     p.spec.num_kv_heads = p.plan.num_kv_heads;
     p.spec.use_rope = rope;
-    p.spec.name = nullptr; /* the planned entry never reads it */
 
     /* The twin names the kernel and derives the integers itself when every field
      * is an exact int / str / bool: its own derivation then runs and its name is
@@ -516,7 +516,7 @@ AppendPrep prepare_append(const py::dict& d, const py::object& arch)
         if(!f.name.is_none())
         {
             p.name = f.name.cast<std::string>();
-            p.spec.name = p.name.c_str();
+            p.has_name = true;
         }
         p.faithful = true;
     }
@@ -538,6 +538,7 @@ template <typename Consume>
 auto with_dequant(const py::dict& d, const py::object& arch_obj, const char* fn, Consume consume)
 {
     DequantPrep p = prepare_dequant(d, arch_obj);
+    p.bind();
     const std::string arch = py::str(arch_obj).cast<std::string>();
     if(p.faithful)
     {
@@ -552,8 +553,8 @@ auto with_dequant(const py::dict& d, const py::object& arch_obj, const char* fn,
     std::memset(&b, 0, sizeof b);
     rocke_kernel_def_t* k
         = p.faithful ? rocke_build_qwen3_kv_dequant_smoke_new(&b, &p.spec, arch.c_str())
-                     : rocke_build_qwen3_kv_dequant_smoke_named_new(
-                         &b, &p.spec, arch.c_str(), p.kernel_name.c_str());
+                     : rocke_build_qwen3_kv_dequant_smoke_planned_new(
+                         &b, &p.spec, arch.c_str(), &p.plan);
     auto guard = rocke_bindings::own_builder(&b, rocke_ir_builder_free);
     if(!k || !rocke_ir_builder_ok(&b))
         builder_failed(&b, fn);
@@ -564,6 +565,7 @@ template <typename Consume>
 auto with_append(const py::dict& d, const py::object& arch_obj, const char* fn, Consume consume)
 {
     AppendPrep p = prepare_append(d, arch_obj);
+    p.bind();
     const std::string arch = py::str(arch_obj).cast<std::string>();
     if(p.faithful)
     {

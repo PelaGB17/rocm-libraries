@@ -194,10 +194,10 @@ std::tuple<bool, const char*> py__require_gfx1250(const char* arch)
     return std::tuple<bool, const char*>{true, "supported"};
 }
 
-/* Hand-added (not in the Python): the values the append build derives from the
- * spec's fields. A caller that holds the spec's fields as Python objects
- * (the engine binding) derives them with Python's own conversions and passes
- * them in a plan; the default plan is the one the spec's C ints give. */
+/* Hand-added (not in the Python): what the append build derives from the
+ * spec's fields. A caller that holds the spec's fields as Python objects (the
+ * engine binding) derives them with Python's own conversions and passes them
+ * in a plan; the default plan is the one the spec's C ints and strings give. */
 rocke_qwen3_kv_cache_append_rope_plan_t
     py_plan_of(const rocke_qwen3_kv_cache_append_rope_spec_t* spec)
 {
@@ -209,6 +209,9 @@ rocke_qwen3_kv_cache_append_rope_plan_t
     p.half_head_dim = (int)py::floordiv(spec->head_dim, 2);
     p.stride_0 = (int)(((int64_t)spec->block_size * spec->num_kv_heads) * spec->head_dim);
     p.stride_1 = (int)((int64_t)spec->num_kv_heads * spec->head_dim);
+    p.bf16_branch = py::eq(spec->kv_storage_dtype, "bf16");
+    p.quant_dtype = spec->kv_storage_dtype;
+    p.not_bf16 = !py::eq(spec->kv_storage_dtype, "bf16");
     return p;
 }
 
@@ -216,7 +219,7 @@ rocke_qwen3_kv_cache_append_rope_plan_t
 rocke_kernel_def_t* py_build_qwen3_kv_dequant_smoke(rocke_ir_builder_t* b,
                                                     const rocke_qwen3_kv_cache_dequant_spec_t* spec,
                                                     const char* arch,
-                                                    const char* kernel_name)
+                                                    const rocke_qwen3_kv_cache_dequant_plan_t* plan)
 {
     std::tuple<bool, const char*> require_gfx1250_1 = py__require_gfx1250(arch);
     bool ok = std::get<0>(require_gfx1250_1);
@@ -227,10 +230,11 @@ rocke_kernel_def_t* py_build_qwen3_kv_dequant_smoke(rocke_ir_builder_t* b,
     }
     const rocke_type_t* storage_dtype = py__dtype_ir(spec->kv_storage_dtype);
     const rocke_type_t* out_dtype = py__dtype_ir(spec->output_dtype);
-    /* hand-edit: a caller-supplied kernel name (the Python's kernel_name() of
-     * a spec whose fields are not plain ints / strs) replaces the derived one. */
-    std::string kernel_name_4
-        = kernel_name != nullptr ? std::string(kernel_name) : py_Qwen3KvDequantSpec_kernel_name(spec);
+    /* hand-edit: a caller-supplied plan carries the kernel name and the fp8
+     * branch Python derives from the field objects. */
+    std::string kernel_name_4 = (plan != nullptr && plan->kernel_name != nullptr)
+                                    ? std::string(plan->kernel_name)
+                                    : py_Qwen3KvDequantSpec_kernel_name(spec);
     py_adapt::init_builder(b, (kernel_name_4).c_str());
     [[maybe_unused]] const char* fence = nullptr;
     int seq_guards_count = 0;
@@ -256,7 +260,7 @@ rocke_kernel_def_t* py_build_qwen3_kv_dequant_smoke(rocke_ir_builder_t* b,
     rocke_value_t* base = rocke_b_mul(b, lane, const_i32_12);
     rocke_value_t* raw = rocke_b_global_load_vN(b, src, base, storage_dtype, 8, 8);
     rocke_value_t* deq{};
-    if(py::eq(spec->kv_storage_dtype, "fp8e4m3"))
+    if(plan != nullptr ? plan->fp8_branch : py::eq(spec->kv_storage_dtype, "fp8e4m3"))
     {
         deq = rocke_dequant_fp8x8_to_dtype(b, raw, scale, out_dtype);
     }
@@ -274,19 +278,22 @@ rocke_kernel_def_t* py_build_qwen3_kv_dequant_smoke(rocke_ir_builder_t* b,
     return rocke_ir_builder_kernel(b);
 }
 
-/* py: _quantize_for_kv_store (qwen3_kv_cache.py:163) */
+/* py: _quantize_for_kv_store (qwen3_kv_cache.py:163). hand-edit: the two
+ * decisions Python derives from the storage dtype object (`== "bf16"` and the
+ * quantizer's canonical name) come in as `bf16_branch` and `quant_dtype`. */
 rocke_value_t* py__quantize_for_kv_store(rocke_ir_builder_t* b,
                                          rocke_value_t* value_f32,
-                                         const char* storage_dtype,
+                                         bool bf16_branch,
+                                         const char* quant_dtype,
                                          rocke_value_t* scale,
                                          const char* arch)
 {
-    if(py::eq(storage_dtype, "bf16"))
+    if(bf16_branch)
     {
         return rocke_b_cast_f32_to(b, value_f32, rocke_bf16());
     }
     rocke_value_t* fdiv_2 = rocke_b_fdiv(b, value_f32, scale);
-    return rocke_b_quantize_prescaled_f32(b, fdiv_2, storage_dtype, arch);
+    return rocke_b_quantize_prescaled_f32(b, fdiv_2, quant_dtype, arch);
 }
 
 /* py: build_qwen3_kv_append_rope (qwen3_kv_cache.py:176) */
@@ -445,10 +452,10 @@ rocke_kernel_def_t* py_build_qwen3_kv_append_rope(
     rocke_value_t* out_idx = rocke_unified_attn_paged_kv_offset(
         b, &kv_desc, physical_block, token_in_block, kv_head, dim);
     rocke_value_t* k_store
-        = py__quantize_for_kv_store(b, key_f, spec->kv_storage_dtype, k_scale, arch);
+        = py__quantize_for_kv_store(b, key_f, pl.bf16_branch, pl.quant_dtype, k_scale, arch);
     rocke_value_t* v_store
-        = py__quantize_for_kv_store(b, value_f, spec->kv_storage_dtype, v_scale, arch);
-    int64_t store_align = ((!py::eq(spec->kv_storage_dtype, "bf16")) ? 1 : 2);
+        = py__quantize_for_kv_store(b, value_f, pl.bf16_branch, pl.quant_dtype, v_scale, arch);
+    int64_t store_align = (pl.not_bf16 ? 1 : 2);
     rocke_b_global_store(b, k_cache, out_idx, k_store, (int)store_align);
     rocke_b_global_store(b, v_cache, out_idx, v_store, (int)store_align);
     return rocke_ir_builder_kernel(b);
@@ -555,37 +562,31 @@ rocke_kernel_def_t* rocke_build_qwen3_kv_append_rope_new(
     });
 }
 
-/* Hand-added entry: the dequant build with the kernel name given by the caller
- * (see the header). `spec` is checked by the validator; `kernel_name` NULL
- * falls back to the name derived from the spec. */
-rocke_kernel_def_t*
-    rocke_build_qwen3_kv_dequant_smoke_named_new(rocke_ir_builder_t* b,
-                                                 const rocke_qwen3_kv_cache_dequant_spec_t* spec,
-                                                 const char* arch,
-                                                 const char* kernel_name)
+/* Hand-added entry: the dequant build with a plan (the kernel name and the fp8
+ * branch) given by the caller (see the header). The caller has validated the
+ * spec: `spec` holds the dtype names the build is made with. */
+rocke_kernel_def_t* rocke_build_qwen3_kv_dequant_smoke_planned_new(
+    rocke_ir_builder_t* b,
+    const rocke_qwen3_kv_cache_dequant_spec_t* spec,
+    const char* arch,
+    const rocke_qwen3_kv_cache_dequant_plan_t* plan)
 {
     return py_adapt::kernel_entry(b, [&]() -> rocke_kernel_def_t* {
         if(spec == nullptr)
             throw ckc::ValueError(std::string("NULL spec"));
+        if(plan == nullptr)
+            throw ckc::ValueError(std::string("NULL plan"));
         if(spec->kv_storage_dtype == nullptr)
-        {
-            py_Qwen3KvDequantSpec___post_init__(spec);
             throw ckc::ValueError(std::string("kv_storage_dtype must not be NULL"));
-        }
         if(spec->output_dtype == nullptr)
-        {
-            py_Qwen3KvDequantSpec___post_init__(spec);
             throw ckc::ValueError(std::string("output_dtype must not be NULL"));
-        }
-        py_Qwen3KvDequantSpec___post_init__(spec);
-        return py_build_qwen3_kv_dequant_smoke(
-            b, spec, arch != nullptr ? arch : "gfx1250", kernel_name);
+        return py_build_qwen3_kv_dequant_smoke(b, spec, arch != nullptr ? arch : "gfx1250", plan);
     });
 }
 
-/* Hand-added entry: the append build with a plan (kernel name and derived
- * integers) given by the caller (see the header). `spec` is checked by the
- * validator; a NULL `plan` is a refusal. */
+/* Hand-added entry: the append build with a plan (kernel name, derived integers
+ * and dtype decisions) given by the caller (see the header). The caller has
+ * validated the spec: `spec` holds the dtype names the build is made with. */
 rocke_kernel_def_t* rocke_build_qwen3_kv_append_rope_planned_new(
     rocke_ir_builder_t* b,
     const rocke_qwen3_kv_cache_append_rope_spec_t* spec,
@@ -598,16 +599,11 @@ rocke_kernel_def_t* rocke_build_qwen3_kv_append_rope_planned_new(
         if(plan == nullptr)
             throw ckc::ValueError(std::string("NULL plan"));
         if(spec->input_dtype == nullptr)
-        {
-            py_Qwen3KvAppendRopeSpec___post_init__(spec);
             throw ckc::ValueError(std::string("input_dtype must not be NULL"));
-        }
         if(spec->kv_storage_dtype == nullptr)
-        {
-            py_Qwen3KvAppendRopeSpec___post_init__(spec);
             throw ckc::ValueError(std::string("kv_storage_dtype must not be NULL"));
-        }
-        py_Qwen3KvAppendRopeSpec___post_init__(spec);
+        if(plan->quant_dtype == nullptr)
+            throw ckc::ValueError(std::string("quant_dtype must not be NULL"));
         return py_build_qwen3_kv_append_rope(b, spec, arch != nullptr ? arch : "gfx1250", plan);
     });
 }

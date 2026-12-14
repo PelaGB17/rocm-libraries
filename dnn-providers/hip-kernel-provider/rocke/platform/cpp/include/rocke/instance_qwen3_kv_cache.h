@@ -81,24 +81,38 @@ rocke_kernel_def_t* rocke_build_qwen3_kv_append_rope_new(
 /* py: _require_gfx1250<arch_supported>. The builder's `_require_gfx1250(arch)` check (NULL means 'gfx1250'). Returns true when `arch` is supported. Otherwise false, with the NotImplementedError text the Python build raises written into `reason` (cut to `reason_cap`, always terminated; NULL or 0 skips it): the whole text, which the builder's error record (ROCKE_ERR_MSG_CAP bytes) would cut. The text embeds `arch`, so size `reason` from it (8 times its length plus 8192 bytes holds any text). */
 bool rocke_qwen3_kv_cache_arch_supported(const char* arch, char* reason, size_t reason_cap);
 
-/* Hand-added: py: build_qwen3_kv_dequant_smoke with the kernel name given by
- * the caller. The engine binding reads the spec's fields as Python objects and
- * derives the name Python's kernel_name() builds from their format() (a float
- * head_dim reads `d64.0`, a falsy name is dropped); `kernel_name` NULL uses the
- * name derived from `spec`. `spec` still goes through the validator. Returns
- * NULL with the builder's sticky error set, as the generated entry does. */
-rocke_kernel_def_t* rocke_build_qwen3_kv_dequant_smoke_named_new(
+/* Hand-added: what build_qwen3_kv_dequant_smoke derives from the spec's field
+ * objects when they are not plain ints / strs. The engine binding reads the
+ * fields as Python objects and derives, with Python's own operations, the
+ * kernel name kernel_name() builds from their format() (a float head_dim reads
+ * `d64.0`, a falsy name is dropped) and the fp8 / bf8 branch
+ * (`kv_storage_dtype == "fp8e4m3"`). `kernel_name` NULL uses the name derived
+ * from the spec. */
+typedef struct rocke_qwen3_kv_cache_dequant_plan
+{
+    const char* kernel_name;
+    bool fp8_branch;
+} rocke_qwen3_kv_cache_dequant_plan_t;
+
+/* Hand-added: py: build_qwen3_kv_dequant_smoke with a plan (above). The caller
+ * has validated the spec (the validator's membership tests ran on the field
+ * objects): `spec` holds the dtype names `_dtype_ir` resolves them to. Returns
+ * NULL with the builder's sticky error set, as the generated entry does. A
+ * NULL `plan` is a refusal. */
+rocke_kernel_def_t* rocke_build_qwen3_kv_dequant_smoke_planned_new(
     rocke_ir_builder_t* b,
     const rocke_qwen3_kv_cache_dequant_spec_t* spec,
     const char* arch,
-    const char* kernel_name);
+    const rocke_qwen3_kv_cache_dequant_plan_t* plan);
 
-/* Hand-added: the values build_qwen3_kv_append_rope derives from the spec's
- * fields with Python's arithmetic on the field objects: `int()` of block_size,
- * num_kv_heads and head_dim (the `const_i32` arguments), `int(head_dim // 2)`,
- * and `int()` of the two strides of the PagedKvDescriptor
- * (block_size * num_kv_heads * head_dim and num_kv_heads * head_dim). For plain
- * ints they are the spec's own values; a float, a str or an object with
+/* Hand-added: what build_qwen3_kv_append_rope derives from the spec's field
+ * objects with Python's operations: `int()` of block_size, num_kv_heads and
+ * head_dim (the `const_i32` arguments), `int(head_dim // 2)`, and `int()` of
+ * the two strides of the PagedKvDescriptor (block_size * num_kv_heads *
+ * head_dim and num_kv_heads * head_dim); the kernel name; and the decisions of
+ * `_quantize_for_kv_store` (`kv_storage_dtype == "bf16"`, the quantizer's
+ * canonical dtype name, and the store alignment's `!= "bf16"`). For plain ints
+ * and strs they are the spec's own values; a float, a str or an object with
  * __int__ gives Python's conversions of them. `kernel_name` NULL uses the name
  * derived from the spec. */
 typedef struct rocke_qwen3_kv_cache_append_rope_plan
@@ -110,12 +124,14 @@ typedef struct rocke_qwen3_kv_cache_append_rope_plan
     int half_head_dim;
     int stride_0;
     int stride_1;
+    bool bf16_branch;
+    const char* quant_dtype;
+    bool not_bf16;
 } rocke_qwen3_kv_cache_append_rope_plan_t;
 
-/* Hand-added: py: build_qwen3_kv_append_rope with a plan (above). `spec` goes
- * through the validator (its head_dim / block_size are the validated 64 / 16);
- * the build reads the counts and strides from `plan`. A NULL `plan` is a
- * refusal. */
+/* Hand-added: py: build_qwen3_kv_append_rope with a plan (above). The caller
+ * has validated the spec: `spec` holds the dtype names `_dtype_ir` resolves the
+ * input and storage dtypes to. A NULL `plan` is a refusal. */
 rocke_kernel_def_t* rocke_build_qwen3_kv_append_rope_planned_new(
     rocke_ir_builder_t* b,
     const rocke_qwen3_kv_cache_append_rope_spec_t* spec,
