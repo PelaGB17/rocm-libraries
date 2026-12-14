@@ -15,6 +15,7 @@
 #ifndef ROCKE_ROCKE_PY_HPP
 #define ROCKE_ROCKE_PY_HPP
 
+#include "rocke/checked_arith.h"
 #include <optional>
 #include <stdint.h>
 #include <string.h>
@@ -543,6 +544,21 @@ std::string join(const char* sep, const S& parts)
     return out;
 }
 
+/* math.prod(ints): the int64 product, 1 for an empty sequence */
+template <class S>
+int64_t prod(const S& xs)
+{
+    int64_t out = 1;
+    for(const auto& x : xs)
+    {
+        /* Python's product is unbounded; a signed int64 overflow is undefined
+         * here, so it is refused like ipow's. */
+        if(rocke_mul_overflow_i64(out, static_cast<int64_t>(x), &out))
+            throw ckc::ValueError("integer product overflow");
+    }
+    return out;
+}
+
 /* x in seq, with Python == on strings */
 template <class S, class X>
 bool contains(const S& s, const X& x)
@@ -1067,13 +1083,13 @@ inline int64_t ipow(int64_t base, int64_t exp)
     {
         if(exp & 1)
         {
-            if(__builtin_mul_overflow(out, base, &out))
+            if(rocke_mul_overflow_i64(out, base, &out))
                 throw ckc::ValueError("integer exponentiation overflow");
         }
         exp >>= 1;
         if(exp > 0)
         {
-            if(__builtin_mul_overflow(base, base, &base))
+            if(rocke_mul_overflow_i64(base, base, &base))
                 throw ckc::ValueError("integer exponentiation overflow");
         }
     }

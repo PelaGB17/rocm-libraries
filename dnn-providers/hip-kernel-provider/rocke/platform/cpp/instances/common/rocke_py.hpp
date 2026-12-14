@@ -6,9 +6,11 @@
  * the same floor division, string compare, repr and range behaviour as CPython.
  *
  * PRIVATE: support for translated sources in this directory; not installed,
- * not API; EXPERIMENTAL. tools/translator/tr/prelude/ holds the master copy;
- * tr.regen copies it next to the sources that need it and never over an
- * existing copy, so a copy in the tree is maintained by hand like its sources.
+ * not API; EXPERIMENTAL. This file is the single home of these helpers for the
+ * library twins. Translator packages and the translator prelude (tr/prelude/,
+ * added by the translator PR) carry byte-identical copies, updated together
+ * with this file; tr.regen copies the prelude next to generated sources and
+ * never over an existing copy.
  */
 #ifndef ROCKE_ROCKE_PY_HPP
 #define ROCKE_ROCKE_PY_HPP
@@ -35,6 +37,8 @@
 #include <stdlib.h>
 
 #include "rocke/error.hpp"
+#include "rocke/helper_rocke.helpers.spec.h"
+#include "rocke/intexpr.h"
 #include "rocke/ir.h"
 
 namespace py
@@ -42,20 +46,42 @@ namespace py
 
 /* ---------------------------------------------------------------- integers */
 
-/* a // b and a % b with Python's floor semantics; b == 0 raises. */
+/* a // b and a % b with Python's floor semantics; b == 0 raises (the engine's
+ * rocke_floor_div leaves a zero divisor to the caller). */
 inline int64_t floordiv(int64_t a, int64_t b)
 {
     if(b == 0)
         throw ckc::ValueError("integer division or modulo by zero");
-    int64_t q = a / b;
-    if((a % b != 0) && ((a < 0) != (b < 0)))
-        q -= 1;
-    return q;
+    return rocke_floor_div(a, b);
 }
 
 inline int64_t mod(int64_t a, int64_t b)
 {
     return a - floordiv(a, b) * b;
+}
+
+/* a + b and a * b in int64_t, raising a ValueError with `what` when the exact
+ * result leaves int64 (rocke_intexpr_checked_*, the engine's one checked int64
+ * arithmetic). The default text is the twins' spec-size one; a twin that words
+ * it differently passes its own. */
+inline int64_t checked_add64(int64_t a,
+                             int64_t b,
+                             const char* what = "integer overflow in spec size calculation")
+{
+    int64_t out = 0;
+    if(!rocke_intexpr_checked_add(a, b, &out))
+        throw ckc::ValueError(what);
+    return out;
+}
+
+inline int64_t checked_mul64(int64_t a,
+                             int64_t b,
+                             const char* what = "integer overflow in spec size calculation")
+{
+    int64_t out = 0;
+    if(!rocke_intexpr_checked_mul(a, b, &out))
+        throw ckc::ValueError(what);
+    return out;
 }
 
 /* a / b of floats (an int operand converted first); b == 0 raises. */
@@ -722,10 +748,12 @@ T* own_copy_map(const S& s, F f)
     return p;
 }
 
-/* rocke.helpers.spec.ceil_div: -(-a // b) */
+/* rocke.helpers.spec.ceil_div: -(-a // b); b == 0 raises like floordiv. */
 inline int64_t ceil_div(int64_t a, int64_t b)
 {
-    return -floordiv(-a, b);
+    if(b == 0)
+        throw ckc::ValueError("integer division or modulo by zero");
+    return rocke_ceil_div(a, b);
 }
 
 /* math.gcd(a, b): non-negative, gcd(0, 0) == 0 */

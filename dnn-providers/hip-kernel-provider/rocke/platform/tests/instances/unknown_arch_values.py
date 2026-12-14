@@ -35,4 +35,10 @@ UNKNOWN_ARCH_SPELLINGS = [
     ("\u00a0\u00ad\u2028'\"\\\x85" * 400),
     "\x00".join(["gfx", "x"]) * 3,  # a NUL: not a C string
     "gfx\ud800x",  # a lone surrogate: no UTF-8 form
+    # Runs that expand the most under the two repr layers (\xNN, escaped
+    # backslash and quote): the message is up to ~5x the arch, past a 4x buffer.
+    "\x01" * 5000,
+    "\\" * 5000,
+    "'\"\\" * 2000,
+    "\x1f\x7f\x85" * 3000,
 ]

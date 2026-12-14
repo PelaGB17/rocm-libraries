@@ -2,13 +2,12 @@
 // SPDX-License-Identifier: MIT
 /*
  * rocke_py_adapters.hpp -- adapters between Python helper shapes and their C
- * twins, for C++ translated from any rocKE kernel-builder package
- * (tr/adapters.py lists them). Adapters that need one package's own headers
- * live in that package's rocke_py_adapters_<package>.hpp, which includes this.
+ * twins, for C++ translated from any rocKE kernel-builder package. Adapters
+ * that need one package's own headers live in that package's
+ * rocke_py_adapters_<package>.hpp, which includes this.
  *
  * PRIVATE: support for translated sources in this directory; not installed,
- * not API; EXPERIMENTAL. Part of the prelude of tools/translator: tr.regen
- * copies it next to the sources that use it and never over an existing copy.
+ * not API; EXPERIMENTAL. Maintained by hand, like the sources that include it.
  */
 #ifndef ROCKE_ROCKE_PY_ADAPTERS_HPP
 #define ROCKE_ROCKE_PY_ADAPTERS_HPP
@@ -135,17 +134,15 @@ struct scratch_arena
 
 /* ArchTarget.from_gfx(gfx): KeyError for an unknown target. Its message is
  * Python's str(e) ("\"unknown gfx target '<gfx>'; known: [...]. ...\""), so a
- * translated `except KeyError as e: ... str(e)` reports the Python text. The
- * message embeds the arch string (repr-escaped, at most 4x its length), so its
- * storage is sized from it: a fixed scratch would cut the text of a long arch. */
+ * translated `except KeyError as e: ... str(e)` reports the Python text. */
 inline const rocke_arch_target_t* arch_target(const char* gfx)
 {
     const rocke_arch_target_t* t = rocke_arch_target_from_gfx(gfx);
     if(t == nullptr)
     {
-        std::vector<char> why((gfx != nullptr ? strlen(gfx) : 0) * 4 + 4096, '\0');
+        std::vector<char> why(rocke_unknown_arch_reason_cap(gfx), '\0');
         rocke_set_unknown_arch_reason(why.data(), why.size(), gfx);
-        throw ckc::KeyError(why.data());
+        throw ckc::KeyError(std::string(why.data()));
     }
     return t;
 }
@@ -394,7 +391,7 @@ inline bool arch_has_family(const rocke_arch_target_t* t, const char* family)
     return false;
 }
 
-/* U2 host twins of platform emitters (designs/host_clones.md): the IR twin runs
+/* Host twins of platform emitters: the IR twin runs
  * on a scratch builder, and the values it returns are folded with the host
  * builder's own methods, ops(name, a, c) (name: the IRBuilder method). */
 struct host_scratch
