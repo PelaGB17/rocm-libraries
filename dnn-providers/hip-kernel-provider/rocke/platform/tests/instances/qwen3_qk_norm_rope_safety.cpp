@@ -24,6 +24,15 @@
 #include <string>
 #include <string_view>
 
+// Failures are injected at malloc where the C library lets a program replace it
+// (glibc, not under a sanitizer); elsewhere at operator new, which sees only the
+// C++ allocations (an entry that allocates in C alone then has no failure point).
+#if defined(__GLIBC__) && !defined(__SANITIZE_ADDRESS__) && !defined(ROCKE_SAFETY_ASAN)
+constexpr bool kMallocHook = true;
+#else
+constexpr bool kMallocHook = false;
+#endif
+
 // ---- allocation failure injection ------------------------------------------
 
 namespace
@@ -55,7 +64,8 @@ void disarm()
 }
 } // namespace
 
-#if defined(__GLIBC__) && !defined(__SANITIZE_ADDRESS__)
+#if defined(__GLIBC__) && !defined(__SANITIZE_ADDRESS__) && !defined(ROCKE_SAFETY_ASAN)
+#define ROCKE_SAFETY_MALLOC_HOOK 1
 extern "C" {
 void* __libc_malloc(size_t);
 void* __libc_calloc(size_t, size_t);
@@ -512,7 +522,7 @@ bool sweep_allocation_failures(const char* label,
         if(!g_fired)
         {
             bool ok = check_ok(result);
-            if(expect_allocation && nth < 2)
+            if(kMallocHook && expect_allocation && nth < 2)
                 ok &= check(false, "no allocation seen: the sweep proved nothing");
             std::fprintf(stderr, "ok   [%s]: %ld allocation points survived\n", label, nth - 1);
             return ok;
@@ -668,6 +678,43 @@ bool test_allocation_failures()
 
 } // namespace
 
+// A kernel pointer is never returned together with a recorded builder error
+// (the header: NULL for every refusal): sweep a spread of specs, valid and
+// refused, and check `kernel != NULL` implies the builder is clean.
+static bool test_no_kernel_with_a_builder_error()
+{
+    bool ok = true;
+    int built = 0;
+    int refused = 0;
+    for(int heads : {-4, 0, 1, 4, 32})
+        for(int head_dim : {-2, 0, 1, 2, 62, 64, 96, 128, 129})
+            for(int bs : {0, 1, 32, 64, 96, 1024})
+                for(const char* layout : {"half", "interleaved", "neox"})
+                {
+                    rocke_qwen3_qk_norm_rope_spec_t s = rocke_qwen3_qk_norm_rope_spec_default();
+                    s.num_heads = heads;
+                    s.head_dim = head_dim;
+                    s.block_size = bs;
+                    s.rope_layout = layout;
+                    rocke_ir_builder_t b;
+                    std::memset(&b, 0, sizeof b);
+                    rocke_kernel_def_t* k = rocke_build_qwen3_qk_norm_rope_new(&b, &s, "gfx1250");
+                    if(k != nullptr && !rocke_ir_builder_ok(&b))
+                    {
+                        std::fprintf(stderr,
+                                     "FAIL: a kernel came back with a builder error: %s\n",
+                                     rocke_ir_builder_error(&b));
+                        ok = false;
+                    }
+                    (k != nullptr ? built : refused) += 1;
+                    rocke_ir_builder_free(&b);
+                }
+    ok &= (built > 0 && refused > 0);
+    if(!ok)
+        std::fprintf(stderr, "FAIL: sweep built %d, refused %d\n", built, refused);
+    return ok;
+}
+
 int main()
 {
     bool ok = true;
@@ -675,6 +722,7 @@ int main()
     ok &= test_null_arguments();
     ok &= test_refusals_and_limits();
     ok &= test_allocation_failures();
+    ok &= test_no_kernel_with_a_builder_error();
     if(ok)
         std::printf("rocke_qwen3_qk_norm_rope_safety: ok\n");
     return ok ? 0 : 1;

@@ -24,6 +24,15 @@
 #include <string>
 #include <string_view>
 
+// Failures are injected at malloc where the C library lets a program replace it
+// (glibc, not under a sanitizer); elsewhere at operator new, which sees only the
+// C++ allocations (an entry that allocates in C alone then has no failure point).
+#if defined(__GLIBC__) && !defined(__SANITIZE_ADDRESS__) && !defined(ROCKE_SAFETY_ASAN)
+constexpr bool kMallocHook = true;
+#else
+constexpr bool kMallocHook = false;
+#endif
+
 // ---- allocation failure injection ------------------------------------------
 
 namespace
@@ -55,7 +64,8 @@ void disarm()
 }
 } // namespace
 
-#if defined(__GLIBC__) && !defined(__SANITIZE_ADDRESS__)
+#if defined(__GLIBC__) && !defined(__SANITIZE_ADDRESS__) && !defined(ROCKE_SAFETY_ASAN)
+#define ROCKE_SAFETY_MALLOC_HOOK 1
 extern "C" {
 void* __libc_malloc(size_t);
 void* __libc_calloc(size_t, size_t);
@@ -450,7 +460,7 @@ bool sweep_allocation_failures(const char* label,
         if(!g_fired)
         {
             bool ok = check_ok(result);
-            if(expect_allocation && nth < 2)
+            if(kMallocHook && expect_allocation && nth < 2)
                 ok &= check(false, "no allocation seen: the sweep proved nothing");
             std::fprintf(stderr, "ok   [%s]: %ld allocation points survived\n", label, nth - 1);
             return ok;

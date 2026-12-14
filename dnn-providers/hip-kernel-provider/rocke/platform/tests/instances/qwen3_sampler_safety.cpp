@@ -4,9 +4,12 @@
  * Host-only safety test for the gfx1250 greedy sampler C++ twin: every C entry
  * the twin exports (spec_validate, spec_kernel_name, spec_default, the grid and
  * the build entry) under NULL arguments, undersized buffers, control characters,
- * the C int extremes, and a sweep that makes the Nth C++ allocation fail
- * (std::bad_alloc must become a refusal, never an escape, a crash or a leak
- * through the extern "C" boundary).
+ * the C int extremes, and a sweep that makes the Nth allocation fail (a failed
+ * allocation must become a refusal, never an escape or a crash through the
+ * extern "C" boundary). The failure is injected at malloc on glibc (the
+ * builder's arena and the serializer's buffers included), at operator new
+ * elsewhere. Leaks are not detected here: the rocke_qwen3_sampler_safety_asan
+ * CTest runs this program under AddressSanitizer with leak detection.
  */
 #include "rocke/instance_qwen3_sampler.h"
 #include "rocke/ir.h"
@@ -23,7 +26,7 @@ namespace
 {
 
 // ---------------------------------------------------------------------------
-// Allocation-failure injection: the Nth operator new after arm() throws.
+// Allocation-failure injection: the Nth allocation after arm() fails.
 // ---------------------------------------------------------------------------
 long g_count = 0;
 long g_fail_at = 0; // 0 = never fail
@@ -46,6 +49,50 @@ void disarm()
 
 } // namespace
 
+// The failure is injected at malloc where the C library lets a program replace
+// it (glibc, not under a sanitizer): that covers the builder's arena and the
+// serializer's buffers (C malloc) as well as std::string / std::vector (operator
+// new calls malloc). Elsewhere it is the Nth operator new, which covers the C++
+// side only.
+#if defined(__GLIBC__) && !defined(__SANITIZE_ADDRESS__) && !defined(ROCKE_SAFETY_ASAN)
+#define ROCKE_SAFETY_MALLOC_HOOK 1
+extern "C" {
+void* __libc_malloc(size_t);
+void* __libc_calloc(size_t, size_t);
+void* __libc_realloc(void*, size_t);
+void __libc_free(void*);
+
+static bool inject_malloc_failure()
+{
+    const long c = ++g_count;
+    return g_fail_at != 0 && c == g_fail_at;
+}
+void* malloc(size_t n)
+{
+    return inject_malloc_failure() ? nullptr : __libc_malloc(n);
+}
+void* calloc(size_t a, size_t b)
+{
+    return inject_malloc_failure() ? nullptr : __libc_calloc(a, b);
+}
+void* realloc(void* p, size_t n)
+{
+    return inject_malloc_failure() ? nullptr : __libc_realloc(p, n);
+}
+void free(void* p)
+{
+    __libc_free(p);
+}
+}
+
+void* operator new(std::size_t n)
+{
+    void* p = std::malloc(n != 0 ? n : 1);
+    if(p == nullptr)
+        throw std::bad_alloc();
+    return p;
+}
+#else
 void* operator new(std::size_t n)
 {
     const long c = ++g_count;
@@ -56,6 +103,7 @@ void* operator new(std::size_t n)
         throw std::bad_alloc();
     return p;
 }
+#endif
 
 void* operator new[](std::size_t n)
 {
@@ -459,6 +507,40 @@ bool test_allocation_failures()
 
 } // namespace
 
+// A kernel pointer is never returned together with a recorded builder error
+// (the header: NULL for every refusal): sweep a spread of specs, valid and
+// refused, and check `kernel != NULL` implies the builder is clean.
+static bool test_no_kernel_with_a_builder_error()
+{
+    bool ok = true;
+    int built = 0;
+    int refused = 0;
+    for(int bs : {-8, 0, 1, 2, 3, 64, 256, 1024, 4096, 1 << 20})
+        for(const char* dtype : {"f32", "bf16", "fp16", "f64"})
+            for(const char* arch : {"gfx1250", "gfx942", "gfx000"})
+            {
+                rocke_qwen3_sampler_spec_t s = rocke_qwen3_sampler_spec_default();
+                s.block_size = bs;
+                s.logits_dtype = dtype;
+                rocke_ir_builder_t b;
+                std::memset(&b, 0, sizeof b);
+                rocke_kernel_def_t* k = rocke_build_qwen3_greedy_sampler_new(&b, &s, arch);
+                if(k != nullptr && !rocke_ir_builder_ok(&b))
+                {
+                    std::fprintf(stderr,
+                                 "FAIL: a kernel came back with a builder error: %s\n",
+                                 rocke_ir_builder_error(&b));
+                    ok = false;
+                }
+                (k != nullptr ? built : refused) += 1;
+                rocke_ir_builder_free(&b);
+            }
+    ok &= (built > 0 && refused > 0);
+    if(!ok)
+        std::fprintf(stderr, "FAIL: sweep built %d, refused %d\n", built, refused);
+    return ok;
+}
+
 int main()
 {
     bool ok = true;
@@ -467,6 +549,7 @@ int main()
     ok &= test_validation_domain();
     ok &= test_valid_smoke();
     ok &= test_allocation_failures();
+    ok &= test_no_kernel_with_a_builder_error();
     if(!ok)
         return 1;
     std::puts("qwen3_sampler_safety: PASS");

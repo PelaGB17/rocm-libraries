@@ -4,6 +4,40 @@
 # Instance-layer C++ test registration. Included from the parent
 # tests/CMakeLists.txt to preserve its CMake directory scope.
 
+# The twins' safety tests also run under AddressSanitizer with leak detection
+# (rocke_<kernel>_safety_asan, build tree only): the safety programs check that a
+# failed allocation is reported, and only a sanitizer sees a leak on those paths.
+# Skipped where the compiler cannot build with -fsanitize=address (MSVC, a
+# toolchain without the runtime). Under it the programs inject failures at
+# operator new (a sanitizer owns malloc), which covers the C++ side.
+include(CheckCXXSourceCompiles)
+set(_rocke_asan_saved_flags "${CMAKE_REQUIRED_FLAGS}")
+set(_rocke_asan_saved_libs "${CMAKE_REQUIRED_LIBRARIES}")
+if(NOT MSVC AND UNIX)
+  set(CMAKE_REQUIRED_FLAGS "-fsanitize=address")
+  set(CMAKE_REQUIRED_LIBRARIES "-fsanitize=address")
+  check_cxx_source_compiles("int main() { return 0; }" ROCKE_SAFETY_ASAN_SUPPORTED)
+endif()
+set(CMAKE_REQUIRED_FLAGS "${_rocke_asan_saved_flags}")
+set(CMAKE_REQUIRED_LIBRARIES "${_rocke_asan_saved_libs}")
+
+function(rocke_add_safety_asan kernel)
+  set(_src "${CMAKE_CURRENT_SOURCE_DIR}/instances/${kernel}_safety.cpp")
+  if(NOT ROCKE_SAFETY_ASAN_SUPPORTED OR NOT EXISTS "${_src}")
+    return()
+  endif()
+  set(_name rocke_${kernel}_safety_asan)
+  add_executable(${_name} instances/${kernel}_safety.cpp)
+  target_link_libraries(${_name} PRIVATE rocke_core m)
+  target_compile_definitions(${_name} PRIVATE ROCKE_SAFETY_ASAN=1)
+  target_compile_options(${_name} PRIVATE -fsanitize=address -fno-omit-frame-pointer)
+  target_link_options(${_name} PRIVATE -fsanitize=address)
+  add_test(NAME ${_name} COMMAND ${_name})
+  set_tests_properties(${_name} PROPERTIES
+                       LABELS "ckc;unit;host"
+                       ENVIRONMENT "ASAN_OPTIONS=detect_leaks=1:abort_on_error=0")
+endfunction()
+
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/instances/tiled_attention_2d_reentrancy.cpp")
   add_executable(rocke_tiled_attention_2d_reentrancy
                  instances/tiled_attention_2d_reentrancy.cpp)
@@ -566,3 +600,8 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/instances/qwen3_token_embedding_safety.cp
   set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
                rocke_qwen3_token_embedding_safety)
 endif()
+
+foreach(_rocke_safety_kernel batched_transpose transpose_bc qwen3_qk_norm_rope
+                             qwen3_sampler qwen3_token_embedding)
+  rocke_add_safety_asan(${_rocke_safety_kernel})
+endforeach()

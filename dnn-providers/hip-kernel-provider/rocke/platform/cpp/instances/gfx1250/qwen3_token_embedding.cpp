@@ -214,7 +214,9 @@ rocke_kernel_def_t*
         rocke_b_global_store_vN(b, out, dst, v, vec, (int)align);
     }
     rocke_b_region_leave(b);
-    return rocke_ir_builder_kernel(b);
+    /* An op the builder refused (its sticky error) is no kernel: the entry
+     * returns NULL, as the header says, not a half-built kernel. */
+    return rocke_ir_builder_ok(b) ? rocke_ir_builder_kernel(b) : nullptr;
 }
 
 } // namespace
