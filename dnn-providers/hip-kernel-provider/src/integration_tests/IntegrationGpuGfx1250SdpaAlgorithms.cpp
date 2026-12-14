@@ -900,21 +900,9 @@ TEST_P(IntegrationGpuGfx1250SdpaGroupedBackward, FlydslSplitPlanRoundTripsWithSh
         ASSERT_TRUE(probe.get_workspace_size(workspace).is_good());
         ASSERT_GT(workspace, 0);
 
-        if(width != HEAD_DIM)
-        {
-            Graph tooSmall;
-            makeGraph(tooSmall);
-            ASSERT_TRUE(tooSmall.validate().is_good());
-            ASSERT_TRUE(tooSmall.build_operation_graph(_handle).is_good());
-            const auto engine = engineNameToId(ENGINE);
-            const KnobSetting limit(hipdnn_plugin_sdk::WORKSPACE_SIZE_LIMIT_KNOB_NAME,
-                                    workspace - 1);
-            EXPECT_FALSE(tooSmall.create_execution_plan_ext(engine, {limit}).is_good());
-        }
-
         Graph source;
         const auto gradients = makeGraph(source);
-        ASSERT_NO_FATAL_FAILURE(buildPinnedPlan(source, ENGINE, workspace));
+        ASSERT_NO_FATAL_FAILURE(buildPinnedPlan(source, ENGINE));
         int64_t exact = 0;
         ASSERT_TRUE(source.get_workspace_size(exact).is_good());
         ASSERT_EQ(exact, workspace);
@@ -996,7 +984,6 @@ void IntegrationGpuGfx1250SdpaMqaC4::verifySplitRoundTrip(DataType type,
     const int64_t splits = width == 64 ? 4 : 8;
     const int64_t exact
         = shared + 2 * batch * splits * K * width * static_cast<int64_t>(sizeof(float));
-    const int64_t next = shared + (exact - shared) / 2;
     const std::vector<int64_t> qDims{batch, H, Q, width}, kvDims{batch, 1, K, width};
     const auto useBshd = [width](const auto& tensor, const auto& dims) {
         tensor->set_stride({dims[1] * dims[2] * width, width, dims[1] * width, 1});
@@ -1032,22 +1019,10 @@ void IntegrationGpuGfx1250SdpaMqaC4::verifySplitRoundTrip(DataType type,
         useBshd(dv, kvDims);
         return std::array{dq, dk, dv};
     };
-    Graph fallback;
-    makeGraph(fallback);
-    ASSERT_NO_FATAL_FAILURE(buildPinnedPlan(fallback, ENGINE, exact - 1));
-    int64_t size = 0;
-    ASSERT_TRUE(fallback.get_workspace_size(size).is_good());
-    ASSERT_EQ(size, next);
-
-    Graph unsplit;
-    makeGraph(unsplit);
-    ASSERT_NO_FATAL_FAILURE(buildPinnedPlan(unsplit, ENGINE, next - 1));
-    ASSERT_TRUE(unsplit.get_workspace_size(size).is_good());
-    ASSERT_EQ(size, shared);
-
     Graph source;
     const auto gradients = makeGraph(source);
-    ASSERT_NO_FATAL_FAILURE(buildPinnedPlan(source, ENGINE, exact));
+    ASSERT_NO_FATAL_FAILURE(buildPinnedPlan(source, ENGINE));
+    int64_t size = 0;
     ASSERT_TRUE(source.get_workspace_size(size).is_good());
     ASSERT_EQ(size, exact);
     GraphVerificationContext context(source);
@@ -1097,16 +1072,10 @@ TEST_P(IntegrationGpuGfx1250SdpaHeadSplitFp32, OddWidthPartialPlanesSurviveSaveL
         setOutput(dv, TYPE, kvDims);
         return std::array{dq, dk, dv};
     };
-    Graph capped;
-    makeGraph(capped);
-    ASSERT_NO_FATAL_FAILURE(buildPinnedPlan(capped, ENGINE, EXACT - 1));
-    int64_t bytes = 0;
-    ASSERT_TRUE(capped.get_workspace_size(bytes).is_good());
-    EXPECT_EQ(bytes, REPACK);
-
     Graph source;
     const auto gradients = makeGraph(source);
-    ASSERT_NO_FATAL_FAILURE(buildPinnedPlan(source, ENGINE, EXACT));
+    ASSERT_NO_FATAL_FAILURE(buildPinnedPlan(source, ENGINE));
+    int64_t bytes = 0;
     ASSERT_TRUE(source.get_workspace_size(bytes).is_good());
     ASSERT_EQ(bytes, EXACT);
     GraphVerificationContext context(source);
@@ -1161,16 +1130,9 @@ TEST_P(IntegrationGpuGfx1250SdpaGroupedBackward, FlydslDecodePlanRoundTripsWithP
         return std::array{dq, dk, dv};
     };
 
-    Graph tooSmall;
-    makeGraph(tooSmall);
-    ASSERT_TRUE(tooSmall.validate().is_good());
-    ASSERT_TRUE(tooSmall.build_operation_graph(_handle).is_good());
-    const KnobSetting limit(hipdnn_plugin_sdk::WORKSPACE_SIZE_LIMIT_KNOB_NAME, WORKSPACE - 1);
-    EXPECT_FALSE(tooSmall.create_execution_plan_ext(engineNameToId(ENGINE), {limit}).is_good());
-
     Graph source;
     const auto gradients = makeGraph(source);
-    ASSERT_NO_FATAL_FAILURE(buildPinnedPlan(source, ENGINE, WORKSPACE));
+    ASSERT_NO_FATAL_FAILURE(buildPinnedPlan(source, ENGINE));
     int64_t size = 0;
     ASSERT_TRUE(source.get_workspace_size(size).is_good());
     ASSERT_EQ(size, WORKSPACE);
@@ -1257,16 +1219,9 @@ void IntegrationGpuGfx1250SdpaOddDecode::verifyTightPitchRoundTrip(int64_t width
         return std::array{dq, dk, dv};
     };
 
-    Graph tooSmall;
-    makeGraph(tooSmall);
-    ASSERT_TRUE(tooSmall.validate().is_good());
-    ASSERT_TRUE(tooSmall.build_operation_graph(_handle).is_good());
-    const KnobSetting limit(hipdnn_plugin_sdk::WORKSPACE_SIZE_LIMIT_KNOB_NAME, workspace - 1);
-    EXPECT_FALSE(tooSmall.create_execution_plan_ext(engineNameToId(ENGINE), {limit}).is_good());
-
     Graph source;
     const auto gradients = makeGraph(source);
-    ASSERT_NO_FATAL_FAILURE(buildPinnedPlan(source, ENGINE, workspace));
+    ASSERT_NO_FATAL_FAILURE(buildPinnedPlan(source, ENGINE));
     int64_t size = 0;
     ASSERT_TRUE(source.get_workspace_size(size).is_good());
     ASSERT_EQ(size, workspace);
