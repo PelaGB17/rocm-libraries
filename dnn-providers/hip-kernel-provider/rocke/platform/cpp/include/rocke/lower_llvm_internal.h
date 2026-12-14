@@ -429,7 +429,10 @@ struct rocke_lower
     /* LDS alias scopes (kernel attr lds_alias_scopes; Python _lds_aa*). */
     bool lds_aa; /* attr set */
     bool lds_aa_used; /* any access annotated -> render metadata */
-    ROCKE_VEC(int64_t) smem_sizes; /* parallel to smem_globals: pool bytes, -1 if unused */
+    ROCKE_VEC(int64_t)
+    smem_sizes; /* parallel to smem_globals: pool bytes (any sign; 0 if unused) */
+    ROCKE_VEC(uint8_t)
+    smem_live; /* parallel to smem_globals: 1 if the allocation got a pool slot */
     ROCKE_VEC(rocke_ll_lds_prov_t) lds_prov; /* i64 LDS address value -> gname */
     int64_t smem_pool_size; /* total pool size in bytes (rounded to 16) */
     const char* smem_pool_name; /* "@smem_pool.<kernel>" */

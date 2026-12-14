@@ -1301,19 +1301,24 @@ static void
 /* Size of one smem allocation in bytes (Python _seg_size), measured with
  * the same element width the accesses claim (rocke_i_type_bytes). 64-bit: a
  * Python int does not wrap, and a 2**30-element f32 buffer is 2**32 bytes. A
- * size past int64 (no Python spec reaches it) returns -1 for the caller to
- * refuse. */
-static int64_t ll_smem_seg_size(const rocke_type_t* stype)
+ * size past int64 (no Python spec reaches it) returns false for the caller to
+ * refuse. A size of zero or below is valid (Python's `tile_m * (tile_n +
+ * lds_pad) * 2` can be): the caller keeps it as it is. */
+static bool ll_smem_seg_size(const rocke_type_t* stype, int64_t* out)
 {
     if(!stype || !stype->elem || !stype->elem->name)
-        return 0;
+    {
+        *out = 0;
+        return true;
+    }
     int64_t seg = rocke_i_type_bytes(stype->elem);
     for(int d = 0; d < stype->rank; d++)
     {
         if(__builtin_mul_overflow(seg, (int64_t)stype->shape[d], &seg))
-            return -1;
+            return false;
     }
-    return seg;
+    *out = seg; /* may be zero or negative: Python's int is */
+    return true;
 }
 
 /* a + b for the LDS pool layout. Python ints do not wrap; a sum past 64 bits is
@@ -1389,6 +1394,7 @@ void rocke_ll_compute_smem_layout(rocke_lower_t* L)
     /* Initialize offset vector to zero. */
     rocke_vec_init(&L->smem_offsets);
     rocke_vec_init(&L->smem_sizes);
+    rocke_vec_init(&L->smem_live);
 
     size_t n = L->smem_globals.len;
     if(n == 0)
@@ -1488,8 +1494,8 @@ void rocke_ll_compute_smem_layout(rocke_lower_t* L)
         if(!intervals[gi].used)
             continue;
         const rocke_type_t* stype = L->smem_globals.data[gi].stype;
-        int64_t seg = ll_smem_seg_size(stype);
-        if(seg < 0)
+        int64_t seg = 0;
+        if(!ll_smem_seg_size(stype, &seg))
             rocke_ll_fail(L, ROCKE_ERR_VALUE, "smem_layout: allocation size overflows 64 bits");
         sizes[gi] = seg;
         int aln = ll_smem_align(stype, access_align[gi]);
@@ -1554,11 +1560,14 @@ void rocke_ll_compute_smem_layout(rocke_lower_t* L)
         else
         {
             /* No reusable slot; open a new one at the end of the pool. */
+            /* Python: max(slot ends, default=0). The maximum starts at the
+             * FIRST slot, not at 0: a slot of negative size (a spec whose
+             * allocation is negative) leaves the next free offset negative. */
             int64_t current_end = 0;
             for(int k = 0; k < num_slots; k++)
             {
                 int64_t e = ll_add64(L, slots[k].offset, slots[k].size);
-                if(e > current_end)
+                if(k == 0 || e > current_end)
                     current_end = e;
             }
             int64_t aligned_off = ll_add64(L, current_end, aln - 1) & ~((int64_t)aln - 1);
@@ -1570,12 +1579,14 @@ void rocke_ll_compute_smem_layout(rocke_lower_t* L)
         }
     }
 
-    /* Compute pool size (max slot end, rounded to 16). */
+    /* Compute pool size: Python max(slot ends), rounded to 16. Taken from the
+     * first slot, so an all-zero or negative pool keeps its zero or negative
+     * size (`[0 x i8]`, `[-128 x i8]`). No slot (every allocation dead) is 0. */
     int64_t pool_size = 0;
     for(int k = 0; k < num_slots; k++)
     {
         int64_t e = ll_add64(L, slots[k].offset, slots[k].size);
-        if(e > pool_size)
+        if(k == 0 || e > pool_size)
             pool_size = e;
     }
     L->smem_pool_size
@@ -1588,9 +1599,14 @@ void rocke_ll_compute_smem_layout(rocke_lower_t* L)
         rocke_vec_push(&L->arena, &L->smem_offsets, offsets[i], rc);
         if(rc != 0)
             rocke_ll_fail(L, ROCKE_ERR_OOM, "smem_layout: offsets push");
-        /* Python _smem_sizes: only allocations that got a pool slot. */
-        int64_t sz = intervals[i].used ? ll_smem_seg_size(L->smem_globals.data[i].stype) : -1;
-        rocke_vec_push(&L->arena, &L->smem_sizes, sz, rc);
+        /* Python _smem_sizes: only allocations that got a pool slot. A size is
+         * any 64-bit value (zero or negative included), so liveness is its own
+         * flag, not a sentinel size. */
+        int rc2;
+        rocke_vec_push(&L->arena, &L->smem_sizes, sizes[i], rc);
+        rocke_vec_push(&L->arena, &L->smem_live, (uint8_t)(intervals[i].used ? 1 : 0), rc2);
+        if(rc2 != 0)
+            rc = rc2;
         if(rc != 0)
             rocke_ll_fail(L, ROCKE_ERR_OOM, "smem_layout: sizes push");
     }
@@ -1606,9 +1622,9 @@ void rocke_ll_compute_smem_layout(rocke_lower_t* L)
 static size_t ll_lds_aa_names(rocke_lower_t* L, size_t* idx)
 {
     size_t n = 0;
-    for(size_t i = 0; i < L->smem_globals.len && i < L->smem_sizes.len; i++)
+    for(size_t i = 0; i < L->smem_globals.len && i < L->smem_live.len; i++)
     {
-        if(L->smem_sizes.data[i] < 0)
+        if(!L->smem_live.data[i])
             continue;
         size_t k = n++;
         while(k > 0
@@ -2094,9 +2110,9 @@ void rocke_ll_finalize(rocke_lower_t* L, rocke_strbuf_t* out)
      * that are all zero bytes (a block_size 0 sampler) is therefore emitted as
      * `[0 x i8]`, so the gate is "some allocation is used", not size > 0. */
     bool pool_has_used_alloc = false;
-    for(size_t i = 0; i < L->smem_sizes.len; i++)
+    for(size_t i = 0; i < L->smem_live.len; i++)
     {
-        if(L->smem_sizes.data[i] >= 0)
+        if(L->smem_live.data[i])
         {
             pool_has_used_alloc = true;
             break;
@@ -2443,6 +2459,7 @@ static rocke_status_t ll_lower_kernel_to_llvm_ex_impl(const rocke_kernel_def_t* 
     rocke_vec_init(&L.smem_names);
     rocke_vec_init(&L.smem_offsets);
     rocke_vec_init(&L.smem_sizes);
+    rocke_vec_init(&L.smem_live);
     rocke_vec_init(&L.lds_prov);
     rocke_vec_init(&L.loop_header_names);
     L.lds_aa = rocke_attr_get_bool(&kernel->attrs, "lds_alias_scopes", false);
