@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: MIT
 // first draft from platform/python/rocke/instances/gfx1250/qwen3_kv_cache.py:e8a03965e381 by tr/translate.py; hand-maintained from here.
 
+#include "rocke/checked_arith.h"
 #include "rocke/instance_qwen3_kv_cache.h"
+#include <limits.h>
 
 #include <math.h>
 #include <stdint.h>
@@ -207,8 +209,18 @@ rocke_qwen3_kv_cache_append_rope_plan_t
     p.num_kv_heads = spec->num_kv_heads;
     p.head_dim = spec->head_dim;
     p.half_head_dim = (int)py::floordiv(spec->head_dim, 2);
-    p.stride_0 = (int)(((int64_t)spec->block_size * spec->num_kv_heads) * spec->head_dim);
-    p.stride_1 = (int)((int64_t)spec->num_kv_heads * spec->head_dim);
+    /* Python's strides are exact ints; a C int cannot hold one past its range, so
+     * the build refuses it (NotImplementedError class) instead of wrapping. */
+    int64_t s1 = 0;
+    int64_t s0 = 0;
+    if(rocke_mul_overflow_i64((int64_t)spec->num_kv_heads, spec->head_dim, &s1)
+       || rocke_mul_overflow_i64((int64_t)spec->block_size, s1, &s0) || s1 > INT_MAX || s1 < INT_MIN
+       || s0 > INT_MAX || s0 < INT_MIN)
+        throw ckc::NotImplError(
+            "the strides block_size * num_kv_heads * head_dim and num_kv_heads * head_dim "
+            "are outside a C int, which the C++ engine cannot hold; use the python backend");
+    p.stride_0 = (int)s0;
+    p.stride_1 = (int)s1;
     p.bf16_branch = py::eq(spec->kv_storage_dtype, "bf16");
     p.quant_dtype = spec->kv_storage_dtype;
     p.not_bf16 = !py::eq(spec->kv_storage_dtype, "bf16");
@@ -584,6 +596,10 @@ rocke_kernel_def_t*
             throw ckc::ValueError(std::string("kv_storage_dtype must not be NULL"));
         if(spec->output_dtype == nullptr)
             throw ckc::ValueError(std::string("output_dtype must not be NULL"));
+        /* The validating entry's checks (Qwen3KvDequantSpec.__post_init__): the
+         * plan carries the kernel name and the fp8 branch only, so the spec's own
+         * fields are validated. */
+        py_Qwen3KvDequantSpec___post_init__(spec);
         return py_build_qwen3_kv_dequant_smoke(b, spec, arch != nullptr ? arch : "gfx1250", plan);
     });
 }
@@ -608,6 +624,16 @@ rocke_kernel_def_t* rocke_build_qwen3_kv_append_rope_planned_new(
             throw ckc::ValueError(std::string("kv_storage_dtype must not be NULL"));
         if(plan->quant_dtype == nullptr)
             throw ckc::ValueError(std::string("quant_dtype must not be NULL"));
+        /* The validating entry's checks (Qwen3KvAppendRopeSpec.__post_init__), on
+         * the values the plan carries for the three numeric fields (the spec holds
+         * the dtype names only). The derived integers (half_head_dim, the strides)
+         * are taken as given: Python's int() of a product of non-int fields need
+         * not equal the product of the int()s, so no consistency can be demanded. */
+        rocke_qwen3_kv_cache_append_rope_spec_t checked = *spec;
+        checked.block_size = plan->block_size;
+        checked.num_kv_heads = plan->num_kv_heads;
+        checked.head_dim = plan->head_dim;
+        py_Qwen3KvAppendRopeSpec___post_init__(&checked);
         return py_build_qwen3_kv_append_rope(b, spec, arch != nullptr ? arch : "gfx1250", plan);
     });
 }

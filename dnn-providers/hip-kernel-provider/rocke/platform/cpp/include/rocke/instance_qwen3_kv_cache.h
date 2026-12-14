@@ -95,8 +95,10 @@ typedef struct rocke_qwen3_kv_cache_dequant_plan
 } rocke_qwen3_kv_cache_dequant_plan_t;
 
 /* Hand-added: py: build_qwen3_kv_dequant_smoke with a plan (above). The caller
- * has validated the spec (the validator's membership tests ran on the field
- * objects): `spec` holds the dtype names `_dtype_ir` resolves them to. Returns
+ * has validated the spec on its field objects: `spec` holds the dtype names
+ * `_dtype_ir` resolves them to, and the entry re-runs
+ * Qwen3KvDequantSpec.__post_init__'s checks on it (the plan carries the kernel
+ * name and the fp8 branch only). Returns
  * NULL with the builder's sticky error set, as the generated entry does. A
  * NULL `plan` is a refusal. */
 rocke_kernel_def_t*
@@ -131,7 +133,14 @@ typedef struct rocke_qwen3_kv_cache_append_rope_plan
 
 /* Hand-added: py: build_qwen3_kv_append_rope with a plan (above). The caller
  * has validated the spec: `spec` holds the dtype names `_dtype_ir` resolves the
- * input and storage dtypes to. A NULL `plan` is a refusal. */
+ * input and storage dtypes to. A NULL `plan` is a refusal. Validation contract:
+ * the entry runs Qwen3KvAppendRopeSpec.__post_init__'s checks (the dtypes of the
+ * spec, head_dim and block_size of the plan) and refuses what the validating
+ * entry refuses, with its text; the derived integers (half_head_dim, the strides)
+ * are taken as given, since int() of a product of non-int Python fields need not
+ * be the product of the int()s. The default entry (rocke_build_qwen3_kv_append_rope_new)
+ * derives the strides itself and refuses, as a NotImplementedError class, a spec
+ * whose strides are outside a C int. */
 rocke_kernel_def_t* rocke_build_qwen3_kv_append_rope_planned_new(
     rocke_ir_builder_t* b,
     const rocke_qwen3_kv_cache_append_rope_spec_t* spec,
