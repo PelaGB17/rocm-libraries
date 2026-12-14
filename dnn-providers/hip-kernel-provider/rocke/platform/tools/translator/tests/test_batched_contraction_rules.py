@@ -21,6 +21,77 @@ from trtest import ROCKE, TR, overlay_root, platform_probe, strip_holes
 sys.path.insert(0, str(TR))
 from tr.package import PACKAGES  # noqa: E402
 
+# types recorded from the batched_contraction parity configs (tr.record), trimmed to
+# what the translator reads: the module is translated against the real tree
+BC_FACTS = {
+    "attrs": {
+        "BatchedContractionSpec": {
+            "batch_shape": [
+                "tuple[,...]",
+                "tuple[int,int,int,int]",
+                "tuple[int,int,int]",
+                "tuple[int,int]",
+                "tuple[int]",
+            ],
+            "block_size": ["int"],
+            "name": ["str"],
+            "tile": ["TileSpec"],
+            "trait": ["TraitSpec"],
+            "wave_size": ["int"],
+        }
+    },
+    "funcs": {
+        "BatchedContractionSpec.__post_init__": {
+            "params": {"self": ["BatchedContractionSpec"]},
+            "return": ["None"],
+            "args": ["self"],
+        },
+        "BatchedContractionSpec.batch_count": {
+            "params": {"self": ["BatchedContractionSpec"]},
+            "return": ["int"],
+            "args": ["self"],
+        },
+        "BatchedContractionSpec.to_batched_spec": {
+            "params": {"self": ["BatchedContractionSpec"]},
+            "return": ["BatchedGemmSpec"],
+            "args": ["self"],
+        },
+        "BatchedContractionSpec.to_batched_spec.<locals>.<genexpr>#1": {
+            "params": {".0": ["tuple_iterator"]},
+            "return": ["None", "str"],
+            "args": [".0"],
+        },
+        "_flatten_batch": {
+            "params": {
+                "shape": [
+                    "tuple[,...]",
+                    "tuple[int,int,int,int]",
+                    "tuple[int,int,int]",
+                    "tuple[int,int]",
+                    "tuple[int]",
+                ]
+            },
+            "return": ["int"],
+            "args": ["shape"],
+        },
+        "build_batched_contraction": {
+            "params": {"arch": ["str"], "spec": ["BatchedContractionSpec"]},
+            "return": ["KernelDef"],
+            "args": ["spec", "arch"],
+        },
+        "is_valid_spec": {
+            "params": {"arch": ["str"], "spec": ["BatchedContractionSpec"]},
+            "return": ["tuple[bool,str]"],
+            "args": ["spec", "arch"],
+        },
+        "is_valid_spec.<locals>.<genexpr>#1": {
+            "params": {".0": ["tuple_iterator"]},
+            "return": ["None", "bool"],
+            "args": [".0"],
+        },
+    },
+}
+
 PROBE = """\
 import math
 from dataclasses import dataclass
@@ -109,6 +180,55 @@ def probe(tmp_path_factory, clang_format):
     _run(env, abi / "rocke", out)
     cpp = out.read_text() if out.exists() else ""
     return _run(env, abi / "rocke"), re.sub(r"\s+", " ", cpp), cpp, abi
+
+
+@pytest.fixture(scope="module")
+def bc(tmp_path_factory, clang_format):
+    """The real batched_contraction module translated (with its recorded
+    types) against the real tree: its calls into the sibling batched_gemm."""
+    root = tmp_path_factory.mktemp("bc_pkg")
+    env = platform_probe(root, "", package="batched_contraction")
+    facts_dir = root / "data" / "facts"
+    facts_dir.mkdir(parents=True, exist_ok=True)
+    (facts_dir / "batched_contraction.json").write_text(json.dumps(BC_FACTS))
+    abi = root / "abi"
+    (abi / "rocke").mkdir(parents=True)
+    out = root / "batched_contraction.cpp"
+    _run(env, abi / "rocke", out, "batched_contraction")
+    cpp = out.read_text() if out.exists() else ""
+    return (
+        _run(env, abi / "rocke", None, "batched_contraction"),
+        re.sub(r"\s+", " ", cpp),
+        cpp,
+        abi,
+    )
+
+
+def test_sibling_is_valid_spec_translates(bc):
+    # (bool, str) through `bool f(..., char* reason, size_t reason_cap)`
+    assert re.search(r"^translated +is_valid_spec$", bc[0], re.M), bc[0]
+    assert "rocke_batched_gemm_is_valid_spec(" in bc[1], bc[1]
+
+
+def test_sibling_grid_translates(bc):
+    # a status return and `int out[3]` for the (x, y, z) tuple
+    assert re.search(r"^translated +batched_contraction_grid$", bc[0], re.M), bc[0]
+    assert "rocke_batched_gemm_grid(" in bc[1], bc[1]
+    assert "ROCKE_OK" in bc[1], bc[1]
+
+
+def test_sibling_kernel_name_translates(bc):
+    assert re.search(
+        r"^translated +BatchedContractionSpec\.kernel_name$", bc[0], re.M
+    ), bc[0]
+    assert "rocke_batched_gemm_kernel_name(" in bc[1], bc[1]
+
+
+def test_sibling_builder_translates(bc):
+    assert re.search(r"^translated +build_batched_contraction$", bc[0], re.M), bc[0]
+    # the twin that initialises the builder from the spec: the Python function
+    # makes its own IRBuilder
+    assert "rocke_build_batched_gemm_new(" in bc[1], bc[1]
 
 
 def _compile_run(probe, tmp_path, calls, extra=""):
@@ -265,3 +385,80 @@ def test_sibling_calls_pair_with_their_c_twins(tmp_path):
         "batched_gemm:build_persistent_batched_gemm": "rocke_build_persistent_batched_gemm",
         "batched_gemm:is_valid_spec": "rocke_batched_gemm_is_valid_spec",
     }
+
+
+def test_sibling_calls_runtime(bc, tmp_path):
+    """The generated module compiles, and the sibling wrappers behave as the
+    Python does: the (ok, reason) tuple, the grid's raise on a bad status, the
+    kernel name through the sibling, a const spec finalized on a copy."""
+    stubs = (
+        "#include <cstdio>\n"
+        '#include "rocke/instance_batched_gemm.h"\n'
+        'extern "C" {\n'
+        "int rocke_warp_tile_init_block_size(int cur, int m, int n, int k, int w)\n"
+        "{\n"
+        "    return cur == 0 ? m * n * k * w : cur;\n"
+        "}\n"
+        "bool rocke_batched_gemm_is_valid_spec(\n"
+        "    const rocke_batched_gemm_spec_t* s, const char*, char* reason, size_t cap)\n"
+        "{\n"
+        "    if(s->tile.warp_m == 7)\n"
+        "    {\n"
+        '        snprintf(reason, cap, "bad warp");\n'
+        "        return false;\n"
+        "    }\n"
+        "    return true;\n"
+        "}\n"
+        "rocke_status_t rocke_batched_gemm_grid(\n"
+        "    int batch, int m, int n, const rocke_batched_gemm_spec_t*, int out[3])\n"
+        "{\n"
+        "    if(m <= 0)\n"
+        "        return ROCKE_ERR_VALUE;\n"
+        "    out[0] = n;\n"
+        "    out[1] = m;\n"
+        "    out[2] = batch;\n"
+        "    return ROCKE_OK;\n"
+        "}\n"
+        "rocke_status_t rocke_batched_gemm_kernel_name(\n"
+        "    const rocke_batched_gemm_spec_t* s, char* out, size_t cap)\n"
+        "{\n"
+        '    snprintf(out, cap, "%s|%d", s->name, s->batch_size);\n'
+        "    return ROCKE_OK;\n"
+        "}\n"
+        "}\n"
+    )
+    calls = (
+        'extern "C" int run_probe() {\n'
+        "    int shape[3] = {2, 3, 4};\n"
+        "    rocke_batched_contraction_spec_t s{};\n"
+        "    s.batch_shape = shape;\n"
+        "    s.n_batch_shape = 3;\n"
+        "    s.tile.warp_m = 2;\n"
+        "    s.tile.warp_n = 2;\n"
+        "    s.tile.warp_k = 1;\n"
+        "    s.wave_size = 64;\n"
+        '    s.name = "bc";\n'
+        "    py_BatchedContractionSpec___post_init__(&s);\n"
+        "    if(s.block_size != 256) return 1;\n"
+        "    if(py_BatchedContractionSpec_batch_count(&s) != 24) return 2;\n"
+        '    if(py_BatchedContractionSpec_kernel_name(&s) != "bc_b2x3x4|24") return 3;\n'
+        '    auto ok = py_is_valid_spec(&s, "gfx950");\n'
+        '    if(!std::get<0>(ok) || std::string(std::get<1>(ok)) != "ok") return 4;\n'
+        "    s.tile.warp_m = 7;\n"
+        '    auto bad = py_is_valid_spec(&s, "gfx950");\n'
+        "    if(std::get<0>(bad)\n"
+        '       || std::string(std::get<1>(bad)) != "base batched_gemm spec invalid: bad warp")\n'
+        "        return 5;\n"
+        "    s.tile.warp_m = 2;\n"
+        "    auto g = py_batched_contraction_grid(&s, 128, 256);\n"
+        "    if(g[0] != 256 || g[1] != 128 || g[2] != 24) return 6;\n"
+        "    try { py_batched_contraction_grid(&s, 0, 256); return 7; }\n"
+        "    catch(const ckc::ValueError&) { }\n"
+        "    s.n_batch_shape = 0;\n"
+        "    if(py_BatchedContractionSpec_batch_count(&s) != 1) return 8;\n"
+        '    if(py_BatchedContractionSpec_kernel_name(&s) != "bc_bscalar|1") return 9;\n'
+        "    return 0;\n"
+        "}\n"
+    )
+    run = _compile_run(bc, tmp_path, calls, stubs)
+    assert run.returncode == 0, (run.returncode, run.stdout + run.stderr)

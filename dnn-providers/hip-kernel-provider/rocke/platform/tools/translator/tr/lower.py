@@ -6976,7 +6976,7 @@ class Fn:
 
     def helper_entry(self, cls: str, meth: str):
         m = self.mod.tmap.class_module.get(cls)
-        return self.env.sig.helpers.get(f"{m}:{cls}.{meth}") if m else None
+        return self.env.sig.helper(f"{m}:{cls}.{meth}") if m else None
 
     def construct_imported(self, cls: str, node) -> CE:
         """An imported class with a C twin: a struct local plus its _init function."""
@@ -8374,6 +8374,9 @@ class Fn:
             self.emit(
                 f'if({ok} != ROCKE_OK) throw ckc::ValueError("string result does not fit");'
             )
+        elif "fixed" in g and cf.ret == "rocke_status_t" and ok:
+            # a sibling twin's status (the Python raise)
+            self.emit(f'if({ok} != ROCKE_OK) throw ckc::ValueError("{label} failed");')
         elif takes_b and cf.ret == "bool" and ok:
             self.emit(f"if(!{ok}) py_adapt::raise_builder({self.builder});")
         if "owned" in g:
@@ -9121,7 +9124,7 @@ class Fn:
                 ),
                 attr,
             )
-        e = self.env.sig.helpers.get(f"{modstem}:{attr}")
+        e = self.env.sig.helper(f"{modstem}:{attr}")
         if (
             modstem == "spec"
             and attr == "kernel_name_join"
@@ -9165,6 +9168,18 @@ class Fn:
         cf = self.env.c_func(c["name"])
         if cf is None:
             raise Refuse(node, f"no exported C function for {c['name']}")
+        new_ = self.env.c_func(c["name"] + "_new")
+        if (
+            new_ is not None
+            and e["python"].get("returns") == "KernelDef"
+            and any(t == T.B for t, _ in cf.params)
+            and [t for t, _ in new_.params] == [t for t, _ in cf.params]
+        ):
+            # a Python builder function makes its own IRBuilder: the twin that
+            # initialises the builder from the spec (name_new), not the one that
+            # needs it initialised
+            cf = new_
+            c = dict(c, name=new_.name)
         pyparams = e["python"]["params"]
         bound = self.bind_call_args(node, pyparams)
         b_arg = bound.pop("b", None)
@@ -9832,7 +9847,7 @@ class Fn:
             and T.seq_elem(t) != T.seq_elem(to)
         ):
             # ints of another width: element by element (Python ints are one type)
-            src_w = self.iter_src(ce.code)
+            src_w = self.iter_src(self.readable(ce).code)
             return f"{decl_type(to)}({src_w}.begin(), {src_w}.end())"
         if (
             T.is_seq(t)
