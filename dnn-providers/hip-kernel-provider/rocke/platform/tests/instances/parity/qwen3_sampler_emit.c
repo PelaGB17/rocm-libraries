@@ -38,37 +38,73 @@ static int make_spec(int idx, rocke_qwen3_sampler_spec_t* spec, const char** arc
 
     switch(idx)
     {
-    case 0: break;
-    case 1: spec->logits_dtype = "fp32"; break;
-    case 2: spec->logits_dtype = "f16"; break;
-    case 3: spec->logits_dtype = "bf16"; break;
-    case 4: spec->block_size = 32; break;
-    case 5: spec->block_size = 64; break;
-    case 6: spec->block_size = 128; break;
-    case 7: spec->block_size = 512; break;
-    case 8: spec->block_size = 1024; break;
-    case 9: spec->block_size = 2048; break;
-    case 10: spec->block_size = 1; break;
+    case 0:
+        break;
+    case 1:
+        spec->logits_dtype = "fp32";
+        break;
+    case 2:
+        spec->logits_dtype = "f16";
+        break;
+    case 3:
+        spec->logits_dtype = "bf16";
+        break;
+    case 4:
+        spec->block_size = 32;
+        break;
+    case 5:
+        spec->block_size = 64;
+        break;
+    case 6:
+        spec->block_size = 128;
+        break;
+    case 7:
+        spec->block_size = 512;
+        break;
+    case 8:
+        spec->block_size = 1024;
+        break;
+    case 9:
+        spec->block_size = 2048;
+        break;
+    case 10:
+        spec->block_size = 1;
+        break;
     case 11:
         spec->logits_dtype = "bf16";
         spec->block_size = 1024;
         spec->name = "rocke_qwen3_custom_sampler";
         break;
-    case 12: *arch = "gfx950"; break;
+    case 12:
+        *arch = "gfx950";
+        break;
     case 13:
         spec->block_size = 64;
         spec->logits_dtype = "bf16";
         *arch = "gfx942";
         break;
     /* Rejected by both engines; the reason text is compared. */
-    case 14: spec->logits_dtype = "f64"; break;
-    case 15: spec->block_size = 3; break;
+    case 14:
+        spec->logits_dtype = "f64";
+        break;
+    case 15:
+        spec->block_size = 3;
+        break;
     /* 0 passes the power-of-two mask in Python too: both engines build it. */
-    case 16: spec->block_size = 0; break;
-    case 17: spec->block_size = -8; break;
-    case 18: spec->logits_dtype = "fp16\n"; break;
-    case 19: spec->name = "rocke_sampler\nx"; break;
-    default: return -1;
+    case 16:
+        spec->block_size = 0;
+        break;
+    case 17:
+        spec->block_size = -8;
+        break;
+    case 18:
+        spec->logits_dtype = "fp16\n";
+        break;
+    case 19:
+        spec->name = "rocke_sampler\nx";
+        break;
+    default:
+        return -1;
     }
     return 0;
 }

@@ -203,7 +203,8 @@ void read_name(const py::dict& d, SamplerSpec& s)
     }
     else if(!c_string_of(v, s.name))
     {
-        refuse_not_implemented("name holds a NUL or a lone surrogate, which a C string cannot carry");
+        refuse_not_implemented(
+            "name holds a NUL or a lone surrogate, which a C string cannot carry");
     }
     s.spec.name = s.name.c_str();
 }
@@ -211,7 +212,8 @@ void read_name(const py::dict& d, SamplerSpec& s)
 /* ArchTarget.from_gfx(arch): Python's own refusal text. */
 [[noreturn]] void refuse_arch_like_python(py::handle arch)
 {
-    py::object from_gfx = py::module_::import("rocke.core.arch").attr("ArchTarget").attr("from_gfx");
+    py::object from_gfx
+        = py::module_::import("rocke.core.arch").attr("ArchTarget").attr("from_gfx");
     try
     {
         from_gfx(arch);
@@ -308,12 +310,11 @@ std::string serialize_ir(const py::dict& d, py::handle arch)
 
 std::vector<std::string> verify(const py::dict& d, py::handle arch)
 {
-    return with_kernel(d,
-                       arch,
-                       "rocke_engine.qwen3_greedy_sampler_verify",
-                       [&](rocke_kernel_def_t* k, const std::string&) {
-                           return rocke_bind::verify_kernel(k);
-                       });
+    return with_kernel(
+        d,
+        arch,
+        "rocke_engine.qwen3_greedy_sampler_verify",
+        [&](rocke_kernel_def_t* k, const std::string&) { return rocke_bind::verify_kernel(k); });
 }
 
 } // namespace

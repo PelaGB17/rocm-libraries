@@ -118,8 +118,7 @@ bool test_defaults_and_grid()
     ok &= check(d.logits_dtype != nullptr && std::strcmp(d.logits_dtype, "f32") == 0,
                 "default logits_dtype");
     ok &= check(d.block_size == 256, "default block_size");
-    ok &= check(d.name != nullptr
-                    && std::strcmp(d.name, "rocke_gfx1250_qwen3_greedy_sampler") == 0,
+    ok &= check(d.name != nullptr && std::strcmp(d.name, "rocke_gfx1250_qwen3_greedy_sampler") == 0,
                 "default name");
 
     int grid[3] = {-1, -1, -1};
@@ -373,11 +372,10 @@ bool test_allocation_failures()
             },
             [&](rocke_status_t st) { return st != ROCKE_OK && name[0] == '\0'; },
             [&](rocke_status_t st) {
-                return check(st == ROCKE_OK
-                                 && std::strcmp(name,
-                                                "rocke_gfx1250_qwen3_greedy_sampler_f32_bs256")
-                                        == 0,
-                             "kernel_name: completes");
+                return check(
+                    st == ROCKE_OK
+                        && std::strcmp(name, "rocke_gfx1250_qwen3_greedy_sampler_f32_bs256") == 0,
+                    "kernel_name: completes");
             });
     }
 
