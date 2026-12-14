@@ -5633,7 +5633,13 @@ class Fn:
 
             obj = recv
             if f.attr == "join" and T.is_str(obj.t) and len(node.args) == 1:
-                seq = self.bind(self.expr(node.args[0]), "parts")
+                arg_ = node.args[0]
+                if isinstance(arg_, ast.GeneratorExp):
+                    # sep.join(<genexp>): the same parts as the list comprehension
+                    arg_ = ast.copy_location(
+                        ast.ListComp(elt=arg_.elt, generators=arg_.generators), arg_
+                    )
+                seq = self.bind(self.expr(arg_), "parts")
                 if T.seq_elem(seq.t) is None or not T.is_str(T.seq_elem(seq.t)):
                     raise Refuse(node, f"join over {seq.t}")
                 return CE(f"py::join({obj.code}, {seq.code})", T.SSTR, False)
