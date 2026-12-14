@@ -211,6 +211,7 @@ test_categories:
       - "rocke_gfx950_gdn_decode_safety"
       - "rocke_batched_transpose_safety"
       - "rocke_transpose_bc_safety"
+      - "rocke_qwen3_kv_cache_safety"
     labels:
       - "standard"
       - "comprehensive"
@@ -262,6 +263,7 @@ test_categories:
       # ignores a listed name that has no registered test.
       - "rocke_batched_transpose_bridge_pytest"
       - "rocke_transpose_bc_bridge_pytest"
+      - "rocke_qwen3_kv_cache_bridge_pytest"
       # Compiles kernels to check the backend's access widths: a performance check.
       - "rocke_tiling_backend_width_pytest"
       # Not registered on Windows (see rocke/platform/CMakeLists.txt).

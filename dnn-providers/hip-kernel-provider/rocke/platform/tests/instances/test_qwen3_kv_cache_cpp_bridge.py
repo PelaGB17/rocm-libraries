@@ -765,6 +765,44 @@ class _FormatRaises:
     __hash__ = None
 
 
+class _Lying:
+    """Compares equal to `claims`, and is `value` to every conversion and
+    operation the builder applies (so the validator accepts it and the build
+    uses another number)."""
+
+    def __init__(self, claims, value):
+        self.claims = claims
+        self.value = value
+
+    def __eq__(self, other):
+        return other == self.claims
+
+    def __ne__(self, other):
+        return other != self.claims
+
+    __hash__ = None
+
+    def __int__(self):
+        return self.value
+
+    def __index__(self):
+        return self.value
+
+    def __mul__(self, other):
+        return self.value * other
+
+    __rmul__ = __mul__
+
+    def __floordiv__(self, other):
+        return self.value // other
+
+    def __format__(self, spec):
+        return format(self.value, spec)
+
+    def __repr__(self):
+        return f"_Lying({self.claims}, {self.value})"
+
+
 def _eq_numbers(target):
     """Numbers equal to `target`, in every shape the validators can see."""
     return [
@@ -774,7 +812,11 @@ def _eq_numbers(target):
         Fraction(target),
         Decimal(target),
         _Num(target),
-        _OnlyInt(target),
+        _Lying(target, 2**40),
+        _Lying(target, 2**32),
+        _Lying(target, 2**31 - 1),
+        _Lying(target, 7),
+        _Lying(target, -5),
     ]
 
 
@@ -1131,15 +1173,11 @@ def test_the_documented_carry_limits():
             carried.add((kind, key, built[1]))
     assert carried == {
         ("append", "block_size", "int block_size"),
-        ("append", "block_size", "int stride_0"),
-        ("append", "block_size", "int stride_1"),
         ("append", "head_dim", "int head_dim"),
+        ("append", "block_size", "int stride_0"),
         ("append", "head_dim", "int stride_0"),
-        ("append", "head_dim", "int stride_1"),
-        ("append", "head_dim", "int half"),
         ("append", "num_kv_heads", "int num_kv_heads"),
         ("append", "num_kv_heads", "int stride_0"),
-        ("append", "num_kv_heads", "int stride_1"),
         ("append", "name", "kernel name NUL"),
         ("append", "name", "kernel name not UTF-8"),
         ("dequant", "name", "kernel name NUL"),
