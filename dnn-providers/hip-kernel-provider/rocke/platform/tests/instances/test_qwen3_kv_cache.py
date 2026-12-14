@@ -41,7 +41,7 @@ def test_dequant_builds_clean(spec):
     assert kernel.name == spec.kernel_name()
     assert kernel.attrs["max_workgroup_size"] == 32
     assert verify(kernel) == []
-    ll = lower_kernel_to_llvm(kernel, arch="gfx1250")
+    ll = lower_kernel_to_llvm(kernel, arch="gfx1250", backend="python")
     assert f"@{spec.kernel_name()}(" in ll
 
 
@@ -56,7 +56,7 @@ def test_append_builds_clean(input_dtype, storage, use_rope):
     assert kernel.name == spec.kernel_name()
     assert kernel.attrs["max_workgroup_size"] == 1
     assert verify(kernel) == []
-    ll = lower_kernel_to_llvm(kernel, arch="gfx1250")
+    ll = lower_kernel_to_llvm(kernel, arch="gfx1250", backend="python")
     assert f"@{spec.kernel_name()}(" in ll
 
 
@@ -235,7 +235,7 @@ def test_control_character_name_builds_with_the_newline_in_the_symbol():
     kernel = build_qwen3_kv_append_rope(spec)
     assert kernel.name == "rocke_kv\nx_d64_b16_kvh4_bf16_kvbf16_rope"
     assert verify(kernel) == []
-    ll = lower_kernel_to_llvm(kernel, arch="gfx1250")
+    ll = lower_kernel_to_llvm(kernel, arch="gfx1250", backend="python")
     assert "define amdgpu_kernel void @rocke_kv\nx_d64_b16_kvh4_bf16_kvbf16_rope(" in ll
     dq = build_qwen3_kv_dequant_smoke(Qwen3KvDequantSpec("fp8e4m3", name="q\ty"))
     assert dq.name == "q\ty_d64_fp8e4m3_bf16"
