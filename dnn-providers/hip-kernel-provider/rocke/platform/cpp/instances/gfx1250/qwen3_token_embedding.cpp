@@ -4,6 +4,7 @@
 
 #include "rocke/instance_qwen3_token_embedding.h"
 
+#include <limits.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -187,6 +188,24 @@ rocke_kernel_def_t* py_build_qwen3_token_embedding(rocke_ir_builder_t* b,
 
 } // namespace
 
+namespace
+{
+
+/* Hand-added guard of the C entries below (the translated bodies read the spec
+ * and its dtype through plain pointers). A NULL spec is refused; a NULL dtype is
+ * Python's None, which is in none of the three dtype names, so it is the
+ * validator's own refusal. A NULL name is Python's None as well and is valid
+ * (kernel_name_join drops it). */
+void require_spec(const rocke_qwen3_token_embedding_spec_t* spec)
+{
+    if(spec == nullptr)
+        throw ckc::ValueError(std::string("NULL spec"));
+    if(spec->dtype == nullptr)
+        throw ckc::ValueError(std::string("dtype must be fp16/bf16"));
+}
+
+} // namespace
+
 /* Hand-added entry (no Python function of this name is exported): the arch
  * check of build_qwen3_token_embedding,
  *
@@ -213,6 +232,7 @@ bool rocke_qwen3_token_embedding_spec_validate(const rocke_qwen3_token_embedding
                                                size_t reason_cap)
 {
     return py_adapt::with_reason<bool>(reason, reason_cap, false, [&]() -> bool {
+        require_spec(self);
         py_Qwen3TokenEmbeddingSpec___post_init__(self);
         return true;
     });
@@ -222,6 +242,7 @@ rocke_status_t rocke_qwen3_token_embedding_spec_kernel_name(
     const rocke_qwen3_token_embedding_spec_t* self, char* out, size_t out_cap)
 {
     return py_adapt::str_out(out, out_cap, [&]() -> std::string {
+        require_spec(self);
         return py_Qwen3TokenEmbeddingSpec_kernel_name(self);
     });
 }
@@ -230,16 +251,27 @@ bool rocke_qwen3_token_embedding_grid(int num_tokens,
                                       const rocke_qwen3_token_embedding_spec_t* spec,
                                       int* out)
 {
-    const auto res_ = py_qwen3_token_embedding_grid(num_tokens, spec);
-    for(int i = 0; i < 3; ++i)
-        out[i] = (int)res_[(size_t)i];
-    return true;
+    /* Hand-edited: Python's grid raises ZeroDivisionError for a zero vec or
+     * block_size and returns arbitrary-size ints. A NULL argument, a raise and a
+     * component beyond a C int are refused (false), never wrapped. */
+    if(spec == nullptr || out == nullptr)
+        return false;
+    return py_adapt::no_throw<bool>(false, [&]() -> bool {
+        const auto res_ = py_qwen3_token_embedding_grid(num_tokens, spec);
+        for(int i = 0; i < 3; ++i)
+            if(res_[(size_t)i] < INT_MIN || res_[(size_t)i] > INT_MAX)
+                return false;
+        for(int i = 0; i < 3; ++i)
+            out[i] = (int)res_[(size_t)i];
+        return true;
+    });
 }
 
 rocke_kernel_def_t* rocke_build_qwen3_token_embedding_new(
     rocke_ir_builder_t* b, const rocke_qwen3_token_embedding_spec_t* spec, const char* arch)
 {
     return py_adapt::kernel_entry(b, [&]() -> rocke_kernel_def_t* {
+        require_spec(spec);
         py_Qwen3TokenEmbeddingSpec___post_init__(spec);
         return py_build_qwen3_token_embedding(b, spec, arch != nullptr ? arch : "gfx1250");
     });
