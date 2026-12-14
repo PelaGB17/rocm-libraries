@@ -14,17 +14,15 @@ numpy scalars, and strings far longer than any fixed buffer.
 Not a test module: ``test_batched_contraction_cpp_matrix.py`` runs each entry
 through the Python builder and the native one and compares outcomes.
 
-``UNCARRIABLE`` names the entries Python accepts that the C struct cannot carry
-without changing what Python emits (each with its reason); the matrix test holds
-that list exact: an entry that is not a ``NotImplementedError`` natively, or a
-``NotImplementedError`` that is not listed, fails.
+What may be a ``NotImplementedError`` natively (a value Python accepts that the C
+struct cannot carry without changing what Python emits) is decided by the oracle
+in the matrix test, not by a list kept here: see its docstring for the classes.
 """
 
 from __future__ import annotations
 
 import decimal
 import fractions
-
 
 import numpy as _np
 

@@ -209,6 +209,7 @@ test_categories:
       - "rocke_gfx942_kda_chunkwise_safety"
       - "rocke_gfx950_kda_chunkwise_safety"
       - "rocke_gfx950_gdn_decode_safety"
+      - "rocke_batched_contraction_safety"
     labels:
       - "standard"
       - "comprehensive"
@@ -255,6 +256,10 @@ test_categories:
       - "rocke_library_gfx942_kda_chunkwise_bridge_pytest"
       - "rocke_library_gfx950_kda_chunkwise_bridge_pytest"
       - "rocke_library_gfx950_gdn_decode_bridge_pytest"
+      # Registered only where the build makes the rocke_engine module
+      # (ROCKE_BUILD_PYBIND; see rocke/platform/CMakeLists.txt); the parser
+      # ignores a listed name that has no registered test.
+      - "rocke_batched_contraction_bridge_pytest"
       # Compiles kernels to check the backend's access widths: a performance check.
       - "rocke_tiling_backend_width_pytest"
       # Not registered on Windows (see rocke/platform/CMakeLists.txt).

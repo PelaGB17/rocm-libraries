@@ -176,6 +176,9 @@
       ],
       "Linux gfx942 CI test job run in emulation at 351520328fe, 2026-12-14, the four standard shards": [
         "rocke_pytest_other"
+      ],
+      "Linux x64 host CTest (GCC 13.3 / Clang 18.1), unsharded batched contraction safety test, 2026-12-14": [
+        "rocke_batched_contraction_safety"
       ]
     },
     "seconds": {
@@ -193,6 +196,7 @@
       "rocke_attention_unified_routing": 0.0,
       "rocke_attention_unified_selectors": 0.0,
       "rocke_barrier_fence": 0.01,
+      "rocke_batched_contraction_safety": 0.0,
       "rocke_buffer_load_hip": 0.0,
       "rocke_buffer_rsrc_hip": 0.02,
       "rocke_cdna_mfma_ops": 0.1,
@@ -1087,6 +1091,9 @@
         "rocke_gfx942_kda_chunkwise_safety",
         "rocke_gfx950_gdn_decode_safety",
         "rocke_gfx950_kda_chunkwise_safety"
+      ],
+      "Windows x64 host C++ safety test of the batched contraction twin (estimated from rocke_gfx950_attention_dense_builder_host), 2026-12-14": [
+        "rocke_batched_contraction_safety"
       ]
     },
     "seconds": {
@@ -1096,6 +1103,7 @@
       "rocke_attention_dense_gfx950_spec": 0.12,
       "rocke_attention_dense_spec": 0.1,
       "rocke_barrier_fence": 0.11,
+      "rocke_batched_contraction_safety": 0.15,
       "rocke_buffer_rsrc_hip": 0.12,
       "rocke_cdna_mfma_ops": 0.18,
       "rocke_compiler_options_reproducibility": 0.53,

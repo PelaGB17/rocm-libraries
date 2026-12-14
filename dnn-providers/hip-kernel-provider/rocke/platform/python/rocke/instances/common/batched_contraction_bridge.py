@@ -594,12 +594,15 @@ def batched_contraction_is_valid(
         if _strict(spec, arch):
             args: Tuple[dict, object] = (batched_contraction_spec_to_dict(spec), arch)
         else:
+            verdict = is_valid_spec(spec, arch)  # Python's own checks first
+            if not verdict[0]:
+                # A refusal of a spec outside the strict domain is Python's own
+                # verdict: its text can quote the very objects the C struct
+                # cannot hold, and carrying them would give the verdict of a
+                # different spec.
+                return verdict
             args = _carry_proven(
-                spec,
-                arch,
-                is_valid_spec(spec, arch),
-                is_valid_spec,
-                "validity verdict",
+                spec, arch, verdict, is_valid_spec, "validity verdict"
             )
         ok, why = import_engine().batched_contraction_is_valid(*args)
         return bool(ok), why

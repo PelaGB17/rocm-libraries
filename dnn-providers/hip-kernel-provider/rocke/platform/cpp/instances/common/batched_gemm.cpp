@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "rocke/instance_batched_gemm.h"
+#include "rocke/ir_internal.h"
 
 #include "rocke/error_boundary.hpp" /* ckc::guard_builder boundary shim */
 #include "rocke/helper_rocke.helpers.spec.h"
@@ -266,6 +267,16 @@ rocke_kernel_def_t* rocke_build_batched_gemm_new(rocke_ir_builder_t* b,
         }
         if(st != ROCKE_OK)
         {
+            /* The builder is not initialised yet: give it a placeholder kernel
+             * so the caller can read the error and free it (it is never left
+             * looking healthy with no kernel). */
+            if(rocke_ir_builder_init(b, "rocke_invalid_spec") == ROCKE_OK)
+            {
+                rocke_i_set_err_msg(b,
+                                    st == ROCKE_ERR_OOM ? ROCKE_ERR_OOM : ROCKE_ERR_VALUE,
+                                    st == ROCKE_ERR_OOM ? "out of memory"
+                                                        : "batched_gemm: kernel_name() failed");
+            }
             return NULL;
         }
         if(rocke_ir_builder_init(b, name.data()) != ROCKE_OK)

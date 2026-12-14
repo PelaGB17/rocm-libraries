@@ -540,6 +540,12 @@ bool test_allocation_failures()
         [&]() { return build_for_sweep(spec, "gfx950"); },
         [&](rocke_kernel_def_t* k) {
             const bool reported = k == nullptr && !rocke_ir_builder_ok(&g_builder);
+            if(!reported)
+                std::fprintf(stderr,
+                             "  build under a failed allocation: k=%p ok=%d err='%s'\n",
+                             static_cast<void*>(k),
+                             int(rocke_ir_builder_ok(&g_builder)),
+                             rocke_ir_builder_error(&g_builder));
             rocke_ir_builder_free(&g_builder);
             return reported;
         },
