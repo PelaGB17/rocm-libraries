@@ -43,12 +43,14 @@ from __future__ import annotations
 
 from typing import Callable, Collection, NamedTuple, Optional
 
+from kernels.common._attention_tiled_shared import mfma_32x32_c_col
 from rocke.core.ir import F32, I32, IRBuilder, Value
 from rocke.helpers.attention_fwd_ext import LOG2E
 
 __all__ = [
     "ALIBI_MODES",
     "AlibiDensePrologue",
+    "AlibiTiledState",
     "alibi_tile_key_offset",
     "alibi_dense_anchor",
     "alibi_dense_prologue",
@@ -61,6 +63,7 @@ __all__ = [
     "alibi_tile_base",
     "alibi_tile_bias",
     "alibi_tile_term",
+    "alibi_tiled_state",
     "check_alibi_mode",
     "validate_alibi_slopes",
 ]
@@ -259,8 +262,8 @@ def alibi_tile_base(
     b: IRBuilder, slope: Value, tile_key0: Value, lane_key_off: Value, anchor: Value
 ) -> Value:
     """``slope * (tile_key0 + lane_key_off - anchor)``: the term of the lane's
-    first key in a KV tile (transposed 32x32 C layout, ``lane_key_off = (lane //
-    32) * 4``), in the units of ``slope``."""
+    first key in a KV tile, ``lane_key_off`` the lane's key offset within the
+    tile in its MFMA C layout, in the units of ``slope``."""
     return b.fmul(slope, b.sitofp_f32(b.sub(b.add(tile_key0, lane_key_off), anchor)))
 
 
@@ -389,6 +392,100 @@ def alibi_dense_prologue(
             seed_key = b.sub(lane_key, lane_col())
         seed = b.vec_pack(alibi_invariant_lane_terms(b, slope_raw, seed_key), F32)
     return AlibiDensePrologue(slope, slope_raw, query, anchor, lane_key, anchor0, seed)
+
+
+class AlibiTiledState(NamedTuple):
+    """Loop-invariant ALiBi state of a tiled 2D body's fused modes (see
+    :func:`alibi_tiled_state`): scalars on the transposed 32x32 path (one query
+    per lane), per-reg lists on 16x16 (one query per accumulator row slot)."""
+
+    slope_log2: Value | list  # log2 units
+    slope: Value | list  # the term's units: raw for the pre_qk modes, else log2
+    anchor: Value | list
+    key_off: Value  # the lane's key offset within a tile
+    anchor0: Value | None  # pre_qk_invariant only: the wave's first anchor
+    seed: Value | list | None  # pre_qk_invariant only; 16x16: [atom][n]
+
+
+def alibi_tiled_state(
+    b: IRBuilder,
+    *,
+    transposed: bool,
+    pre_qk: bool,
+    invariant: bool,
+    num_heads: Value,
+    slopes: Value,
+    qk_scale: Value,
+    context_len: Value,
+    qb_start_pos: Value,
+    wave_row_base: Value,
+    nqk: int,
+    kv_head_idx: Value,
+    lane: Value,
+    lane_half32: Value,
+    lane_col: Value,
+    lane_query: Optional[tuple],
+    row_slopes: Optional[list],
+    row_anchors: Optional[list],
+    rcp_ln2: Value,
+    n_tiles: int,
+    m_atoms: int,
+) -> AlibiTiledState:
+    """ALiBi state of a tiled 2D body's fused modes (``pre_qk``: the pre_qk
+    modes, ``invariant``: pre_qk_invariant), built once before the KV loop.
+    Rows pack ``nqk`` query heads per query position; anchors are causal
+    diagonals.
+
+    Transposed 32x32: ``lane_query`` is ``(head, anchor)`` of the lane's query
+    when the body already holds them, else ``None``. 16x16: ``row_slopes`` are
+    the per-reg raw slopes and ``row_anchors`` the per-reg anchors. Mirrored by
+    ``rocke_attn_alibi_tiled_state``."""
+    anchor0 = seed = None
+    if invariant:
+        # The offsets take the wave's first anchor, the seed each query's
+        # distance to it (packed GQA rows share a query position, so the
+        # distance stays below the wave's row count).
+        anchor0 = b.add(
+            context_len, b.add(qb_start_pos, b.div(wave_row_base, b.const_i32(nqk)))
+        )
+    if transposed:
+        if lane_query is not None:
+            head, anchor = lane_query
+        else:
+            row = b.add(wave_row_base, mfma_32x32_c_col(b, lane, 0))
+            query = b.add(qb_start_pos, b.div(row, b.const_i32(nqk)))
+            head = b.add(
+                b.mul(kv_head_idx, b.const_i32(nqk)), b.mod(row, b.const_i32(nqk))
+            )
+            anchor = b.add(context_len, query)
+        slope_log2 = alibi_slope_log2(b, head, num_heads=num_heads, slopes=slopes)
+        slope = b.fdiv(slope_log2, qk_scale) if pre_qk else slope_log2
+        key_off = b.mul(lane_half32, b.const_i32(4))
+        if invariant:
+            lane_key = b.sub(key_off, b.sub(anchor, anchor0))
+            # One accumulator init shared by every 32-key block.
+            seed = b.vec_pack(alibi_invariant_lane_terms(b, slope, lane_key), F32)
+        return AlibiTiledState(slope_log2, slope, anchor, key_off, anchor0, seed)
+    slope_log2 = [b.fmul(s, rcp_ln2) for s in row_slopes]
+    slope = [b.fdiv(s, qk_scale) for s in slope_log2] if pre_qk else slope_log2
+    anchor = list(row_anchors)
+    if invariant:
+        lane_key = [b.sub(lane_col, b.sub(a, anchor0)) for a in anchor]
+        terms = [
+            [
+                b.fmul(s, b.sitofp_f32(b.add(k, b.const_i32(n * 16))))
+                for n in range(n_tiles)
+            ]
+            for s, k in zip(slope, lane_key)
+        ]
+        seed = [
+            [
+                b.vec_pack([terms[atom * 4 + i][n] for i in range(4)], F32)
+                for n in range(n_tiles)
+            ]
+            for atom in range(m_atoms)
+        ]
+    return AlibiTiledState(slope_log2, slope, anchor, lane_col, anchor0, seed)
 
 
 def alibi_lse_shift(b: IRBuilder, slope_log2: Value, anchor: Value, query: Value):

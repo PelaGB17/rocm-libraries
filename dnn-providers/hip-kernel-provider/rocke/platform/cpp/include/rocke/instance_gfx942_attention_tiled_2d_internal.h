@@ -71,6 +71,7 @@
 #include "rocke/helper_rocke.helpers.atoms.h" /* rocke_mfma_atom_t                     */
 #include "rocke/helper_rocke.helpers.attention.h" /* binary_search / softmax reduces     */
 #include "rocke/helper_rocke.helpers.transforms.h" /* rocke_tensor_descriptor_t             */
+#include "rocke/helper_rocke.instances.common._attention_alibi.h"
 #include "rocke/instance_attention_paged_kv_copies_internal.h" /* rocke_kv_page_copies_t */
 #include "rocke/instance_attention_tiled_common_internal.h" /* TiledLaneMap */
 #include "rocke/instance_gfx942_attention_tiled_2d.h" /* spec_t + config_t (via helper hdr) */
@@ -104,6 +105,9 @@ extern "C" {
 #define ROCKE_GFX942_ATTN2D_MAX_K_ITERS 32
 /* QK / PV N-tiles (T/16 or HD/16); <=16. */
 #define ROCKE_GFX942_ATTN2D_MAX_N_TILES 16
+/* rocke_attn_alibi_tiled_state fills its per-reg and per-tile arrays unchecked. */
+static_assert(ROCKE_GFX942_ATTN2D_MAX_REGS_PER_LANE <= ROCKE_ATTN_ALIBI_MAX_REGS);
+static_assert(ROCKE_GFX942_ATTN2D_MAX_N_TILES <= ROCKE_ATTN_ALIBI_MAX_N_TILES);
 
 /* Resolved ALiBi mode (Python resolved_alibi_mode; ALIBI_MODES). NONE = ALiBi
  * off. */
@@ -383,32 +387,11 @@ typedef struct rocke_gfx942_attn2d_build_ctx
 
     /* ---- ALiBi modes (Python resolved_alibi_mode and the alibi_* state) ---- *
      * ALIBI_MODE is the resolved mode (ROCKE_GFX942_ATTN2D_ALIBI_*); POST_SCORE
-     * is the per-score add (LEGACY_ALIBI). The values are
-     * loop-invariant, set by the LICM hoist. alibi_term_slope is the slope in
-     * the units the term enters with (raw score units for the pre_qk modes,
-     * log2 units for post_qk); alibi_log2_slope builds pre_qk_invariant's
-     * per-tile offset. Transposed 32x32 (ALIBI_TRANSPOSED): one query per lane
-     * (scalars, alibi_lane_terms[16] / alibi_seed); 16x16: one query per
-     * accumulator row slot (the *_r arrays, alibi_lane_terms16[reg][n],
-     * alibi_seed16[atom][n]); the anchor is hoist_state_row. ALIBI_INVARIANT
-     * (pre_qk_invariant): the offsets take the wave's first anchor
-     * alibi_anchor0. */
+     * is the per-score add (LEGACY_ALIBI). The fused modes' loop-invariant
+     * state (the Python alibi_tiled_state), set by the LICM hoist. */
     int ALIBI_MODE;
     bool LEGACY_ALIBI, ALIBI_PRE_QK, ALIBI_INVARIANT, ALIBI_TRANSPOSED;
-    rocke_value_t* alibi_term_slope;
-    rocke_value_t* alibi_log2_slope;
-    rocke_value_t* alibi_anchor;
-    rocke_value_t* alibi_anchor0;
-    rocke_value_t* alibi_key_off;
-    rocke_value_t* alibi_lane_terms[16];
-    rocke_value_t* alibi_seed;
-    rocke_value_t* alibi_term_slope_r[ROCKE_GFX942_ATTN2D_MAX_REGS_PER_LANE];
-    rocke_value_t* alibi_log2_slope_r[ROCKE_GFX942_ATTN2D_MAX_REGS_PER_LANE];
-    rocke_value_t* alibi_rel_key_r[ROCKE_GFX942_ATTN2D_MAX_REGS_PER_LANE];
-    rocke_value_t* alibi_lane_terms16[ROCKE_GFX942_ATTN2D_MAX_REGS_PER_LANE]
-                                     [ROCKE_GFX942_ATTN2D_MAX_N_TILES];
-    rocke_value_t* alibi_seed16[ROCKE_GFX942_ATTN2D_MAX_REGS_PER_LANE]
-                               [ROCKE_GFX942_ATTN2D_MAX_N_TILES];
+    rocke_attn_alibi_tiled_state_t alibi;
 
     /* ---- KV-loop body live carry (set per _emit_kv_body invocation) ---- *
      * The current loop iter var + the unpacked m/l/acc carry the inner QK/mask/

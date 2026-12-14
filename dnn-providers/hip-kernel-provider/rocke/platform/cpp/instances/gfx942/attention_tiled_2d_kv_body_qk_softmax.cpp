@@ -398,24 +398,17 @@ void rocke_gfx942_attn2d_reset_softmax_scratch(void)
  *  ALiBi arm helpers (Python _alibi_tile_base / _alibi_tile_term / _alibi_qk_init).
  * ===================================================================== */
 
-/* pre_qk and post_qk: the term of the tile's first key per query, in alibi_term_slope units.
+/* pre_qk and post_qk: the term of the tile's first key per query, in alibi.slope units.
  * Transposed: one value (out[0]); 16x16: one per row slot. */
 static void fh_alibi_tile_base(rocke_gfx942_attn2d_build_ctx_t* ctx,
                                rocke_value_t* tile_off,
                                rocke_value_t** out)
 {
-    rocke_ir_builder_t* b = ctx->b;
-    if(ctx->ALIBI_TRANSPOSED)
-    {
-        out[0] = rocke_attn_alibi_tile_base(
-            b, ctx->alibi_term_slope, tile_off, ctx->alibi_key_off, ctx->alibi_anchor);
-        return;
-    }
-    for(int reg = 0; reg < ctx->REGS_PER_LANE; ++reg)
-    {
-        rocke_value_t* dist = rocke_b_add(b, tile_off, ctx->alibi_rel_key_r[reg]);
-        out[reg] = rocke_b_fmul(b, ctx->alibi_term_slope_r[reg], rocke_b_sitofp_f32(b, dist));
-    }
+    const rocke_attn_alibi_tiled_state_t* st = &ctx->alibi;
+    int cnt = ctx->ALIBI_TRANSPOSED ? 1 : ctx->REGS_PER_LANE;
+    for(int reg = 0; reg < cnt; ++reg)
+        out[reg] = rocke_attn_alibi_tile_base(
+            ctx->b, st->slope[reg], tile_off, st->key_off, st->anchor[reg]);
 }
 
 /* pre_qk and post_qk: the term of element (n, reg), one FMA against a compile-time
@@ -427,8 +420,8 @@ static rocke_value_t* fh_alibi_tile_term(rocke_gfx942_attn2d_build_ctx_t* ctx,
 {
     if(ctx->ALIBI_TRANSPOSED)
         return rocke_attn_alibi_tile_term(
-            ctx->b, ctx->alibi_term_slope, base[0], n * 32 + rocke_attn_alibi_tile_key_offset(reg));
-    return rocke_attn_alibi_tile_term(ctx->b, ctx->alibi_term_slope_r[reg], base[reg], n * 16);
+            ctx->b, ctx->alibi.slope[0], base[0], n * 32 + rocke_attn_alibi_tile_key_offset(reg));
+    return rocke_attn_alibi_tile_term(ctx->b, ctx->alibi.slope[reg], base[reg], n * 16);
 }
 
 /* QK accumulator init of block ``n`` (``atom`` on 16x16): the pre_qk modes' term
@@ -449,7 +442,7 @@ static rocke_value_t* fh_alibi_qk_init(rocke_gfx942_attn2d_build_ctx_t* ctx,
         return rocke_b_vec_pack(b, vals, cnt, rocke_f32());
     }
     if(ctx->ALIBI_INVARIANT)
-        return ctx->ALIBI_TRANSPOSED ? ctx->alibi_seed : ctx->alibi_seed16[atom][n];
+        return ctx->ALIBI_TRANSPOSED ? ctx->alibi.seed[0][0] : ctx->alibi.seed[atom][n];
     return rocke_b_zero_vec_f32(b, ctx->USE_MFMA_32X32 ? 16 : 4);
 }
 
@@ -952,8 +945,12 @@ void rocke_gfx942_attn2d_emit_kv_body(rocke_gfx942_attn2d_build_ctx_t* ctx)
         rocke_value_t* alibi_offsets[ROCKE_GFX942_ATTN2D_MAX_N_TILES];
         if(ctx->ALIBI_INVARIANT)
         {
-            rocke_attn_alibi_invariant_tile_offsets(
-                b, ctx->alibi_log2_slope, tile_off, ctx->alibi_anchor0, QK_N_TILES, alibi_offsets);
+            rocke_attn_alibi_invariant_tile_offsets(b,
+                                                    ctx->alibi.slope_log2[0],
+                                                    tile_off,
+                                                    ctx->alibi.anchor0,
+                                                    QK_N_TILES,
+                                                    alibi_offsets);
             for(int n = 0; n < QK_N_TILES; ++n)
                 st_local_max = rocke_b_fmax(
                     b, st_local_max, rocke_b_fadd(b, alibi_block_max[n], alibi_offsets[n]));
@@ -1506,9 +1503,9 @@ void rocke_gfx942_attn2d_emit_kv_body(rocke_gfx942_attn2d_build_ctx_t* ctx)
                 /* Add the row's tile offset (log2 units) to the max; the exp2
                  * below subtracts it from m (exact m and l). */
                 rocke_attn_alibi_invariant_tile_offsets(b,
-                                                        ctx->alibi_log2_slope_r[reg],
+                                                        ctx->alibi.slope_log2[reg],
                                                         tile_off,
-                                                        ctx->alibi_anchor0,
+                                                        ctx->alibi.anchor0,
                                                         1,
                                                         &alibi_offsets16[reg]);
                 tile_max = rocke_b_fadd(b, tile_max, alibi_offsets16[reg]);

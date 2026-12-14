@@ -6,6 +6,7 @@
  * See rocke/helper_rocke.instances.common._attention_alibi.h for the mapping.
  */
 #include "rocke/helper_rocke.instances.common._attention_alibi.h"
+#include "rocke/instance_attention_tiled_common_internal.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -236,4 +237,85 @@ void rocke_attn_alibi_invariant_tile_offsets(rocke_ir_builder_t* b,
     rocke_value_t* base = rocke_b_fmul(b, slope, rocke_b_sitofp_f32(b, d0));
     for(int n = 0; n < n_sub; ++n)
         out[n] = rocke_attn_alibi_tile_term(b, slope, base, 32 * n);
+}
+
+void rocke_attn_alibi_tiled_state(rocke_ir_builder_t* b,
+                                  const rocke_attn_alibi_tiled_in_t* in,
+                                  rocke_attn_alibi_tiled_state_t* out)
+{
+    memset(out, 0, sizeof(*out));
+    if(in->invariant)
+    {
+        /* The offsets take the wave's first anchor, the seed each query's
+         * distance to it (packed GQA rows share a query position, so the
+         * distance stays below the wave's row count). */
+        rocke_value_t* row0 = rocke_b_div(b, in->wave_row_base, rocke_b_const_i32(b, in->nqk));
+        rocke_value_t* q0 = rocke_b_add(b, in->qb_start_pos, row0);
+        out->anchor0 = rocke_b_add(b, in->context_len, q0);
+    }
+    if(in->transposed)
+    {
+        rocke_value_t* head;
+        if(in->lane_qh != NULL)
+        {
+            head = in->lane_qh;
+            out->anchor[0] = in->lane_anchor;
+        }
+        else
+        {
+            rocke_value_t* row
+                = rocke_b_add(b, in->wave_row_base, rocke__mfma_32x32_c_col(b, in->lane, 0));
+            rocke_value_t* query = rocke_b_add(
+                b, in->qb_start_pos, rocke_b_div(b, row, rocke_b_const_i32(b, in->nqk)));
+            rocke_value_t* head_base
+                = rocke_b_mul(b, in->kv_head_idx, rocke_b_const_i32(b, in->nqk));
+            rocke_value_t* head_off = rocke_b_mod(b, row, rocke_b_const_i32(b, in->nqk));
+            head = rocke_b_add(b, head_base, head_off);
+            out->anchor[0] = rocke_b_add(b, in->context_len, query);
+        }
+        out->slope_log2[0] = rocke_attn_alibi_slope_log2(b, head, in->num_heads, in->slopes);
+        out->slope[0]
+            = in->pre_qk ? rocke_b_fdiv(b, out->slope_log2[0], in->qk_scale) : out->slope_log2[0];
+        out->key_off = rocke_b_mul(b, in->lane_half32, rocke_b_const_i32(b, 4));
+        if(in->invariant)
+        {
+            rocke_value_t* dist = rocke_b_sub(b, out->anchor[0], out->anchor0);
+            rocke_value_t* lane_key = rocke_b_sub(b, out->key_off, dist);
+            rocke_value_t* terms[16];
+            rocke_attn_alibi_invariant_lane_terms(b, out->slope[0], lane_key, terms);
+            /* One accumulator init shared by every 32-key block. */
+            out->seed[0][0] = rocke_b_vec_pack(b, terms, 16, rocke_f32());
+        }
+        return;
+    }
+    const int regs = in->regs_per_lane;
+    for(int r = 0; r < regs; ++r)
+        out->slope_log2[r] = rocke_b_fmul(b, in->row_slopes[r], in->rcp_ln2);
+    for(int r = 0; r < regs; ++r)
+    {
+        out->slope[r]
+            = in->pre_qk ? rocke_b_fdiv(b, out->slope_log2[r], in->qk_scale) : out->slope_log2[r];
+        out->anchor[r] = in->row_anchors[r];
+    }
+    out->key_off = in->lane_col;
+    if(!in->invariant)
+        return;
+    rocke_value_t* lane_key[ROCKE_ATTN_ALIBI_MAX_REGS];
+    for(int r = 0; r < regs; ++r)
+        lane_key[r] = rocke_b_sub(b, in->lane_col, rocke_b_sub(b, out->anchor[r], out->anchor0));
+    rocke_value_t* terms[ROCKE_ATTN_ALIBI_MAX_REGS][ROCKE_ATTN_ALIBI_MAX_N_TILES];
+    for(int r = 0; r < regs; ++r)
+        for(int n = 0; n < in->n_tiles; ++n)
+        {
+            rocke_value_t* key = rocke_b_add(b, lane_key[r], rocke_b_const_i32(b, n * 16));
+            terms[r][n] = rocke_b_fmul(b, out->slope[r], rocke_b_sitofp_f32(b, key));
+        }
+    for(int atom = 0; atom < in->m_atoms; ++atom)
+        for(int n = 0; n < in->n_tiles; ++n)
+        {
+            rocke_value_t* vals[4];
+            for(int i = 0; i < 4; ++i)
+                vals[i] = terms[atom * 4 + i][n];
+            out->seed[atom][n] = rocke_b_vec_pack(b, vals, 4, rocke_f32());
+        }
 }

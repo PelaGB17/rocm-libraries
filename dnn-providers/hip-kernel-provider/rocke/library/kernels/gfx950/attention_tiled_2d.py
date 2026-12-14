@@ -50,11 +50,12 @@ from kernels.common._attention_additive_bias import (
 )
 from kernels.common._attention_alibi import (
     ALIBI_MODES,
-    alibi_invariant_lane_terms,
     alibi_invariant_tile_offsets,
     alibi_slope,
-    alibi_slope_log2,
+    alibi_tile_base,
     alibi_tile_bias,
+    alibi_tile_term,
+    alibi_tiled_state,
     alibi_mask_reason,
     check_alibi_mode,
 )
@@ -3058,7 +3059,7 @@ def build_unified_attention_2d_tiled(
         hoist_row_ok.append(row_ok)
         hoist_causal_lim.append(causal_lim)
 
-    # The transposed modes load one slope per lane (``alibi_log2_slope`` below).
+    # The transposed modes load one slope per lane (``alibi.slope_log2`` below).
     ALIBI_TRANSPOSED = ALIBI_MODE not in (None, "post_score") and TRANSPOSED_QK_32X32
     if USE_ALIBI and not ALIBI_TRANSPOSED:
         hoist_alibi = []
@@ -3111,73 +3112,36 @@ def build_unified_attention_2d_tiled(
     else:
         st_alibi_slope = None
 
-    # ALiBi mode state, loop-invariant (slopes in log2 score units; the
-    # pre_qk modes' values in raw MFMA units, i.e. divided by ``qk_scale``). Transposed
-    # 32x32: one query per lane, key of element ``i`` of 32-key block ``n`` =
-    # ``block start + (lane // 32) * 4 + (i // 4) * 8 + i % 4`` (the C layout of
-    # ``_mfma_32x32_c_row``). 16x16: query rows per ``reg``, key = block
-    # start + ``lane % 16``.
-    alibi_log2_slope = alibi_anchor = alibi_key_off = alibi_raw_slope = None
-    alibi_lane_terms = alibi_seed_vec = None
-    alibi_log2_slope_r = alibi_raw_slope_r = alibi_lane_terms16 = None
-    alibi_anchor0 = None
-    if ALIBI_INVARIANT:
-        # pre_qk_invariant: the offsets take the wave's first anchor, the seed each
-        # query's distance to it (packed GQA rows share a query position, so
-        # the distance stays below the wave's row count).
-        alibi_anchor0 = b.add(
-            context_len, b.add(qb_start_pos, b.div(wave_row_base, b.const_i32(NQK)))
+    alibi = None
+    if ALIBI_MODE not in (None, "post_score"):
+        alibi = alibi_tiled_state(
+            b,
+            transposed=ALIBI_TRANSPOSED,
+            pre_qk=ALIBI_PRE_QK,
+            invariant=ALIBI_INVARIANT,
+            num_heads=num_qh_p,
+            slopes=alibi_slopes_ptr,
+            qk_scale=qk_scale,
+            context_len=context_len,
+            qb_start_pos=qb_start_pos,
+            wave_row_base=wave_row_base,
+            nqk=NQK,
+            kv_head_idx=kv_head_idx,
+            lane=lane,
+            lane_half32=lane_half32,
+            lane_col=lane_col,
+            lane_query=None if st_qh is None else (st_qh, st_causal_lim),
+            row_slopes=hoist_alibi,
+            row_anchors=hoist_causal_lim,
+            rcp_ln2=rcp_ln2,
+            n_tiles=QK_N_TILES,
+            m_atoms=M_ATOMS_PER_WARP,
         )
-    if ALIBI_TRANSPOSED:
-        if st_qh is not None:
-            # The invariant hoist already holds the lane's query head and diagonal.
-            _alibi_qh, alibi_anchor = st_qh, st_causal_lim
-        else:
-            _alibi_row = b.add(wave_row_base, mfma_32x32_c_col(b, lane, 0))
-            _alibi_qh = b.add(
-                b.mul(kv_head_idx, b.const_i32(NQK)),
-                b.mod(_alibi_row, b.const_i32(NQK)),
-            )
-            alibi_anchor = b.add(
-                context_len, b.add(qb_start_pos, b.div(_alibi_row, b.const_i32(NQK)))
-            )
-        alibi_log2_slope = alibi_slope_log2(
-            b, _alibi_qh, num_heads=num_qh_p, slopes=alibi_slopes_ptr
-        )
-        alibi_key_off = b.mul(lane_half32, b.const_i32(4))
-        if ALIBI_PRE_QK:
-            alibi_raw_slope = b.fdiv(alibi_log2_slope, qk_scale)
-        if ALIBI_INVARIANT:
-            alibi_lane_terms = alibi_invariant_lane_terms(
-                b,
-                alibi_raw_slope,
-                b.sub(alibi_key_off, b.sub(alibi_anchor, alibi_anchor0)),
-            )
-            alibi_seed_vec = b.vec_pack(alibi_lane_terms, F32)
-    elif ALIBI_MODE not in (None, "post_score"):
-        alibi_log2_slope_r = [
-            b.fmul(hoist_alibi[r], rcp_ln2) for r in range(REGS_PER_LANE)
-        ]
-        if ALIBI_PRE_QK:
-            alibi_raw_slope_r = [b.fdiv(v, qk_scale) for v in alibi_log2_slope_r]
-        if ALIBI_INVARIANT:
-            _alibi_lane_key = [
-                b.sub(lane_col, b.sub(hoist_causal_lim[r], alibi_anchor0))
-                for r in range(REGS_PER_LANE)
-            ]
-            alibi_lane_terms16 = {
-                (r, n): b.fmul(
-                    alibi_raw_slope_r[r],
-                    b.sitofp_f32(b.add(b.const_i32(n * 16), _alibi_lane_key[r])),
-                )
-                for r in range(REGS_PER_LANE)
-                for n in range(QK_N_TILES)
-            }
 
     def _alibi_tile_terms(unit, group_tile_off):
         # ``[n][i]`` term of one KV tile (transposed 32x32), in ``unit``'s units.
         return alibi_tile_bias(
-            b, unit, group_tile_off, alibi_key_off, alibi_anchor, QK_N_TILES
+            b, unit, group_tile_off, alibi.key_off, alibi.anchor, QK_N_TILES
         )
 
     kv_step = b.const_i32(2 if GROUPED_KV2 else 1)
@@ -3419,10 +3383,10 @@ def build_unified_attention_2d_tiled(
                 if ALIBI_MODE == "pre_qk":
                     _alibi_seed = [
                         b.vec_pack(r, F32)
-                        for r in _alibi_tile_terms(alibi_raw_slope, tile_off)
+                        for r in _alibi_tile_terms(alibi.slope, tile_off)
                     ]
                 elif ALIBI_INVARIANT:
-                    _alibi_seed = [alibi_seed_vec] * QK_N_TILES
+                    _alibi_seed = [alibi.seed] * QK_N_TILES
                 else:
                     _alibi_seed = None
                 for n in range(QK_N_TILES):
@@ -3468,7 +3432,7 @@ def build_unified_attention_2d_tiled(
                     if ALIBI_MODE == "pre_qk":
                         _alibi_seed = [
                             b.vec_pack(r, F32)
-                            for r in _alibi_tile_terms(alibi_raw_slope, tile_off_g1)
+                            for r in _alibi_tile_terms(alibi.slope, tile_off_g1)
                         ]
                     for n in range(QK_N_TILES):
                         acc32 = (
@@ -3576,7 +3540,7 @@ def build_unified_attention_2d_tiled(
                 alibi_offsets = {}
                 for group_idx, (st_regs, group_tile_off) in enumerate(st_groups):
                     alibi_terms = (
-                        _alibi_tile_terms(alibi_log2_slope, group_tile_off)
+                        _alibi_tile_terms(alibi.slope, group_tile_off)
                         if ALIBI_MODE == "post_qk"
                         else None
                     )
@@ -3586,9 +3550,9 @@ def build_unified_attention_2d_tiled(
                         for n, t in enumerate(
                             alibi_invariant_tile_offsets(
                                 b,
-                                alibi_log2_slope,
+                                alibi.slope_log2,
                                 group_tile_off,
-                                alibi_anchor0,
+                                alibi.anchor0,
                                 QK_N_TILES,
                             )
                         ):
@@ -3817,27 +3781,19 @@ def build_unified_attention_2d_tiled(
             S_n = [[None] * QK_N_TILES for _ in range(M_ATOMS_PER_WARP)]
             if ALIBI_MODE == "pre_qk":
                 _alibi_base16 = [
-                    b.fmul(
-                        alibi_raw_slope_r[r],
-                        b.sitofp_f32(
-                            b.sub(b.add(tile_off, lane_col), hoist_causal_lim[r])
-                        ),
-                    )
-                    for r in range(REGS_PER_LANE)
+                    alibi_tile_base(b, s, tile_off, alibi.key_off, a)
+                    for s, a in zip(alibi.slope, alibi.anchor)
                 ]
             for n in range(QK_N_TILES):
                 if ALIBI_MODE == "pre_qk":
                     acc_per_atom = [
                         b.vec_pack(
                             [
-                                (
-                                    b.fma(
-                                        alibi_raw_slope_r[a * 4 + i],
-                                        b.const_f32(16.0 * n),
-                                        _alibi_base16[a * 4 + i],
-                                    )
-                                    if n
-                                    else _alibi_base16[a * 4 + i]
+                                alibi_tile_term(
+                                    b,
+                                    alibi.slope[a * 4 + i],
+                                    _alibi_base16[a * 4 + i],
+                                    16 * n,
                                 )
                                 for i in range(4)
                             ],
@@ -3846,12 +3802,7 @@ def build_unified_attention_2d_tiled(
                         for a in range(M_ATOMS_PER_WARP)
                     ]
                 elif ALIBI_INVARIANT:
-                    acc_per_atom = [
-                        b.vec_pack(
-                            [alibi_lane_terms16[(a * 4 + i, n)] for i in range(4)], F32
-                        )
-                        for a in range(M_ATOMS_PER_WARP)
-                    ]
+                    acc_per_atom = [alibi.seed[a][n] for a in range(M_ATOMS_PER_WARP)]
                 else:
                     acc_per_atom = [b.zero_vec_f32(4) for _ in range(M_ATOMS_PER_WARP)]
                 for k in range(QK_K_ITERS):
@@ -4015,9 +3966,8 @@ def build_unified_attention_2d_tiled(
                 row_ok = hoist_row_ok[reg]
                 causal_lim = hoist_causal_lim[reg]
                 if ALIBI_MODE == "post_qk":
-                    alibi_tile_base = b.fmul(
-                        alibi_log2_slope_r[reg],
-                        b.sitofp_f32(b.sub(b.add(tile_off, lane_col), causal_lim)),
+                    alibi_base = alibi_tile_base(
+                        b, alibi.slope[reg], tile_off, alibi.key_off, causal_lim
                     )
                 for n in range(QK_N_TILES):
                     col_abs = b.add(
@@ -4032,14 +3982,8 @@ def build_unified_attention_2d_tiled(
                         m_ok = b.land(m_ok, b.cmp_lt(dist, sw_const))
                     s_raw = b.vec_extract(S_n[atom][n], in_atom)
                     if ALIBI_MODE == "post_qk":
-                        alibi_term = (
-                            b.fma(
-                                alibi_log2_slope_r[reg],
-                                b.const_f32(16.0 * n),
-                                alibi_tile_base,
-                            )
-                            if n
-                            else alibi_tile_base
+                        alibi_term = alibi_tile_term(
+                            b, alibi.slope[reg], alibi_base, 16 * n
                         )
                         s_scaled = b.fma(s_raw, qk_scale, alibi_term)
                     else:
@@ -4117,7 +4061,7 @@ def build_unified_attention_2d_tiled(
                     # Same for every lane of the row, so added after the reduce.
                     alibi_offsets16.append(
                         alibi_invariant_tile_offsets(
-                            b, alibi_log2_slope_r[reg], tile_off, alibi_anchor0, 1
+                            b, alibi.slope_log2[reg], tile_off, alibi.anchor0, 1
                         )[0]
                     )
                     tile_max = b.fadd(tile_max, alibi_offsets16[reg])

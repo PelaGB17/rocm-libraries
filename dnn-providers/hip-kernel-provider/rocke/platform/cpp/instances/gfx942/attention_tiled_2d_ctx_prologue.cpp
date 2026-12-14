@@ -887,107 +887,36 @@ rocke_value_t* rocke_gfx942_attn2d_pack_p_a32(rocke_gfx942_attn2d_build_ctx_t* c
     return rocke_attn_tiled_pack_p_a32(&lm, p_regs0_f32, p_regs1_f32, n);
 }
 
-/* ALiBi arm state, loop-invariant (Python ad_* before the KV loop). Transposed
- * 32x32: one query per lane; the key of C element ``reg`` of 32-key block ``n``
- * is ``tile_off + n*32 + (lane / 32) * 4 + (reg / 4) * 8 + reg % 4``. 16x16: one
- * query per row slot, key ``tile_off + n*16 + lane % 16``. The anchor is the
- * query's causal diagonal, as in the per-score add (hipDNN SEM-021, top-left). */
+/* ALiBi arm state, loop-invariant (Python alibi_tiled_state before the KV loop). */
 static void rocke_gfx942_attn2d_emit_alibi_arm_state(rocke_gfx942_attn2d_build_ctx_t* ctx)
 {
-    rocke_ir_builder_t* b = ctx->b;
     if(ctx->ALIBI_MODE == ROCKE_GFX942_ATTN2D_ALIBI_NONE || ctx->LEGACY_ALIBI)
         return;
-    rocke_value_t* qk_scale = ctx->qk_scale_v;
-    if(ctx->ALIBI_INVARIANT)
-    {
-        /* pre_qk_invariant: the offsets take the wave's first anchor, the seed each
-         * query's distance to it (packed GQA rows share a query position, so the
-         * distance stays below the wave's row count). */
-        rocke_value_t* nqk = rocke_b_const_i32(b, ctx->NQK);
-        rocke_value_t* row0 = rocke_b_div(b, ctx->wave_row_base, nqk);
-        rocke_value_t* qp0 = rocke_b_add(b, ctx->qb_start_pos, row0);
-        ctx->alibi_anchor0 = rocke_b_add(b, ctx->context_len, qp0);
-    }
-    if(ctx->ALIBI_TRANSPOSED)
-    {
-        rocke_value_t* qh;
-        if(ctx->st_qh_hoist != NULL)
-        {
-            /* The invariant hoist already holds the lane's query head and diagonal. */
-            qh = ctx->st_qh_hoist;
-            ctx->alibi_anchor = ctx->st_causal_lim_hoist;
-        }
-        else
-        {
-            rocke_value_t* row
-                = rocke_b_add(b, ctx->wave_row_base, rocke__mfma_32x32_c_col(b, ctx->lane, 0));
-            rocke_value_t* nqk_a = rocke_b_const_i32(b, ctx->NQK);
-            rocke_value_t* qp = rocke_b_add(b, ctx->qb_start_pos, rocke_b_div(b, row, nqk_a));
-            rocke_value_t* qh_mul
-                = rocke_b_mul(b, ctx->kv_head_idx, rocke_b_const_i32(b, ctx->NQK));
-            rocke_value_t* qh_mod = rocke_b_mod(b, row, rocke_b_const_i32(b, ctx->NQK));
-            qh = rocke_b_add(b, qh_mul, qh_mod);
-            ctx->alibi_anchor = rocke_b_add(b, ctx->context_len, qp);
-        }
-        ctx->alibi_log2_slope
-            = rocke_attn_alibi_slope_log2(b, qh, ctx->num_qh_p, ctx->alibi_slopes_ptr);
-        ctx->alibi_term_slope = ctx->ALIBI_PRE_QK ? rocke_b_fdiv(b, ctx->alibi_log2_slope, qk_scale)
-                                                  : ctx->alibi_log2_slope;
-        rocke_value_t* lane_half32 = (ctx->lane_half32_v != NULL)
-                                         ? ctx->lane_half32_v
-                                         : rocke_b_div(b, ctx->lane, rocke_b_const_i32(b, 32));
-        ctx->alibi_key_off = rocke_b_mul(b, lane_half32, rocke_b_const_i32(b, 4));
-        if(ctx->ALIBI_INVARIANT)
-        {
-            rocke_value_t* dist = rocke_b_sub(b, ctx->alibi_anchor, ctx->alibi_anchor0);
-            rocke_value_t* lane_key = rocke_b_sub(b, ctx->alibi_key_off, dist);
-            rocke_attn_alibi_invariant_lane_terms(
-                b, ctx->alibi_term_slope, lane_key, ctx->alibi_lane_terms);
-            /* One accumulator init shared by every 32-key block. */
-            ctx->alibi_seed = rocke_b_vec_pack(b, ctx->alibi_lane_terms, 16, rocke_f32());
-        }
-        return;
-    }
-    const int REGS_PER_LANE = ctx->REGS_PER_LANE;
-    const int QK_N_TILES = ctx->QK_N_TILES;
-    for(int r = 0; r < REGS_PER_LANE; ++r)
-        ctx->alibi_log2_slope_r[r] = rocke_b_fmul(b, ctx->hoist_q_head[r], ctx->rcp_ln2_v);
-    for(int r = 0; r < REGS_PER_LANE; ++r)
-        ctx->alibi_term_slope_r[r] = ctx->ALIBI_PRE_QK
-                                         ? rocke_b_fdiv(b, ctx->alibi_log2_slope_r[r], qk_scale)
-                                         : ctx->alibi_log2_slope_r[r];
-    rocke_value_t* lane_col = (ctx->lane_col_v != NULL)
-                                  ? ctx->lane_col_v
-                                  : rocke_b_mod(b, ctx->lane, rocke_b_const_i32(b, 16));
-    if(ctx->ALIBI_INVARIANT)
-    {
-        rocke_value_t* lane_key[ROCKE_GFX942_ATTN2D_MAX_REGS_PER_LANE];
-        for(int r = 0; r < REGS_PER_LANE; ++r)
-        {
-            rocke_value_t* dist = rocke_b_sub(b, ctx->hoist_state_row[r], ctx->alibi_anchor0);
-            lane_key[r] = rocke_b_sub(b, lane_col, dist);
-        }
-        for(int r = 0; r < REGS_PER_LANE; ++r)
-            for(int n = 0; n < QK_N_TILES; ++n)
-            {
-                rocke_value_t* key = rocke_b_add(b, lane_key[r], rocke_b_const_i32(b, n * 16));
-                ctx->alibi_lane_terms16[r][n]
-                    = rocke_b_fmul(b, ctx->alibi_term_slope_r[r], rocke_b_sitofp_f32(b, key));
-            }
-        for(int atom = 0; atom < ctx->M_ATOMS_PER_WARP; ++atom)
-            for(int n = 0; n < QK_N_TILES; ++n)
-            {
-                rocke_value_t* vals[4];
-                for(int i = 0; i < 4; ++i)
-                    vals[i] = ctx->alibi_lane_terms16[atom * 4 + i][n];
-                ctx->alibi_seed16[atom][n] = rocke_b_vec_pack(b, vals, 4, rocke_f32());
-            }
-    }
-    else
-    {
-        for(int r = 0; r < REGS_PER_LANE; ++r)
-            ctx->alibi_rel_key_r[r] = rocke_b_sub(b, lane_col, ctx->hoist_state_row[r]);
-    }
+    rocke_attn_alibi_tiled_in_t in;
+    memset(&in, 0, sizeof(in));
+    in.transposed = ctx->ALIBI_TRANSPOSED;
+    in.pre_qk = ctx->ALIBI_PRE_QK;
+    in.invariant = ctx->ALIBI_INVARIANT;
+    in.num_heads = ctx->num_qh_p;
+    in.slopes = ctx->alibi_slopes_ptr;
+    in.qk_scale = ctx->qk_scale_v;
+    in.context_len = ctx->context_len;
+    in.qb_start_pos = ctx->qb_start_pos;
+    in.wave_row_base = ctx->wave_row_base;
+    in.nqk = ctx->NQK;
+    in.kv_head_idx = ctx->kv_head_idx;
+    in.lane = ctx->lane;
+    in.lane_half32 = ctx->lane_half32_v;
+    in.lane_col = ctx->lane_col_v;
+    in.lane_qh = ctx->st_qh_hoist;
+    in.lane_anchor = ctx->st_causal_lim_hoist;
+    in.row_slopes = ctx->hoist_q_head;
+    in.row_anchors = ctx->hoist_state_row;
+    in.regs_per_lane = ctx->REGS_PER_LANE;
+    in.rcp_ln2 = ctx->rcp_ln2_v;
+    in.n_tiles = ctx->QK_N_TILES;
+    in.m_atoms = ctx->M_ATOMS_PER_WARP;
+    rocke_attn_alibi_tiled_state(ctx->b, &in, &ctx->alibi);
 }
 
 /* ===================================================================== *

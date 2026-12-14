@@ -18,6 +18,7 @@
  *   alibi_tile_bias(b, s, k0, lk, a, n_sub)         rocke_attn_alibi_tile_bias(b, s, k0, lk, a, n_sub, out)
  *   alibi_invariant_lane_terms(b, s, lane_key)      rocke_attn_alibi_invariant_lane_terms(b, s, lane_key, out)
  *   alibi_invariant_tile_offsets(b, s, k0, a0, n)   rocke_attn_alibi_invariant_tile_offsets(b, s, k0, a0, n, out)
+ *   alibi_tiled_state(b, ...)                       rocke_attn_alibi_tiled_state(b, &in, &out)
  *
  * Only the runtime (i32 value) head count is ported: the tiled kernels read the
  * head count as a kernel argument, and the dense kernels that bake it have no
@@ -87,7 +88,8 @@ rocke_value_t* rocke_attn_alibi_slope_log2(rocke_ir_builder_t* b,
 int rocke_attn_alibi_tile_key_offset(int i);
 
 /* slope * (tile_key0 + lane_key_off - anchor): the term of the lane's first key
- * in a KV tile (transposed 32x32 C layout, lane_key_off = (lane / 32) * 4). */
+ * in a KV tile, lane_key_off the lane's key offset within the tile in its MFMA C
+ * layout. */
 rocke_value_t* rocke_attn_alibi_tile_base(rocke_ir_builder_t* b,
                                           rocke_value_t* slope,
                                           rocke_value_t* tile_key0,
@@ -132,6 +134,58 @@ void rocke_attn_alibi_invariant_tile_offsets(rocke_ir_builder_t* b,
                                              rocke_value_t* anchor0,
                                              int n_sub,
                                              rocke_value_t** out);
+
+/* Bounds of the 16x16 per-reg state (REGS_PER_LANE, QK_N_TILES of both tiled 2D
+ * arches). */
+#define ROCKE_ATTN_ALIBI_MAX_REGS 16
+#define ROCKE_ATTN_ALIBI_MAX_N_TILES 16
+
+/* Inputs of rocke_attn_alibi_tiled_state (the keyword arguments of the Python
+ * alibi_tiled_state). lane_qh / lane_anchor: the transposed path's lane query
+ * head and anchor when the body already holds them, else NULL. row_slopes /
+ * row_anchors: 16x16 per-reg raw slopes and anchors (regs_per_lane each). */
+typedef struct rocke_attn_alibi_tiled_in
+{
+    bool transposed, pre_qk, invariant;
+    rocke_value_t* num_heads;
+    rocke_value_t* slopes;
+    rocke_value_t* qk_scale;
+    rocke_value_t* context_len;
+    rocke_value_t* qb_start_pos;
+    rocke_value_t* wave_row_base;
+    int nqk;
+    rocke_value_t* kv_head_idx;
+    rocke_value_t* lane;
+    rocke_value_t* lane_half32;
+    rocke_value_t* lane_col;
+    rocke_value_t* lane_qh;
+    rocke_value_t* lane_anchor;
+    rocke_value_t* const* row_slopes;
+    rocke_value_t* const* row_anchors;
+    int regs_per_lane;
+    rocke_value_t* rcp_ln2;
+    int n_tiles;
+    int m_atoms;
+} rocke_attn_alibi_tiled_in_t;
+
+/* The Python AlibiTiledState. The transposed path fills index 0 of slope_log2,
+ * slope and anchor and seed[0][0]; 16x16 fills one entry per reg and
+ * seed[atom][n]. */
+typedef struct rocke_attn_alibi_tiled_state
+{
+    rocke_value_t* slope_log2[ROCKE_ATTN_ALIBI_MAX_REGS];
+    rocke_value_t* slope[ROCKE_ATTN_ALIBI_MAX_REGS];
+    rocke_value_t* anchor[ROCKE_ATTN_ALIBI_MAX_REGS];
+    rocke_value_t* key_off;
+    rocke_value_t* anchor0;
+    rocke_value_t* seed[ROCKE_ATTN_ALIBI_MAX_REGS / 4][ROCKE_ATTN_ALIBI_MAX_N_TILES];
+} rocke_attn_alibi_tiled_state_t;
+
+/* Loop-invariant ALiBi state of a tiled 2D body's fused modes (pre_qk: the
+ * pre_qk modes, invariant: pre_qk_invariant); see the Python alibi_tiled_state. */
+void rocke_attn_alibi_tiled_state(rocke_ir_builder_t* b,
+                                  const rocke_attn_alibi_tiled_in_t* in,
+                                  rocke_attn_alibi_tiled_state_t* out);
 
 #ifdef __cplusplus
 }
