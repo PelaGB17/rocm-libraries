@@ -1318,6 +1318,107 @@ def needs_fence(mod: Module, fn: ast.FunctionDef, seen=None) -> bool:
     return False
 
 
+def arch_validator(mod: Module):
+    """The module's `_require_supported(arch) -> Tuple[bool, str]` style validator
+    and how its caller uses it: (function name, the caller's default arch or None,
+    the Python exception the caller raises with the reason). A module function
+    whose only parameter is `arch` and that returns (bool, str), called as
+    `ok, reason = validator(arch)` followed by `if not ok: raise Exc(reason)`.
+    None when the module has none."""
+    for name, fn in mod.functions.items():
+        a = fn.args
+        if [p.arg for p in a.posonlyargs + a.args + a.kwonlyargs] != ["arch"]:
+            continue
+        ret = re.sub(r"\s|typing\.", "", ast.unparse(fn.returns)) if fn.returns else ""
+        if ret.lower() != "tuple[bool,str]":
+            continue
+        for caller in mod.functions.values():
+            for st in ast.walk(caller):
+                if not (
+                    isinstance(st, ast.Assign)
+                    and isinstance(st.value, ast.Call)
+                    and isinstance(st.value.func, ast.Name)
+                    and st.value.func.id == name
+                    and isinstance(st.targets[0], ast.Tuple)
+                    and len(st.targets[0].elts) == 2
+                    and len(st.value.args) == 1
+                    and isinstance(st.value.args[0], ast.Name)
+                ):
+                    continue
+                ok_n, why_n = (e.id for e in st.targets[0].elts)
+                exc = "ValueError"
+                for r in ast.walk(caller):
+                    if (
+                        isinstance(r, ast.If)
+                        and isinstance(r.test, ast.UnaryOp)
+                        and isinstance(r.test.operand, ast.Name)
+                        and r.test.operand.id == ok_n
+                        and isinstance(r.body[0], ast.Raise)
+                        and isinstance(r.body[0].exc, ast.Call)
+                        and isinstance(r.body[0].exc.func, ast.Name)
+                    ):
+                        exc = r.body[0].exc.func.id
+                ca = caller.args
+                names = [p.arg for p in ca.posonlyargs + ca.args]
+                defaults = dict(
+                    zip(names[len(names) - len(ca.defaults) :], ca.defaults)
+                )
+                defaults.update(
+                    {p.arg: d for p, d in zip(ca.kwonlyargs, ca.kw_defaults) if d}
+                )
+                d = defaults.get(st.value.args[0].id)
+                if isinstance(d, ast.Name):
+                    dflt = getattr(mod.pymod, d.id, None)  # a module constant
+                else:
+                    dflt = ast.literal_eval(d) if d is not None else None
+                return name, dflt if isinstance(dflt, str) else None, exc
+    return None
+
+
+CKC_EXC = {
+    "NotImplementedError": "NotImplError",
+    "ValueError": "ValueError",
+    "KeyError": "KeyError",
+}
+
+
+def derived_arch_supported(env: Env, mod: Module, header: str) -> dict[str, list[str]]:
+    """<kernel>_arch_supported(arch, reason, reason_cap): the validator of the
+    builder (`_require_supported(arch)`) as a C entry that writes its whole text
+    into a caller-sized buffer (the builder's error record is a fixed
+    ROCKE_ERR_MSG_CAP field and would cut a long reason). NULL arch is the
+    builder's default arch."""
+    v = arch_validator(mod)
+    if v is None or v[0] not in mod.sigs:
+        return {}
+    vname, dflt, exc = v
+    for fname, cf in env.headers.funcs.items():
+        if (
+            cf.file != header
+            or not fname.endswith("_arch_supported")
+            or [t for t, _ in cf.params] != [T.STR, "char*", "size_t"]
+        ):
+            continue
+        arch = f"arch != nullptr ? arch : {lit_code(dflt)}" if dflt else "arch"
+        guard = (
+            ""
+            if dflt
+            else ' if(arch == nullptr) throw ckc::ValueError(std::string("NULL arch"));'
+        )
+        return {
+            fname: [
+                f"bool {fname}(const char* arch, char* reason, size_t reason_cap)",
+                "{",
+                "    return py_adapt::with_reason<bool>(reason, reason_cap, false, [&]() -> bool {"
+                f"{guard} const auto r_ = {mod.sigs[vname].name}({arch});"
+                f" if(!std::get<0>(r_)) throw ckc::{CKC_EXC.get(exc, 'ValueError')}"
+                "(std::string(std::get<1>(r_))); return true; });",
+                "}",
+            ]
+        }
+    return {}
+
+
 def null_string_guards(env: Env, mod: Module, internals, shims) -> None:
     """G6: a NULL `const char*` field of a spec struct is Python's None. Where
     the translated code an entry runs (the function it calls and what that calls)
@@ -2003,6 +2104,7 @@ def translate(modname: str, rocke: str, abi_dir: str | None = None) -> Result:
         for fname, body in (
             list(derived_free(env, mod, header).items())
             + list(derived_default(env, mod, header).items())
+            + list(derived_arch_supported(env, mod, header).items())
         ):
             shims.append(body)
             emitted_c.add(fname)

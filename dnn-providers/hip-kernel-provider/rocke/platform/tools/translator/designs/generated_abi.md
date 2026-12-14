@@ -98,6 +98,13 @@ its header comment says so (`/* py: f. ... */`):
   from the call's string inputs (each string and each string of an array, plus a
   separator), grown and retried on `ROCKE_ERR_VALUE` when the inputs do not show
   its length. A name of 100000 characters builds.
+- **Arch check** (gap G11): a module with a validator `f(arch) -> (bool, str)`
+  called as `ok, reason = f(arch); if not ok: raise E(reason)` gets
+  `bool rocke_<prefix>_arch_supported(const char* arch, char* reason, size_t
+  reason_cap)`: true, or false with the whole text of `E` in the caller's buffer
+  (the builder's error record is a fixed `ROCKE_ERR_MSG_CAP` field and cuts it;
+  size `reason` from `arch`: 8 times its length plus 8192 bytes holds any text).
+  NULL `arch` is the builder's default arch.
 
 ### Tagged values
 

@@ -1127,6 +1127,7 @@ PENDING: tuple[PendingTest, ...] = (
         "installed CI test tree does not include platform/tools/translator/",
         _PLATFORM,
         "platform/tools/translator/tests/test_abi_types.py",
+        "platform/tools/translator/tests/test_arch_supported_rules.py",
         "platform/tools/translator/tests/test_batched_contraction_rules.py",
         "platform/tools/translator/tests/test_call_filled.py",
         "platform/tools/translator/tests/test_derived_default.py",

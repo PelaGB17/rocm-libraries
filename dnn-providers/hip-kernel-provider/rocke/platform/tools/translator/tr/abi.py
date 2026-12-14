@@ -1089,6 +1089,44 @@ class Abi:
         self.structs = {c: [sub(x) for x in ls] for c, ls in self.structs.items()}
         self.consts = [sub(c) for c in self.consts]
 
+    def arch_supported(self):
+        """`<kernel>_arch_supported(arch, reason, reason_cap)`: the builder's
+        `_require_supported(arch)` check with the whole reason written into a
+        caller-sized buffer. The builder's error record is a fixed
+        ROCKE_ERR_MSG_CAP field, so a long reason (the unknown-arch text is 289
+        characters before the arch itself) would be cut there. Only for a module
+        that has such a validator (translate.arch_validator)."""
+        from .translate import arch_validator
+
+        v = arch_validator(self.mod)
+        if v is None:
+            return
+        vname, dflt, exc = v
+        cname = self.func_name("arch_supported")
+        if any(d.name == cname for d in self.decls):
+            return
+        what = f" (NULL means {dflt!r})" if dflt else ""
+        self.decls.append(
+            Decl(
+                cname,
+                "bool",
+                [(T.STR, "arch"), ("char*", "reason"), ("size_t", "reason_cap")],
+                [],
+                [
+                    {"c": "reason", "c_type": "char*", "role": "reason"},
+                    {"c": "reason_cap", "c_type": "size_t", "role": "reason_cap"},
+                ],
+                f"{vname}<arch_supported>",
+                f"The builder's `{vname}(arch)` check{what}. Returns true when `arch` is"
+                f" supported. Otherwise false, with the {exc} text the Python build"
+                " raises written into `reason` (cut to `reason_cap`, always terminated;"
+                " NULL or 0 skips it): the whole text, which the builder's error record"
+                " (ROCKE_ERR_MSG_CAP bytes) would cut. The text embeds `arch`, so size"
+                " `reason` from it (8 times its length plus 8192 bytes holds any text)."
+                + ("" if dflt else ' A NULL `arch` returns false ("NULL arch").'),
+            )
+        )
+
     def run(self):
         allv = getattr(self.mod.pymod, "__all__", None) or [
             n for n in vars(self.mod.pymod) if not n.startswith("_")
@@ -1164,6 +1202,7 @@ class Abi:
                 self.refused.append(
                     (name, e.reason if hasattr(e, "reason") else str(e))
                 )
+        self.arch_supported()
         self.struct_closure()
         self.rename()  # final names first: support must not re-add what the rename produced
         self.support()
