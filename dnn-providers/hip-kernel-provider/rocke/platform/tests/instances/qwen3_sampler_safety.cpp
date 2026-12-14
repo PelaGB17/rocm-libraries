@@ -192,11 +192,19 @@ bool test_null_arguments()
     ok &= check(rocke_qwen3_sampler_spec_kernel_name(&bad, name, sizeof name) == ROCKE_OK
                     && std::strcmp(name, "a_b_f32_bs256") == 0,
                 "kernel_name: '/' becomes '_'");
-    const std::string huge(1500, 'k');
+    // Python joins a name of any length: a long name builds, a short buffer is
+    // refused (never cut).
+    const std::string huge(100000, 'k');
     bad.name = huge.c_str();
-    char big[4096];
-    ok &= check(rocke_qwen3_sampler_spec_kernel_name(&bad, big, sizeof big) == ROCKE_ERR_VALUE,
-                "kernel_name: a name past the 1024-byte buffer is refused, not cut");
+    std::string big(huge.size() + 64, '\0');
+    ok &= check(rocke_qwen3_sampler_spec_kernel_name(&bad, &big[0], big.size()) == ROCKE_OK
+                    && std::string(big.c_str()) == huge + "_f32_bs256",
+                "kernel_name: a 100000-character name is built whole");
+    char shorter[4096];
+    ok &= check(rocke_qwen3_sampler_spec_kernel_name(&bad, shorter, sizeof shorter)
+                        == ROCKE_ERR_VALUE
+                    && shorter[0] == '\0',
+                "kernel_name: a long name in a short buffer is refused, not cut");
 
     // build
     rocke_ir_builder_t b;
@@ -208,8 +216,10 @@ bool test_null_arguments()
     ok &= builder_refused(
         b2, rocke_build_qwen3_greedy_sampler_new(&b2, &d, "gfx000"), "build: unknown arch");
     rocke_ir_builder_t b3;
-    ok &= builder_refused(
-        b3, rocke_build_qwen3_greedy_sampler_new(&b3, &bad, "gfx1250"), "build: oversized name");
+    ok &= check(rocke_build_qwen3_greedy_sampler_new(&b3, &bad, "gfx1250") != nullptr
+                    && rocke_ir_builder_ok(&b3),
+                "build: a long name builds");
+    rocke_ir_builder_free(&b3);
     rocke_ir_builder_t b4;
     bad = d;
     bad.logits_dtype = nullptr;
@@ -376,6 +386,26 @@ bool test_allocation_failures()
                     st == ROCKE_OK
                         && std::strcmp(name, "rocke_gfx1250_qwen3_greedy_sampler_f32_bs256") == 0,
                     "kernel_name: completes");
+            });
+    }
+
+    // kernel_name over a long name: the join buffer is sized from the inputs, so
+    // its allocation (and the strings around it) can fail too.
+    {
+        const std::string longname(5000, 'n');
+        rocke_qwen3_sampler_spec_t ls = d;
+        ls.name = longname.c_str();
+        std::string out(longname.size() + 64, '\0');
+        ok &= sweep(
+            "kernel_name (long)",
+            [&]() {
+                out[0] = 'x';
+                return rocke_qwen3_sampler_spec_kernel_name(&ls, &out[0], out.size());
+            },
+            [&](rocke_status_t st) { return st != ROCKE_OK && out[0] == '\0'; },
+            [&](rocke_status_t st) {
+                return check(st == ROCKE_OK && std::string(out.c_str()) == longname + "_f32_bs256",
+                             "kernel_name: a long name completes");
             });
     }
 

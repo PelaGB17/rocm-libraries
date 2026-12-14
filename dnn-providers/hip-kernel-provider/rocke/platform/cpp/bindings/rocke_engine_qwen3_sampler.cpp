@@ -265,16 +265,6 @@ auto with_kernel(const py::dict& d, py::handle arch_obj, const char* fn, Consume
     SamplerSpec s = read_spec(d);
     const std::string arch = read_arch(arch_obj);
     read_name(d, s);
-    {
-        /* Python joins a name of any length; the twin builds it in a 1024-byte
-         * buffer and refuses what does not fit. That is a limit of the C twin,
-         * not a refusal Python makes. */
-        char kernel_name[2048];
-        if(rocke_qwen3_sampler_spec_kernel_name(&s.spec, kernel_name, sizeof kernel_name)
-           != ROCKE_OK)
-            refuse_not_implemented(
-                "the kernel name is longer than the C++ twin's 1024-byte name buffer");
-    }
     rocke_ir_builder_t b;
     rocke_kernel_def_t* k = rocke_build_qwen3_greedy_sampler_new(&b, &s.spec, arch.c_str());
     auto guard = rocke_bindings::own_builder(&b, rocke_ir_builder_free);

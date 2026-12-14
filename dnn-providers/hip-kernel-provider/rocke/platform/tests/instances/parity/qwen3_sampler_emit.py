@@ -90,6 +90,14 @@ def _spec(idx: int) -> Qwen3GreedySamplerSpec:
     if idx == 19:
         # Control character in the kernel name.
         return Qwen3GreedySamplerSpec(name="rocke_sampler\nx")
+    if idx == 20:
+        # A name past 1000 characters: kernel_name_join takes any length.
+        return Qwen3GreedySamplerSpec(name="k" * 1001)
+    if idx == 21:
+        # Multi-byte UTF-8 (2-, 3- and 4-byte characters), ~5000 bytes.
+        return Qwen3GreedySamplerSpec(name="\u00e9\u4e2d\U0001f600" * 600)
+    if idx == 22:
+        return Qwen3GreedySamplerSpec(name="k" * 100000)
     raise SystemExit(f"unknown config index {idx}")
 
 
@@ -113,7 +121,7 @@ def main() -> int:
         _spec,
         _build,
         arch="gfx1250",
-        usage="usage: qwen3_sampler_emit.py <config_index 0..19> [mode]\n",
+        usage="usage: qwen3_sampler_emit.py <config_index 0..22> [mode]\n",
     )
 
 

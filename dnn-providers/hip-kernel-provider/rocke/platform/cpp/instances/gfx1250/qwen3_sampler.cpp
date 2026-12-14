@@ -67,19 +67,25 @@ std::string py_Qwen3GreedySamplerSpec_kernel_name(const rocke_qwen3_sampler_spec
     std::vector<const char*> cstrs_3;
     for(const auto& s_ : parts_1)
         cstrs_3.push_back(s_.c_str());
-    char buf_4[1024] = "";
+    /* hand edit: the generated fixed 1024-byte buffer refused a name Python
+     * builds (any length). The buffer is sized from its inputs (the name, the
+     * parts and a separator each). */
+    size_t cap_4 = (self->name != nullptr ? strlen(self->name) : 0) + 8;
+    for(const auto& s_ : parts_1)
+        cap_4 += s_.size() + 1;
+    std::vector<char> buf_4(cap_4, '\0');
     [[maybe_unused]] const rocke_status_t ok_5 = rocke_kernel_name_join(self->name,
                                                                         cstrs_3.data(),
                                                                         (int)py::len(parts_1),
                                                                         nullptr,
                                                                         nullptr,
                                                                         0,
-                                                                        buf_4,
-                                                                        sizeof(buf_4),
+                                                                        buf_4.data(),
+                                                                        buf_4.size(),
                                                                         nullptr);
     if(ok_5 != ROCKE_OK)
         throw ckc::ValueError("string result does not fit");
-    return std::string(buf_4);
+    return std::string(buf_4.data());
 }
 
 /* py: qwen3_greedy_sampler_grid (qwen3_sampler.py:80) */

@@ -29,6 +29,19 @@
 #include "rocke/lower_llvm.h"
 #include "rocke/verify.h"
 
+/* `unit` repeated `reps` times, in storage that lives for the process. */
+static const char* repeat_name(const char* unit, size_t reps)
+{
+    size_t n = strlen(unit);
+    char* s = (char*)malloc(n * reps + 1);
+    if(s == NULL)
+        return "";
+    for(size_t i = 0; i < reps; i++)
+        memcpy(s + i * n, unit, n);
+    s[n * reps] = '\0';
+    return s;
+}
+
 /* Fill `spec` and `arch` for config index `idx`. Returns 0 on success, -1 if
  * unknown. */
 static int make_spec(int idx, rocke_qwen3_sampler_spec_t* spec, const char** arch)
@@ -103,6 +116,15 @@ static int make_spec(int idx, rocke_qwen3_sampler_spec_t* spec, const char** arc
     case 19:
         spec->name = "rocke_sampler\nx";
         break;
+    case 20:
+        spec->name = repeat_name("k", 1001);
+        break;
+    case 21:
+        spec->name = repeat_name("\xc3\xa9\xe4\xb8\xad\xf0\x9f\x98\x80", 600);
+        break;
+    case 22:
+        spec->name = repeat_name("k", 100000);
+        break;
     default:
         return -1;
     }
@@ -113,7 +135,7 @@ int main(int argc, char** argv)
 {
     if(argc < 2)
     {
-        fprintf(stderr, "usage: %s <config_index 0..19> [mode]\n", argv[0]);
+        fprintf(stderr, "usage: %s <config_index 0..22> [mode]\n", argv[0]);
         return 2;
     }
     int idx = atoi(argv[1]);

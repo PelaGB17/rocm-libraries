@@ -33,14 +33,13 @@ block_size: bool      builds; the name is "..._bsTrue"          NotImplementedEr
                                                                  cannot carry the Python name)
 block_size: int       builds if a power of two (huge,           NotImplementedError; a non-power
  outside C int        INT_MIN is a reject)                      is the identical ValueError
-name: str, subclass   builds                                    same
+name: str, subclass,  builds                                    same (up to 100000 chars, ASCII
+ any length                                                     or multi-byte UTF-8)
 name: None, "", any   dropped by kernel_name_join: builds       same (the empty name)
  other falsy
 name: truthy non-str  TypeError from ``"_".join``               same text, TypeError
 name: NUL / lone      builds                                    NotImplementedError (C string)
  surrogate
-name: > 1000 chars    builds                                    NotImplementedError (the twin's
-                                                                 1024-byte name buffer)
 arch: known str       builds                                    same
 arch: unknown str     NotImplementedError, 289+ chars           same text, untruncated (the
                                                                  builder's 256-byte record is
@@ -387,14 +386,37 @@ _ARCH = "gfx1250"
         {"name": "t\tab\x7fdel\x1bX"},  # control characters
         {"name": "\u00e9\u4e2d"},  # non-ASCII
         {"name": "x" * 400},
+        {"name": "k" * 1001},
+        {"name": "k" * 1024},
+        {"name": "k" * 5000},
+        {"name": "k" * 100000},
+        {"name": "\u00e9\u4e2d\U0001f600" * 700},  # ~5000 bytes of 2-4 byte UTF-8
+        {"name": "\u00e9\u4e2d\U0001f600" * 30000},  # ~170000 bytes
+        {"name": "a/b" * 3000},  # '/' replaced across a long name
         {},
     ],
-    ids=repr,
+    ids=lambda kwargs: repr(kwargs)[:70],
 )
 def test_python_accepted_values_give_identical_output(kwargs):
     py = _python(kwargs, _ARCH)
     assert py[0] == "ok", f"Python refused {kwargs!r}: {py!r}"
     assert _binding(kwargs, _ARCH) == py
+
+
+@pytest.mark.parametrize("length", [1001, 1024, 5000, 100000])
+@pytest.mark.parametrize("fill", ["k", "\u00e9\u4e2d"])
+@pytest.mark.parametrize("mode", ["cpp", "both"])
+def test_long_names_build_through_the_routed_twin(mode, fill, length, engine_calls):
+    name = (fill * length)[:length]
+    spec = Qwen3GreedySamplerSpec(name=name)
+    py_kernel = build_qwen3_greedy_sampler(spec, arch=_ARCH)
+    res = lower_qwen3_greedy_sampler(spec, arch=_ARCH, backend=mode, want_ir=True)
+    assert res.backend == mode
+    assert res.ir_text == serialize(py_kernel)
+    assert res.llvm_text == lower_kernel_to_llvm(
+        py_kernel, arch=_ARCH, backend="python"
+    )
+    assert engine_calls
 
 
 @pytest.mark.parametrize(
@@ -422,7 +444,6 @@ def test_python_rejected_name_types_are_identical(kwargs):
         ({"block_size": 2**31}, "block_size 2147483648"),
         ({"name": "a\0b"}, "name holds a NUL"),
         ({"name": "\ud800"}, "name holds a NUL or a lone surrogate"),
-        ({"name": "k" * 2000}, "1024-byte name buffer"),
     ],
     ids=repr,
 )
