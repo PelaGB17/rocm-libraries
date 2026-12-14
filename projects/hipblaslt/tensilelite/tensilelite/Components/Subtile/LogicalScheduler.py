@@ -422,8 +422,8 @@ class SchedulerConfig:
     # single-buffered line-plane operand; the rest are double-buffered.
     ldsBufsByTensor: Optional[Dict[str, int]] = None
     # Tensors held in LDS as a ring of K-step slots, K step k in slot k % R
-    # (tensor -> R).  Their GR in subIterK slot k loads K step k + R, of this
-    # macro tile or the next, into the slot K step k + R - R was read from.
+    # (tensor -> R).  Their GR in subIterK slot k loads K step k + kRingLead,
+    # of this macro tile or the next, into the slot of the K step R earlier.
     kRing: Optional[Dict[str, int]] = None
     # Prefetch Local Read: number of operand (A/B/scale) VGPR sets.
     #   plr=1 -> double-buffered local reads (two operand sets).
@@ -605,6 +605,16 @@ class SchedulerConfig:
     def kRingSlots(self, tensor: str) -> int:
         """K-step ring size of tensor, 0 when it is buffered by macro tile."""
         return (self.kRing or {}).get(tensor, 0)
+
+    def kRingLead(self, tensor: str) -> int:
+        """K steps between a ring GR's subIterK slot and the K step it loads.
+
+        Slot k reads K step k + plr, so the slot that K step held is free
+        once those reads are done (a barrier behind them, see group_lr_gr),
+        and the GR refills it with K step k + plr + R.  Its LRs come plr + R
+        slots later instead of R, so every load has that much longer to land.
+        """
+        return self.kRingSlots(tensor) + self.plr
 
     def kRingTarget(self, tensor: str, mt: int, k: int) -> Tuple[int, int]:
         """(mt, k) of the K step whose slot a ring GR of (mt, k) overwrites."""
@@ -932,6 +942,9 @@ class SubIterKSlot:
     mfma: Optional[MFMAPlacement] = None
     lrs: List[LRPlacement] = field(default_factory=list)
     grs_by_unroll: Dict[int, List[GRPlacement]] = field(default_factory=lambda: {0: []})
+    # Set by group_lr_gr when a ring GR waits only for the LRs ahead of it in
+    # the slot's chain (LogicalScheduler._stagedGates).
+    staged: bool = False
 
     @property
     def grs(self) -> List[GRPlacement]:
@@ -2498,11 +2511,11 @@ class LogicalScheduler:
                     if not _valid_k_for_unroll(k, unrollId):
                         continue
                     k_shifted = k + unrollId * gr_gran.k
-                    ring = cfg.kRingSlots(tensor)
-                    if ring:
-                        # Slot k loads K step k + ring, from the next macro
-                        # tile once that runs past this one.
-                        mt_val, k_shifted = divmod(k + ring, cfg.numSubIterK)
+                    if cfg.kRingSlots(tensor):
+                        # Slot k loads K step k + kRingLead, from the next
+                        # macro tile once that runs past this one.
+                        mt_val, k_shifted = divmod(k + cfg.kRingLead(tensor),
+                                                   cfg.numSubIterK)
                     tr = gr_gran.tile_range(k_shifted, t_start, t_end)
                     if tr is None:
                         continue
@@ -4039,6 +4052,76 @@ class LogicalScheduler:
         result.extend(others)
         return result
 
+    def _stagedGates(self, ordered_lrs, ordered_grs) -> Optional[List[int]]:
+        """Chain position each gated GR can issue behind, or None to gate them all on the last LR.
+
+        A gated GR waits for the slot's LRs it overwrites the data of; behind
+        the last of them it needs a barrier, not every LR of the slot.  A ring
+        GR refilling the slot this slot's A LRs read can then issue once
+        those are done, a fraction into the slot, instead of after the B LRs
+        too.  Only ring tensors are staged, the rest stay behind every LR,
+        and only when the stages keep the _gr_sort_key order the vmcnt
+        counts were computed in.
+        """
+        cfg = self.config
+        gated = [gr for gr in ordered_grs if not gr.issueEarly]
+        if len(ordered_lrs) < 2 or not gated:
+            return None
+        lrIndex = {id(lr): i for i, lr in enumerate(ordered_lrs)}
+        gate = {}
+        for gr in gated:
+            for dep in gr.deps:
+                i = lrIndex.get(id(dep.ref))
+                if i is not None and dep.mt_offset == 0:
+                    gate[gr.tensor] = max(gate.get(gr.tensor, -1), i)
+        last = len(ordered_lrs) - 1
+        pos = [gate.get(gr.tensor, last) if cfg.kRingSlots(gr.tensor) else last
+               for gr in gated]
+        if all(p == last for p in pos) or pos != sorted(pos):
+            return None
+        return pos
+
+    def _chainStaged(self, slot, ordered_lrs, ordered_grs, gates):
+        """Chain a slot's LRs and GRs with each gated GR behind its own LRs.
+
+        The chain is the LRs in order, with the early GRs behind the first
+        stage's LRs (they issue before every gated GR, as _gr_sort_key has
+        them) and each stage's gated GRs behind its last LR, opened by an
+        LDS-read wait and barrier.  The instruction scheduler spreads a
+        stage's loads over the LRs that follow it (_interleaveReadsAndLoads).
+        """
+        def noSync(ops):
+            return [op for op in ops if not (isinstance(op, WaitLROp) and op.has_sync)]
+
+        early = [gr for gr in ordered_grs if gr.issueEarly]
+        gated = [gr for gr in ordered_grs if not gr.issueEarly]
+        firstLr = ordered_lrs[0]
+        if early:
+            # As for a split slot: the LRs' wait gains an LDS-read wait under
+            # its barrier, which clears the early GRs to overwrite what
+            # earlier slots read.
+            if any(getattr(op, 'has_sync', False) for op in firstLr.preOps):
+                firstLr.preOps = [WaitLROp(has_sync=False)] + firstLr.preOps
+            else:
+                firstLr.preOps = firstLr.preOps + [WaitLROp(has_sync=True)]
+        stages = {}
+        for gr, p in zip(gated, gates):
+            gr.preOps = noSync(gr.preOps)
+            stages.setdefault(p, []).append(gr)
+        for gr in early:
+            gr.preOps = noSync(gr.preOps)
+        chain = []
+        for i, lr in enumerate(ordered_lrs):
+            chain.append(lr)
+            if i == min(stages):
+                chain.extend(early)
+            if i in stages:
+                stages[i][0].preOps.insert(0, WaitLROp(has_sync=True))
+                chain.extend(stages[i])
+        for prev, node in zip(chain, chain[1:]):
+            node.deps = [Dep(ref=prev, mt_offset=0)]
+        slot.staged = True
+
     @pipeline_pass(Pass.GROUP_LR_GR)
     def group_lr_gr(self):
         """Group LR and GR placements into chains within each subIterK.
@@ -4094,9 +4177,13 @@ class LogicalScheduler:
                     slot.grs,
                     key=self._gr_sort_key)
 
+                gates = self._stagedGates(ordered_lrs, ordered_grs)
                 split = (len(ordered_grs) > 1 and last_lr is not None
                          and any(gr.issueEarly for gr in ordered_grs))
-                if split:
+                if gates is not None:
+                    self._chainStaged(slot, ordered_lrs, ordered_grs, gates)
+                    split = True
+                elif split:
                     # One path: this slot's LRs, the early GRs, then the
                     # rest.  The LRs' waits gain an LDS-read wait under their
                     # barrier, which also clears the early GRs to overwrite
@@ -4212,11 +4299,11 @@ class LogicalScheduler:
         slot issues.
         """
 
-        # Split slots (group_lr_gr) put their first GR ahead of the slot's
-        # LRs, so "the first GR follows this slot's LRs" does not hold there;
-        # their GRs keep the syncs they were given.
+        # Split and staged slots (group_lr_gr) put GRs ahead of some of the
+        # slot's LRs, so "the first GR follows this slot's LRs" does not hold
+        # there; their GRs keep the syncs they were given.
         def splitSlot(slot):
-            return any(gr.issueEarly for gr in slot.grs)
+            return slot.staged or any(gr.issueEarly for gr in slot.grs)
 
         for pi, slots in enumerate(self._partitions):
             for si, slot in enumerate(slots):
@@ -5307,6 +5394,26 @@ class LogicalScheduler:
         """Wrap Emittable objects (Placements / BaseOps) into EmittedModules."""
         return [EmittedModule(moduleId=mid, source=op) for mid, op in enumerate(ops)]
 
+    def _make_preloop_ring_refills(self) -> list:
+        """The ring GRs the mainloop leaves to the preloop.
+
+        Mainloop slot k refills the ring with K step k + kRingLead, so K steps
+        R .. kRingLead - 1 are the preloop's.  Their slots held K steps
+        0 .. plr - 1, which the preloop's LRs just read: wait for those reads
+        and sync before overwriting them.
+        """
+        cfg = self.config
+        grs = []
+        for tensor in ('A', 'B'):
+            ring = cfg.kRingSlots(tensor)
+            if not ring:
+                continue
+            side = cfg.numMFMATilesM if tensor == 'A' else cfg.numMFMATilesN
+            for k in range(ring, min(cfg.kRingLead(tensor), cfg.numSubIterK)):
+                grs.extend(self._make_preloop_gr_placements(
+                    tensor, 0, MFMATileRange(k, k + 1, 0, side), 0))
+        return [WaitLROp(has_sync=True), *grs] if grs else []
+
     def _make_preloop_gr_placements(self, tensor: str, mt: int,
                                     tiles: MFMATileRange, uid: int) -> List[GRPlacement]:
         """Build preloop GR placements."""
@@ -6043,6 +6150,7 @@ class LogicalScheduler:
                     WaitGROp(wait_gr_counts=WaitGRCounts()),
                     SyncOp(),
                     *self._make_lr_all_tensors(lr_tiles),
+                    *self._make_preloop_ring_refills(),
                     SkipOp(compare='LE', value=1, target='NLL'),
                 ])
         else:

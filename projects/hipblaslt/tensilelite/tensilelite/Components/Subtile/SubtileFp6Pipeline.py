@@ -13,10 +13,13 @@ being the smallest, a PGR1 kernel switches to a pipeline built around lines:
                        whole lines.  One LDS buffer; a plane is refilled with
                        the next macro tile once the K steps reading it are
                        done.
-  the other operand    a ring of K_RING_SLOTS K-step slots: the GR of K step
-                       k fills slot k % R, R K steps before its LRs.  A
-                       pre-shuffled operand fills a slot in 1 KB chunks of
-                       paired tiles (TileInfo.fp6Paired).
+  the other operand    a ring of K_RING_SLOTS K-step slots: K step k lives in
+                       slot k % R.  Subiteration k reads K step k + 1 (PLR1)
+                       and, behind a barrier after those reads, refills that
+                       slot with K step k + 1 + R, so a load has R + 1 K steps
+                       less its issue point to land.  A pre-shuffled operand
+                       fills a slot in 1 KB chunks of paired tiles
+                       (TileInfo.fp6Paired).
 
 Scheduling (LogicalScheduler): a slot's GRs that overwrite nothing its own
 LRs read are "early": they issue between its LRs instead of after a barrier
