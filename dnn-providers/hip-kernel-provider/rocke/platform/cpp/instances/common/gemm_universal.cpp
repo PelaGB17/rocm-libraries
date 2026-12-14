@@ -18,7 +18,6 @@
  * dispatches into those peers. The populate order below tracks
  * build_universal_gemm() top-to-bottom so a reviewer can diff line by line.
  */
-
 #include <stdio.h> /* snprintf (C++ build: not pulled in transitively) */
 #include <stdlib.h>
 #include <string.h>

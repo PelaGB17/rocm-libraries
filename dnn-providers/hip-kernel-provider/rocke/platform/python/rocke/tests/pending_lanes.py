@@ -1339,6 +1339,7 @@ PENDING: tuple[PendingTest, ...] = (
         _PLATFORM,
         "platform/tests/instances/test_batched_contraction_cpp_bridge.py",
         "platform/tests/instances/test_batched_contraction_cpp_matrix.py",
+        "platform/tests/instances/test_batched_contraction_cpp_bounds.py",
         whole_file=True,
     ),
     *_waiting(

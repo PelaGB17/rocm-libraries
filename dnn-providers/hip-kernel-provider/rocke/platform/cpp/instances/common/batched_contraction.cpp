@@ -135,6 +135,11 @@ std::tuple<bool, const char*> py_is_valid_spec(const rocke_batched_contraction_s
     std::string why = std::string(reason_5.data());
     if(!ok)
     {
+        /* HAND EDIT: Python's ZeroDivisionError escapes is_valid_spec unwrapped
+         * (not as a "base batched_gemm spec invalid: ..." verdict); the sibling
+         * carries it as this exact reason text and the caller raises the type. */
+        if(why == "integer modulo by zero")
+            return std::tuple<bool, const char*>{false, "integer modulo by zero"};
         std::string e_8 = std::string("base batched_gemm spec invalid: ") + py::str(why);
         return std::tuple<bool, const char*>{false, py::keep(e_8)};
     }
@@ -163,6 +168,13 @@ std::array<int64_t, 3>
     py_batched_contraction_grid(const rocke_batched_contraction_spec_t* spec, int m, int n)
 {
     int64_t batch_count_1 = py_BatchedContractionSpec_batch_count(spec);
+    /* HAND EDIT: ceil_div_grid's `if int(tile) <= 0: raise ValueError(f"tile must
+     * be positive, got {tile}")`, in its order (tile_n, then tile_m); the sibling's
+     * status cannot say which tile or its value. */
+    if(spec->tile.tile_n <= 0)
+        throw ckc::ValueError("tile must be positive, got " + std::to_string(spec->tile.tile_n));
+    if(spec->tile.tile_m <= 0)
+        throw ckc::ValueError("tile must be positive, got " + std::to_string(spec->tile.tile_m));
     /* HAND EDIT (generated: `(int)batch_count_1`, a silent wrap): the grid's z
      * extent is the flattened batch count, which the C int[3] cannot carry when
      * it is out of range. */
@@ -203,7 +215,25 @@ int64_t py_flatten_batch_strides(const std::vector<int>& batch_shape, int inner_
 /* py: _flatten_batch (batched_contraction.py:92) */
 int64_t py__flatten_batch(const std::vector<int64_t>& shape)
 {
-    return py::prod(shape);
+    /* HAND EDIT (generated: py::prod, a signed int64 product that overflows for
+     * many large dims). Python's product is unbounded; here it saturates at the
+     * int64 limits (with the true sign; a zero dim makes it 0), which every use
+     * treats as "past a C int" (batch_size saturates, batch_count and the grid
+     * refuse). */
+    bool neg = false;
+    for(const int64_t d : shape)
+    {
+        if(d == 0)
+            return 0;
+        neg = neg != (d < 0);
+    }
+    int64_t acc = 1;
+    for(const int64_t d : shape)
+    {
+        if(__builtin_mul_overflow(acc, d, &acc))
+            return neg ? INT64_MIN : INT64_MAX;
+    }
+    return acc;
 }
 
 } // namespace

@@ -255,6 +255,8 @@ def _reason_class(msg):
         ("type", "reads only a plain str"),
         ("type", "it has no integer value"),
         ("format", "differs once its fields are carried"),
+        ("width", "needs 64-bit pool arithmetic"),
+        ("width", "derived block_size is outside a C int"),
     ):
         if text in msg:
             return key

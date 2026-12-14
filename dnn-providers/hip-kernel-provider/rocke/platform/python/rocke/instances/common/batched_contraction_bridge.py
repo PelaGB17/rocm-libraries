@@ -79,16 +79,10 @@ __all__ = [
 INT32_MIN = -(2**31)
 INT32_MAX = 2**31 - 1
 
-# The ranges the twin is held to parity on (the same bounds as in
-# rocke_engine_batched_contraction.cpp): its arithmetic is 32-bit where Python's
-# is unbounded, and it divides by several of these fields (a zero warp count is
-# a SIGFPE there, Python's ZeroDivisionError here).
+# Every numeric field is carried over the whole C int domain; the twin's own
+# (guarded) arithmetic decides what it does with a value, exactly as Python does.
 _C_INT = (INT32_MIN, INT32_MAX)
-_DIM = (1, 4096)  # tile_*, warp_*, warp_tile_*, wave_size
-_BLOCK = (0, 1 << 20)  # block_size
-_TRAIT_INT = (0, 1 << 16)  # the other TraitSpec ints
-_ELEM = (1, 1024)  # ab_load_elem_bytes
-_MN = (0, 1 << 30)  # the grid's m and n
+_DIM = _BLOCK = _TRAIT_INT = _ELEM = _MN = _C_INT
 
 _TILE_INT_FIELDS = (
     "tile_m",
@@ -190,13 +184,8 @@ def _core_int(v: object, rng: Tuple[int, int]) -> bool:
 
 
 def _batch_product_ok(shape) -> bool:
-    """The twin multiplies the batch dims in 64 bits; Python's product is
-    unbounded."""
-    mag = 1
-    for d in shape:
-        mag *= abs(d)
-        if mag > 2**62:
-            return False
+    """The twin multiplies the batch dims with a saturating 64-bit product and
+    refuses a count past a C int where the count is the result (the grid)."""
     return True
 
 
@@ -264,7 +253,9 @@ def batched_contraction_spec_to_dict(spec: BatchedContractionSpec) -> dict:
         "batch_shape": list(spec.batch_shape),
         "trait": trait,
         "wave_size": spec.wave_size,
-        "block_size": spec.block_size,
+        # A derived block_size no C int holds is sent as 0 (derive): the
+        # engine entries that read it refuse it, the name and grid never do.
+        "block_size": spec.block_size if is_c_int(spec.block_size) else 0,
         "name": spec.name,
     }
 
