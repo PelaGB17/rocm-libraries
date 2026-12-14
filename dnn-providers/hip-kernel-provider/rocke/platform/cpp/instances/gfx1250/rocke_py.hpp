@@ -518,6 +518,16 @@ std::string join(const char* sep, const S& parts)
     return out;
 }
 
+/* math.prod(ints): the int64 product, 1 for an empty sequence */
+template <class S>
+int64_t prod(const S& xs)
+{
+    int64_t out = 1;
+    for(const auto& x : xs)
+        out *= static_cast<int64_t>(x);
+    return out;
+}
+
 /* x in seq, with Python == on strings */
 template <class S, class X>
 bool contains(const S& s, const X& x)

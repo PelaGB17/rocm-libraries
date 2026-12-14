@@ -696,6 +696,29 @@ def documented_fail(env: Env, cf) -> tuple[str, str, list[str]] | None:
     return m.group(1), f"Returns {m.group(1)} {cond}", guards
 
 
+def post_init_pre(mod: Module, sig, args: list[str], cf) -> tuple[list[str], list[str]]:
+    """A kernel entry validates the spec arguments as Python does at
+    construction: their __post_init__ runs first. It stores into the spec, so
+    a spec the header takes by const pointer is finalized on a local copy
+    (the copy shares the lists the spec owns) that the call then uses.
+    Returns the statements and the arguments with those copies."""
+    pre, out = [], list(args)
+    ctys = {n: t for t, n in cf.params}
+    for i, (pname, t) in enumerate(sig.params):
+        st_ = T.struct_of(t)
+        cls_ = mod.struct_class.get(st_[0]) if st_ else None
+        if not (cls_ and f"{cls_}.__post_init__" in mod.sigs):
+            continue
+        post = mod.sigs[f"{cls_}.__post_init__"].name
+        if ctys.get(args[i], "").startswith("const "):
+            local = f"{args[i]}_final"
+            pre.append(f"{st_[0]} {local} = *{args[i]}; {post}(&{local});")
+            out[i] = f"&{local}"
+        else:
+            pre.append(f"{post}({args[i]});")
+    return pre, out
+
+
 def make_shim(
     env: Env,
     mod: Module,
@@ -761,14 +784,8 @@ def make_shim(
     ctys = {n: t for t, n in cf.params}
     if sig.ret == "rocke_kernel_def_t*":
         # kernel entry: validate the spec (Python checks it at construction), then build
-        pre = []
-        for pname, t in sig.params:
-            st_ = T.struct_of(t)
-            cls_ = mod.struct_class.get(st_[0]) if st_ else None
-            if cls_ and f"{cls_}.__post_init__" in mod.sigs:
-                pre.append(
-                    f"{mod.sigs[cls_ + '.__post_init__'].name}({args[[p for p, _ in sig.params].index(pname)]});"
-                )
+        pre, args = post_init_pre(mod, sig, args, cf)
+        call = f"{sig.name}({', '.join(args)})"
         inner = " ".join(pro + pre) + f" return {call};"
         ps = [f"{t} {n}" for t, n in cf.params]
         return [
@@ -930,6 +947,14 @@ def make_shim(
     return [head, "{"] + ["    " + x for x in body] + ["}"]
 
 
+def unused_params(fn: ast.FunctionDef) -> set[str]:
+    """The parameters of fn its body never reads (Python would accept None there)."""
+    read = {n.id for n in ast.walk(fn) if isinstance(n, ast.Name)}
+    a = fn.args
+    names = [p.arg for p in a.posonlyargs + a.args + a.kwonlyargs]
+    return {n for n in names if n not in read}
+
+
 def make_gen_shim(
     env: Env,
     mod: Module,
@@ -945,6 +970,7 @@ def make_gen_shim(
     cnames = [n for _, n in cf.params]
     ctys = {n: t for t, n in cf.params}
     pro, args = [], []
+    seq_ptrs, seq_null, required_strs = set(), [], set()
     for i, (pname, t) in enumerate(sig.params):
         if pname == "b" and t == T.B:
             args.append("b")
@@ -993,6 +1019,11 @@ def make_gen_shim(
             args.append(f"{decl_type(t)}{{{', '.join(f'{c}.{f}' for f in cst.order)}}}")
             continue
         if T.is_seq(t):
+            cn_ = f"n_{pname}"
+            seq_ptrs.add(c)
+            seq_null.append(
+                f'if({c} == nullptr && {cn_} > 0) throw ckc::ValueError(std::string("NULL {c}"));'
+            )
             pro.append(f"const {decl_type(t)} {pname}_v({c}, {c} + n_{pname});")
             args.append(f"{pname}_v")
             continue
@@ -1007,6 +1038,8 @@ def make_gen_shim(
         if s.get("has") and T.optional_inner(t):
             args.append(f"({s['has']} ? {decl_type(t)}({c}) : {decl_type(t)}())")
             continue
+        if t == T.STR and s.get("default") is None and ctys.get(c) == T.STR:
+            required_strs.add(c)  # a Python str with no default: NULL is refused
         args.append(c)
     call = f"{sig.name}({', '.join(args)})"
     body = list(pro)
@@ -1022,14 +1055,8 @@ def make_gen_shim(
     owned = [n for n in cnames if roles.get(n) == "owned_out"]
     fixed = next((n for n in cnames if roles.get(n, "").startswith("fixed_out")), None)
     if cf.ret == "rocke_kernel_def_t*":
-        pre = []
-        for pname, t in sig.params:
-            st_ = T.struct_of(t)
-            cls_ = mod.struct_class.get(st_[0]) if st_ else None
-            if cls_ and f"{cls_}.__post_init__" in mod.sigs:
-                pre.append(
-                    f"{mod.sigs[cls_ + '.__post_init__'].name}({args[[p for p, _ in sig.params].index(pname)]});"
-                )
+        pre, args = post_init_pre(mod, sig, args, cf)
+        call = f"{sig.name}({', '.join(args)})"
         inner = " ".join(body + pre) + f" return {call};"
         wrap = ("kernel", inner)
     elif "out" in roles and roles["out"] == "str_out":
@@ -1094,6 +1121,12 @@ def make_gen_shim(
         elif fixed:
             k = int(roles[fixed].split(":")[1])
             body.append(f"const auto res_ = {call};")
+            # a Python int that does not fit the C int is a refusal, never a wrap;
+            # `out` is written only once every component fits
+            body.append(
+                f"for(int i = 0; i < {k}; ++i) if((int64_t)(int)res_[(size_t)i] != (int64_t)res_[(size_t)i])"
+                ' throw ckc::ValueError("result does not fit in C int");'
+            )
             body.append(
                 f"for(int i = 0; i < {k}; ++i) {fixed}[i] = (int)res_[(size_t)i];"
             )
@@ -1135,8 +1168,57 @@ def make_gen_shim(
     ps = ", ".join(f"{t} {n}" for t, n in cf.params) or "void"
     head = f"{cf.ret} {cf.name}({ps})"
     kind, inner = wrap
-    fail = {"bool": "false", "int": "-1", "double": "-1.0"}.get(cf.ret) or (
-        "nullptr" if cf.ret.endswith("*") else f"{cf.ret}{{}}"
+    # G6: a NULL pointer argument is a refusal (the entry's failure value), never
+    # a dereference. Out pointers, required strings and the spec structs are
+    # checked here; a NULL string field of a spec struct is Python's None and is
+    # checked once the module is known (null_string_guards). A parameter the
+    # Python function never reads (qwen3_sampler's grid ignores its spec) may be
+    # NULL there too.
+    guards = []
+    opt_c = {s_["c"] for s_ in slots.values() if s_.get("default") == "None"}
+    idle = unused_params(fn)
+    py_of = {s_["c"]: py_ for py_, s_ in slots.items()}
+    for t, n in cf.params:
+        role = roles.get(n, "")
+        if n in ("b", "fence", "seq_guards", "reason", "reason_cap"):
+            continue
+        if role in ("str_out", "str_cap"):
+            continue  # the string entry itself refuses a NULL or too small out
+        outp = role.startswith("fixed_out") or role in (
+            "opt_out",
+            "opt_has",
+            "owned_out",
+            "owned_count",
+        )
+        if outp:
+            guards.append(
+                f'if({n} == nullptr) throw ckc::ValueError(std::string("NULL {n}"));'
+            )
+        elif py_of.get(n, n) in idle:
+            continue
+        elif (
+            t.endswith("*") and T.struct_of(t) and n not in seq_ptrs and n not in opt_c
+        ):
+            what = "spec" if n == "self" else n  # self is the spec being validated
+            guards.append(
+                f'if({n} == nullptr) throw ckc::ValueError(std::string("NULL {what}"));'
+            )
+            guards.append(f"/*TR_NULLSTR:{T.struct_of(t)[0]}:{n}:{sig.name}*/")
+        elif t == T.STR and n in required_strs:
+            guards.append(
+                f'if({n} == nullptr) throw ckc::ValueError(std::string("NULL {n}"));'
+            )
+    guards += seq_null
+    inner = " ".join(guards + [inner])
+    fail = {
+        "bool": "false",
+        "int": "-1",
+        "double": "-1.0",
+        "rocke_status_t": "ROCKE_ERR_VALUE",
+    }.get(cf.ret) or (
+        "nullptr"
+        if cf.ret.endswith("*")
+        else "-1" if T.is_int(cf.ret) else f"{cf.ret}{{}}"
     )
     if kind == "kernel":
         out = f"return py_adapt::kernel_entry(b, [&]() -> rocke_kernel_def_t* {{ {inner} }});"
@@ -1148,8 +1230,11 @@ def make_gen_shim(
         out = f"return py_adapt::on_builder<{cf.ret}>(b, {fail}, [&]() -> {cf.ret} {{ {inner} }});"
     elif ctys.get("b") == T.B:
         out = f"py_adapt::on_builder<int>(b, 0, [&]() -> int {{ {inner} return 0; }});"
+    elif cf.ret == "void":
+        # G7: no Python exception crosses the C boundary
+        out = f"py_adapt::no_throw<int>(0, [&]() -> int {{ {inner} return 0; }});"
     else:
-        out = inner
+        out = f"return py_adapt::no_throw<{cf.ret}>({fail}, [&]() -> {cf.ret} {{ {inner} }});"
     return [head, "{", "    " + out, "}"]
 
 
@@ -1231,6 +1316,166 @@ def needs_fence(mod: Module, fn: ast.FunctionDef, seen=None) -> bool:
             ):
                 return True
     return False
+
+
+def arch_validator(mod: Module):
+    """The module's `_require_supported(arch) -> Tuple[bool, str]` style validator
+    and how its caller uses it: (function name, the caller's default arch or None,
+    the Python exception the caller raises with the reason). A module function
+    whose only parameter is `arch` and that returns (bool, str), called as
+    `ok, reason = validator(arch)` followed by `if not ok: raise Exc(reason)`.
+    None when the module has none."""
+    for name, fn in mod.functions.items():
+        a = fn.args
+        if [p.arg for p in a.posonlyargs + a.args + a.kwonlyargs] != ["arch"]:
+            continue
+        ret = re.sub(r"\s|typing\.", "", ast.unparse(fn.returns)) if fn.returns else ""
+        if ret.lower() != "tuple[bool,str]":
+            continue
+        for caller in mod.functions.values():
+            for st in ast.walk(caller):
+                if not (
+                    isinstance(st, ast.Assign)
+                    and isinstance(st.value, ast.Call)
+                    and isinstance(st.value.func, ast.Name)
+                    and st.value.func.id == name
+                    and isinstance(st.targets[0], ast.Tuple)
+                    and len(st.targets[0].elts) == 2
+                    and len(st.value.args) == 1
+                    and isinstance(st.value.args[0], ast.Name)
+                ):
+                    continue
+                ok_n, why_n = (e.id for e in st.targets[0].elts)
+                exc = "ValueError"
+                for r in ast.walk(caller):
+                    if (
+                        isinstance(r, ast.If)
+                        and isinstance(r.test, ast.UnaryOp)
+                        and isinstance(r.test.operand, ast.Name)
+                        and r.test.operand.id == ok_n
+                        and isinstance(r.body[0], ast.Raise)
+                        and isinstance(r.body[0].exc, ast.Call)
+                        and isinstance(r.body[0].exc.func, ast.Name)
+                    ):
+                        exc = r.body[0].exc.func.id
+                ca = caller.args
+                names = [p.arg for p in ca.posonlyargs + ca.args]
+                defaults = dict(
+                    zip(names[len(names) - len(ca.defaults) :], ca.defaults)
+                )
+                defaults.update(
+                    {p.arg: d for p, d in zip(ca.kwonlyargs, ca.kw_defaults) if d}
+                )
+                d = defaults.get(st.value.args[0].id)
+                if isinstance(d, ast.Name):
+                    dflt = getattr(mod.pymod, d.id, None)  # a module constant
+                else:
+                    dflt = ast.literal_eval(d) if d is not None else None
+                return name, dflt if isinstance(dflt, str) else None, exc
+    return None
+
+
+CKC_EXC = {
+    "NotImplementedError": "NotImplError",
+    "ValueError": "ValueError",
+    "KeyError": "KeyError",
+}
+
+
+def derived_arch_supported(env: Env, mod: Module, header: str) -> dict[str, list[str]]:
+    """<kernel>_arch_supported(arch, reason, reason_cap): the validator of the
+    builder (`_require_supported(arch)`) as a C entry that writes its whole text
+    into a caller-sized buffer (the builder's error record is a fixed
+    ROCKE_ERR_MSG_CAP field and would cut a long reason). NULL arch is the
+    builder's default arch."""
+    v = arch_validator(mod)
+    if v is None or v[0] not in mod.sigs:
+        return {}
+    vname, dflt, exc = v
+    for fname, cf in env.headers.funcs.items():
+        if (
+            cf.file != header
+            or not fname.endswith("_arch_supported")
+            or [t for t, _ in cf.params] != [T.STR, "char*", "size_t"]
+        ):
+            continue
+        arch = f"arch != nullptr ? arch : {lit_code(dflt)}" if dflt else "arch"
+        guard = (
+            ""
+            if dflt
+            else ' if(arch == nullptr) throw ckc::ValueError(std::string("NULL arch"));'
+        )
+        return {
+            fname: [
+                f"bool {fname}(const char* arch, char* reason, size_t reason_cap)",
+                "{",
+                "    return py_adapt::with_reason<bool>(reason, reason_cap, false, [&]() -> bool {"
+                f"{guard} const auto r_ = {mod.sigs[vname].name}({arch});"
+                f" if(!std::get<0>(r_)) throw ckc::{CKC_EXC.get(exc, 'ValueError')}"
+                "(std::string(std::get<1>(r_))); return true; });",
+                "}",
+            ]
+        }
+    return {}
+
+
+def null_string_guards(env: Env, mod: Module, internals, shims) -> None:
+    """G6: a NULL `const char*` field of a spec struct is Python's None. Where
+    the translated code an entry runs (the function it calls and what that calls)
+    reads such a field as a string (`std::string(x->f)`, which would dereference
+    NULL) the entry refuses a NULL one with the validator's own text (its
+    `__post_init__` runs first: it raises where it checks the field) or "<f> must
+    not be NULL". An entry that never reads the field (`grid`) accepts it. The
+    marker each entry carries (see make_gen_shim) becomes that check, or nothing."""
+    bodies = {}
+    for b in internals:
+        m = re.search(r"\b(py_\w+)\(", " ".join(b[:3]))
+        if m:
+            bodies[m.group(1)] = "\n".join(b)
+    post = {
+        mod.sigs[f"{c}.__post_init__"].name
+        for c in mod.struct_class.values()
+        if f"{c}.__post_init__" in mod.sigs
+    }
+
+    def reads(name):
+        """Fields read as strings by `name` and the internals it calls."""
+        seen, todo, out = set(), [name], set()
+        while todo:
+            n = todo.pop()
+            if n in seen or n not in bodies:
+                continue
+            seen.add(n)
+            out |= set(re.findall(r"std::string\(\w+->(\w+)\)", bodies[n]))
+            todo += re.findall(r"\b(py_\w+)\(", bodies[n])
+        return out
+
+    in_post = set().union(*(reads(n) for n in post)) if post else set()
+    marker = re.compile(r"/\*TR_NULLSTR:(\w+):(\w+):(\w+)\*/")
+
+    def check(m):
+        sname, p, callee = m.group(1), m.group(2), m.group(3)
+        s = env.headers.structs.get(sname)
+        if s is None:
+            return ""
+        cls = mod.struct_class.get(sname)
+        pi = mod.sigs.get(f"{cls}.__post_init__") if cls else None
+        unsafe = reads(callee)
+        out = []
+        for f in s.order:
+            if s.fields[f] != T.STR or f not in unsafe:
+                continue
+            run = f" {pi.name}({p});" if pi is not None and f not in in_post else ""
+            out.append(
+                f"if({p}->{f} == nullptr) {{{run}"
+                f' throw ckc::ValueError(std::string("{f} must not be NULL")); }}'
+            )
+        return " ".join(out)
+
+    for sh in shims:
+        for i, ln in enumerate(sh):
+            if "TR_NULLSTR" in ln:
+                sh[i] = marker.sub(check, ln)
 
 
 def derived_free(env: Env, mod: Module, header: str) -> dict[str, list[str]]:
@@ -1856,8 +2101,10 @@ def translate(modname: str, rocke: str, abi_dir: str | None = None) -> Result:
         shims.append([f'#error "hole: {qual}: not exported: {why}"'])
     # header functions with no Python twin: derived (_free) or holes (count companions)
     if header:
-        for fname, body in list(derived_free(env, mod, header).items()) + list(
-            derived_default(env, mod, header).items()
+        for fname, body in (
+            list(derived_free(env, mod, header).items())
+            + list(derived_default(env, mod, header).items())
+            + list(derived_arch_supported(env, mod, header).items())
         ):
             shims.append(body)
             emitted_c.add(fname)
@@ -1902,6 +2149,7 @@ def translate(modname: str, rocke: str, abi_dir: str | None = None) -> Result:
                 )
                 rec["status"] = "hole"
             res.functions.append(rec)
+    null_string_guards(env, mod, internals, shims)
     # host images (platform structs built on a host builder) the emitted code uses
     joined_ = "\n".join("\n".join(x) for x in internals + shims)
     for img, dlines in mod.host_image_defs.items():

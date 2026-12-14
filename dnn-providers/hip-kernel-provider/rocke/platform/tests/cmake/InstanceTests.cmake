@@ -605,6 +605,26 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/instances/qwen3_token_embedding_safety.cp
 endif()
 
 foreach(_rocke_safety_kernel batched_transpose transpose_bc qwen3_qk_norm_rope
-                             qwen3_sampler qwen3_token_embedding)
+                             qwen3_sampler qwen3_token_embedding qwen3_kv_cache)
   rocke_add_safety_asan(${_rocke_safety_kernel})
 endforeach()
+# Host-only safety test of the gfx1250 Qwen3 KV-cache C++ twin (the dequant
+# smoke kernel and the append + RoPE kernel): every C entry refuses a NULL
+# argument, a refused spec and an undersized buffer without a crash or an
+# exception across the C boundary, and reports a failed allocation as a failure
+# (the Nth allocation of each call is made to fail in turn).
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/instances/qwen3_kv_cache_safety.cpp")
+  add_executable(rocke_qwen3_kv_cache_safety instances/qwen3_kv_cache_safety.cpp)
+  target_link_libraries(rocke_qwen3_kv_cache_safety PRIVATE rocke_core)
+  if(UNIX)
+    target_link_libraries(rocke_qwen3_kv_cache_safety PRIVATE m)
+  endif()
+  add_test(NAME rocke_qwen3_kv_cache_safety COMMAND rocke_qwen3_kv_cache_safety)
+  set_tests_properties(rocke_qwen3_kv_cache_safety PROPERTIES LABELS "ckc;unit;host")
+  rocke_cxx_test_installed_name(_rocke_installed_name rocke_qwen3_kv_cache_safety)
+  set_target_properties(rocke_qwen3_kv_cache_safety
+                        PROPERTIES OUTPUT_NAME "${_rocke_installed_name}")
+  install(TARGETS rocke_qwen3_kv_cache_safety RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
+  set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
+               rocke_qwen3_kv_cache_safety)
+endif()

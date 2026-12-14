@@ -815,6 +815,7 @@ REFUSAL_COMPARED_FAMILIES = frozenset(
         "qwen3_qk_norm_rope",
         "qwen3_sampler",
         "qwen3_token_embedding",
+        "qwen3_kv_cache",
         "tensor_view_buffer",
         "transpose_bc",
     }

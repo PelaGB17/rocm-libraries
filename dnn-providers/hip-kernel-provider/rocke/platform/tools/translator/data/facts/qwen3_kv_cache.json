@@ -1,0 +1,210 @@
+{
+ "attrs": {
+  "Qwen3KvAppendRopeSpec": {
+   "block_size": [
+    "int"
+   ],
+   "head_dim": [
+    "int"
+   ],
+   "input_dtype": [
+    "str"
+   ],
+   "kv_storage_dtype": [
+    "str"
+   ],
+   "name": [
+    "str"
+   ],
+   "num_kv_heads": [
+    "int"
+   ],
+   "use_rope": [
+    "bool"
+   ]
+  },
+  "Qwen3KvDequantSpec": {
+   "head_dim": [
+    "int"
+   ],
+   "kv_storage_dtype": [
+    "str"
+   ],
+   "name": [
+    "str"
+   ],
+   "output_dtype": [
+    "str"
+   ]
+  }
+ },
+ "built": 18,
+ "configs": 29,
+ "driver": {},
+ "emit": "qwen3_kv_cache_emit",
+ "funcs": {
+  "Qwen3KvAppendRopeSpec.__post_init__": {
+   "args": [
+    "self"
+   ],
+   "calls": 19,
+   "params": {
+    "self": [
+     "Qwen3KvAppendRopeSpec"
+    ]
+   },
+   "return": [
+    "None"
+   ],
+   "src": "96d326fd290c"
+  },
+  "Qwen3KvAppendRopeSpec.kernel_name": {
+   "args": [
+    "self"
+   ],
+   "calls": 13,
+   "params": {
+    "self": [
+     "Qwen3KvAppendRopeSpec"
+    ]
+   },
+   "return": [
+    "str"
+   ],
+   "src": "bfab68f303fb"
+  },
+  "Qwen3KvDequantSpec.__post_init__": {
+   "args": [
+    "self"
+   ],
+   "calls": 10,
+   "params": {
+    "self": [
+     "Qwen3KvDequantSpec"
+    ]
+   },
+   "return": [
+    "None"
+   ],
+   "src": "3b04f4362750"
+  },
+  "Qwen3KvDequantSpec.kernel_name": {
+   "args": [
+    "self"
+   ],
+   "calls": 5,
+   "params": {
+    "self": [
+     "Qwen3KvDequantSpec"
+    ]
+   },
+   "return": [
+    "str"
+   ],
+   "src": "1149ec6e88cd"
+  },
+  "_dtype_ir": {
+   "args": [
+    "dtype"
+   ],
+   "calls": 36,
+   "params": {
+    "dtype": [
+     "str"
+    ]
+   },
+   "return": [
+    "Type"
+   ],
+   "src": "0102fcb0e905"
+  },
+  "_quantize_for_kv_store": {
+   "args": [
+    "b",
+    "value_f32",
+    "storage_dtype",
+    "scale",
+    "arch"
+   ],
+   "calls": 26,
+   "params": {
+    "arch": [
+     "str"
+    ],
+    "b": [
+     "IRBuilder"
+    ],
+    "scale": [
+     "Value"
+    ],
+    "storage_dtype": [
+     "str"
+    ],
+    "value_f32": [
+     "Value"
+    ]
+   },
+   "return": [
+    "Value"
+   ],
+   "src": "160cbb3bbb60"
+  },
+  "_require_gfx1250": {
+   "args": [
+    "arch"
+   ],
+   "calls": 21,
+   "params": {
+    "arch": [
+     "str"
+    ]
+   },
+   "return": [
+    "tuple[bool,str]"
+   ],
+   "src": "7ed5331e5de7"
+  },
+  "build_qwen3_kv_append_rope": {
+   "args": [
+    "spec",
+    "arch"
+   ],
+   "calls": 15,
+   "params": {
+    "arch": [
+     "str"
+    ],
+    "spec": [
+     "Qwen3KvAppendRopeSpec"
+    ]
+   },
+   "return": [
+    "KernelDef",
+    "None"
+   ],
+   "src": "3559a09cc200"
+  },
+  "build_qwen3_kv_dequant_smoke": {
+   "args": [
+    "spec",
+    "arch"
+   ],
+   "calls": 6,
+   "params": {
+    "arch": [
+     "str"
+    ],
+    "spec": [
+     "Qwen3KvDequantSpec"
+    ]
+   },
+   "return": [
+    "KernelDef",
+    "None"
+   ],
+   "src": "d9734b08854b"
+  }
+ },
+ "rejected": 11,
+ "seconds": 0.04
+}

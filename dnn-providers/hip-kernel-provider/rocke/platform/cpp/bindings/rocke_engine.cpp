@@ -131,6 +131,9 @@ void register_qwen3_sampler(py::module_& m);
  * (rocke_engine_qwen3_token_embedding.cpp). */
 void register_qwen3_token_embedding(py::module_& m);
 
+/* The gfx1250 KV-cache twin's two builders (rocke_engine_qwen3_kv_cache.cpp). */
+void register_qwen3_kv_cache(py::module_& m);
+
 namespace
 {
 
@@ -3475,4 +3478,7 @@ PYBIND11_MODULE(rocke_engine, m)
     register_qwen3_sampler(m);
     /* ---- gfx1250 token-embedding gather (separate TU) ---- */
     register_qwen3_token_embedding(m);
+
+    /* ---- gfx1250 KV-cache dequant and append + RoPE (separate TU) ---- */
+    register_qwen3_kv_cache(m);
 }

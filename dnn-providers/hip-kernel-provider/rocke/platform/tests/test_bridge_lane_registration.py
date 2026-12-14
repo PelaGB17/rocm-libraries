@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: MIT
 """Every C++-twin bridge test is registered the same way.
 
-The five ported kernels (batched_transpose, transpose_bc, qwen3_qk_norm_rope,
-qwen3_sampler, qwen3_token_embedding) each have bridge tests that import
+The ported kernels (batched_transpose, transpose_bc, qwen3_qk_norm_rope,
+qwen3_sampler, qwen3_token_embedding, qwen3_kv_cache) each have bridge tests that import
 ``rocke_engine`` at module level, so they:
 
 * are skipped by the generic sweep (the ignore list of the installed pytest
@@ -29,6 +29,7 @@ _KERNELS = [
     "qwen3_qk_norm_rope",
     "qwen3_sampler",
     "qwen3_token_embedding",
+    "qwen3_kv_cache",
 ]
 
 

@@ -84,6 +84,14 @@ The code maps are mined from the package's own files (its `*_globs`), so
 (`from ...helpers.spec import kernel_name_join`) is read by its absolute name
 (`rocke.helpers.spec`).
 
+A platform instance that wraps another (`batched_contraction` over
+`batched_gemm`) names it in `siblings=` of `platform_instance()`: the maps also
+read the sibling's Python module, header and C++ source, so a call into it
+finds its C twin (`is_valid_spec` as `bool f(..., char* reason, size_t
+reason_cap)`, a grid as `rocke_status_t f(..., int out[3])`, `kernel_name` as a
+string out, a builder function as its `_new` twin). The sibling is not a module
+of the package: nothing of it is translated.
+
 A platform instance needs its parity driver before it can be recorded. An
 instance with no C++ twin has none yet: write `<m>_emit.py` first, in the
 style of the drivers next to it (a `_spec(idx)` that returns one spec per
@@ -284,6 +292,18 @@ as not mechanical.
   `rocke_<stem>_<method>` when its header documents it as
   `<Class>.<method>`. A Python argument with no C parameter (for example
   `make_lds_view(exclusive=True)`) is a hole unless it is the default.
+- Imported classes: a class a package imports from another rocke module
+  (`PagedKvDescriptor` of `rocke.helpers.attention`) pairs with its C struct,
+  and its methods with their C entries, by the naming convention or by the
+  header comments of any header in the tree (the header need not be named after
+  the module): `Python: @dataclass class PagedKvDescriptor
+  (helpers/attention.py)` above the struct and `Python:
+  PagedKvDescriptor.offset(b, ...) -> Value` above the entry (the optional
+  `(<path>.py)` names the module file). Calling the class builds the struct
+  by field, a method call goes through the entry with the receiver wherever
+  the C parameter list has it (after the builder, for `offset`).
+- Generated entries are safe at the C boundary (NULL arguments, exceptions,
+  long strings, `<kernel>_arch_supported`): `designs/generated_abi.md`.
 - Types come from a parity driver `<module>_emit` (`tr.record`); a module
   with no driver cannot be recorded.
 - Not handled yet: mixed-arity tuples, `next()` over a generator, a
