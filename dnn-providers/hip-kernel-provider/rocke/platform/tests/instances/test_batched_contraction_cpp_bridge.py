@@ -783,3 +783,22 @@ def test_random_multi_field_specs_native_equals_python(engine_calls):
         built += py[0] == "ok"
         refused += py[0] == "err"
     assert built > 50 and refused > 50, (built, refused)
+
+
+def test_wsp3_on_gfx942_is_python_s_refusal(engine_calls):
+    """The wsp3 builder refuses gfx942 after the validity gate passed it: the
+    universal twin used to return NULL with no error text for this."""
+    spec = _spec(
+        tile=_tile(warp_tile_m=16, warp_tile_n=16, warp_tile_k=16),
+        trait=TraitSpec(pipeline="wsp3"),
+    )
+    assert is_valid_spec(spec, "gfx942") == (True, "ok")
+    expected = _python_error(lambda: build_batched_contraction(spec, "gfx942"))
+    assert isinstance(expected, ValueError) and "gfx950-only" in str(expected)
+    for mode in ("cpp", "both"):
+        _same_error(
+            _python_error(
+                lambda: lower_batched_contraction(spec, arch="gfx942", backend=mode)
+            ),
+            expected,
+        )
