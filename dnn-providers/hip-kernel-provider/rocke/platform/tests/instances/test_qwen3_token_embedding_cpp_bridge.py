@@ -8,66 +8,53 @@ a skip. ``test_missing_engine_fails_under_cpp`` also pins that the cpp route
 raises ``BackendError`` (never falls back to Python) when the engine cannot be
 imported.
 
-Argument-type domain, per field. Python's validator (``__post_init__``) tests
-membership and ``<=`` / ``%`` only, and ``build_qwen3_token_embedding`` reads
-the values by duck typing, so the Python domain is wider than a C struct. The
-binding and the router (``qwen3_token_embedding_bridge.py``) hold the rule
-"in the twin's domain: identical output; Python refuses: Python's exact error;
-Python would build it but the struct cannot hold it: ``TypeError``, never a
-quiet conversion". "Router" below means ``lower_qwen3_token_embedding(spec,
-backend="cpp")`` on a constructed spec (``__post_init__`` already ran);
-"native" means ``rocke_engine.qwen3_token_embedding_serialize_ir(dict, arch)``.
+Argument types, per field. The Python builder reads its fields by duck typing, so
+the bridge does not decide from the type: ``native_inputs`` (in
+``qwen3_token_embedding_bridge.py``, called first by the binding) runs the same
+Python steps in the builder's order on the raw values. The outcome is Python's:
+the same IR / LLVM text when Python builds, the same exception type and message
+when it refuses (the direct binding and the router under cpp and both alike).
+The data-driven matrix at the end of this file holds every (field, value) to
+that. What each field goes through in Python:
 
-hidden (int)
-  * ``int`` and ``int`` subclass: Python builds; twin builds the same IR.
-  * ``bool`` (True with vec=1): Python's builder refuses (vec=1); router
-    replays that exact error.
-  * integral ``float`` (2048.0), ``int`` beyond 32 bits: Python builds (the name
-    reads ``h2048.0``; constants wrap); the struct holds neither: router and
-    native raise ``TypeError``.
-  * ``str`` / ``None``: Python refuses in ``__post_init__`` (TypeError, its own
-    text); native raises ``TypeError`` (the binding's text).
-vec (int)
-  * ``int`` / ``int`` subclass in {2, 4, 8}: identical IR. vec=1 is valid for
-    the validator and refused by the builder (global_load_vN width): identical
-    ValueError. vec=0 / 3: ``__post_init__``'s ValueError, identical text.
-  * ``True`` (== 1): builder ValueError naming ``True``; router replays it.
-    ``4.0`` (== 4): builder TypeError (align=float); router replays it.
-  * ``str`` / ``None``: not in {1, 2, 4, 8}: ``__post_init__`` ValueError; native
-    ``TypeError``.
-block_size (int; never validated, only read as the max_workgroup_size hint and
-  one i32 constant)
-  * ``int`` / ``int`` subclass, including 0 and negatives: Python builds; twin
-    builds the same IR.
-  * ``bool``, non-integral ``float``, ``int`` beyond 32 bits: Python builds;
-    router and native raise ``TypeError``.
-  * ``str`` ("x") / ``None``: the builder refuses (int() conversion); router
-    replays Python's error; native raises ``TypeError``.
-dtype (str)
-  * ``str`` / ``str`` subclass equal to fp16 / f16 / bf16: identical IR.
-  * anything else: ``__post_init__`` ValueError "dtype must be fp16/bf16",
-    identical text from native (control characters included, a NUL too).
-    A non-``str`` is the same ValueError in Python; native raises ``TypeError``.
-name (str or None)
-  * ``str`` / ``str`` subclass, including non-ASCII, empty and control
-    characters: identical IR (a control character stays in the kernel name).
-    None and "" drop the prefix, as in Python. Any length builds (the twin
-    sizes its name buffer from the name; 100000 characters, ASCII and
-    multi-byte UTF-8, give identical IR and LLVM text).
-  * a NUL inside the name: Python builds; a C string cannot carry it, so native
-    and router raise ``ValueError``.
-  * truthy non-str (5): Python's join raises TypeError; router replays it.
-    Falsy non-str (0): Python builds (the prefix is dropped); router and native
-    raise ``TypeError``.
-arch (str)
-  * a known gfx name: identical IR; unknown (including ""): the same
-    ``NotImplementedError`` text, in full (289+ chars, carried in a caller
-    buffer, not the builder's 256-byte record). A NUL inside: ``ValueError``.
+hidden   ``__post_init__``: ``hidden <= 0 or hidden % vec != 0`` (ValueError
+         "hidden must be a positive multiple of vec"; the operator's own
+         TypeError for str / None / bytes / list ...). ``kernel_name``:
+         ``f"h{hidden}"`` (``h2048.0`` for a float). The build: ``hidden // vec``
+         and ``int(hidden)`` for the i32 constants. Integral float, Decimal and
+         Fraction values build; bool passes only with vec=1, which the build
+         refuses.
+vec      ``__post_init__``: ``vec in (1, 2, 4, 8)`` by ==. The build: ``vec * 2``
+         is the alignment, ``int(vec)`` a constant, and the vector load checks
+         the width (``True`` -> "unsupported vector width ...: True") and the
+         alignment (a float / Decimal / Fraction vec -> TypeError align=float
+         ...). Only an int vec of 2, 4 or 8 builds.
+block_size  never validated: ``int(block_size)`` is an i32 constant (ValueError /
+         TypeError / OverflowError from ``int()``), and the value itself is
+         recorded as the ``max_workgroup_size`` attribute, as given (bool, int,
+         float, str; bytes / Decimal / objects with ``__int__`` build and
+         serialize refuses them). The lowering reads ``int(attribute)``.
+dtype    ``__post_init__``: ``dtype in ("fp16", "f16", "bf16")`` by == (a non-str
+         is ValueError "dtype must be fp16/bf16"); ``kernel_name`` joins it, so
+         a non-str equal to a name fails there with the join's TypeError.
+name     ``kernel_name_join``: the prefix is dropped when falsy (None, "", 0,
+         False build); a truthy non-str is the join's TypeError; any str builds,
+         any length, control characters and non-ASCII included.
+arch     ``ArchTarget.from_gfx``: a dict lookup (unknown or unhashable -> its
+         KeyError text, as NotImplementedError, or TypeError, whole: 289+ chars,
+         carried in a caller buffer, not the builder's 256-byte record).
+
+The documented gap of the twin (``NotImplementedError "qwen3_token_embedding
+C++ twin cannot carry ..."``) is only: an ``int`` converted from ``hidden`` or
+``block_size`` outside a C ``int``, and a NUL or a lone surrogate in a name or
+in the ``block_size`` attribute string (a C string cannot hold them).
 """
 
 from __future__ import annotations
 
 import dataclasses
+import decimal
+import fractions
 import importlib
 import os
 import sys
@@ -305,12 +292,21 @@ def test_unknown_arch_spellings_refused_identically(arch):
         _same_error(_python_error(fn), expected)
 
 
-def test_arch_with_nul_is_refused():
-    with pytest.raises(ValueError, match="arch contains an embedded NUL"):
-        native.qwen3_token_embedding_serialize_ir(
-            qwen3_token_embedding_spec_to_dict(Qwen3TokenEmbeddingSpec()),
-            "gfx1250\0junk",
-        )
+def test_arch_with_nul_is_unknown_with_pythons_text():
+    """A NUL cannot be in a known arch name: Python's unknown-arch error, whole,
+    (not a refusal of the twin)."""
+    arch = "gfx1250\0junk"
+    spec = Qwen3TokenEmbeddingSpec()
+    expected = _python_error(lambda: build_qwen3_token_embedding(spec, arch=arch))
+    assert isinstance(expected, NotImplementedError)
+    _same_error(
+        _python_error(
+            lambda: native.qwen3_token_embedding_serialize_ir(
+                qwen3_token_embedding_spec_to_dict(spec), arch
+            )
+        ),
+        expected,
+    )
 
 
 # --------------------------------------------------------- the engine is used
@@ -477,27 +473,41 @@ def test_accepted_values_give_identical_output(kwargs):
 
 
 @pytest.mark.parametrize(
-    "kwargs, field",
+    "kwargs",
     [
-        (dict(hidden=2048.0), "hidden"),
-        (dict(hidden=2**31), "hidden"),
-        (dict(hidden=8 * 2**28, vec=8), "hidden"),
-        (dict(block_size=True), "block_size"),
-        (dict(block_size=2.5), "block_size"),
-        (dict(block_size=2**40), "block_size"),
-        (dict(block_size=-(2**31) - 1), "block_size"),
-        (dict(name=0), "name"),
-        (dict(name=False), "name"),
+        dict(hidden=2048.0),
+        dict(block_size=True),
+        dict(block_size=2.5),
+        dict(name=0),
+        dict(name=False),
     ],
 )
-def test_python_builds_but_the_struct_cannot_hold_it_is_a_type_error(kwargs, field):
+def test_values_python_converts_build_identically(kwargs):
+    """Python converts these (an integral float hidden, a bool or float
+    block_size, a falsy non-str name); the router and the binding convert them
+    the same way and build the same kernel."""
+    spec = Qwen3TokenEmbeddingSpec(**kwargs)
+    _both_directions(spec)
+
+
+@pytest.mark.parametrize(
+    "kwargs, field",
+    [
+        (dict(hidden=2**31), "hidden"),
+        (dict(hidden=8 * 2**28, vec=8), "hidden"),
+        (dict(block_size=2**40), "block_size"),
+        (dict(block_size=-(2**31) - 1), "block_size"),
+    ],
+)
+def test_python_builds_but_the_int_is_outside_a_c_int_is_not_carried(kwargs, field):
     spec = Qwen3TokenEmbeddingSpec(**kwargs)
     build_qwen3_token_embedding(spec)  # Python builds it ...
     fields = qwen3_token_embedding_spec_to_dict(spec)
-    with pytest.raises(TypeError, match=field):
+    message = f"cannot carry {field}=.*outside a C int"
+    with pytest.raises(NotImplementedError, match=message):
         native.qwen3_token_embedding_serialize_ir(fields, "gfx1250")
-    for mode in ("cpp", "both"):  # ... and the twin refuses it, loudly.
-        with pytest.raises(TypeError, match=field):
+    for mode in ("cpp", "both"):  # ... and the twin says it cannot, loudly.
+        with pytest.raises(NotImplementedError, match=message):
             lower_qwen3_token_embedding(spec, backend=mode)
 
 
@@ -557,12 +567,7 @@ def test_post_init_refusals_have_the_same_text_natively(kwargs):
     expected = _python_error(lambda: Qwen3TokenEmbeddingSpec(**kwargs))
     assert isinstance(expected, ValueError)
     fields = dataclasses.asdict(Qwen3TokenEmbeddingSpec()) | kwargs
-    if kwargs.get("dtype", "") is None:
-        # A non-str dtype is the same ValueError in Python and a TypeError in
-        # the binding (the struct holds a string).
-        with pytest.raises(TypeError, match="dtype"):
-            native.qwen3_token_embedding_serialize_ir(fields, "gfx1250")
-        return
+    # dtype=None and other non-str values: the same ValueError as Python's.
     _same_error(
         _python_error(
             lambda: native.qwen3_token_embedding_serialize_ir(fields, "gfx1250")
@@ -572,29 +577,33 @@ def test_post_init_refusals_have_the_same_text_natively(kwargs):
 
 
 @pytest.mark.parametrize(
-    "fields, field",
+    "fields",
     [
-        (dict(hidden="2048"), "hidden"),
-        (dict(hidden=None), "hidden"),
-        (dict(hidden=True), "hidden"),
-        (dict(hidden=2048.0), "hidden"),
-        (dict(vec="8"), "vec"),
-        (dict(vec=None), "vec"),
-        (dict(vec=True), "vec"),
-        (dict(vec=8.0), "vec"),
-        (dict(block_size="256"), "block_size"),
-        (dict(block_size=None), "block_size"),
-        (dict(block_size=False), "block_size"),
-        (dict(dtype=b"fp16"), "dtype"),
-        (dict(dtype=16), "dtype"),
-        (dict(name=5), "name"),
-        (dict(name=b"x"), "name"),
+        dict(hidden="2048"),
+        dict(hidden=None),
+        dict(hidden=True),
+        dict(hidden=2048.0),
+        dict(vec="8"),
+        dict(vec=None),
+        dict(vec=True),
+        dict(vec=8.0),
+        dict(block_size="256"),
+        dict(block_size=None),
+        dict(block_size=False),
+        dict(dtype=b"fp16"),
+        dict(dtype=16),
+        dict(name=5),
+        dict(name=b"x"),
     ],
 )
-def test_binding_rejects_a_wrong_type_with_a_type_error(fields, field):
+def test_binding_gives_the_python_outcome_for_a_wrong_type(fields):
+    """The binding runs the same Python conversions as the builder: a value of
+    another type is refused with Python's own exception (type and text) or, when
+    Python converts it, builds identically."""
     spec_fields = dataclasses.asdict(Qwen3TokenEmbeddingSpec()) | fields
-    with pytest.raises(TypeError, match=field):
-        native.qwen3_token_embedding_serialize_ir(spec_fields, "gfx1250")
+    assert _native_outcome(spec_fields, "gfx1250", "ll") == _python_outcome(
+        fields, "gfx1250", "ll"
+    )
 
 
 def test_binding_takes_absent_fields_from_the_python_defaults():
@@ -613,14 +622,16 @@ def test_binding_rejects_unexpected_fields():
         )
 
 
-def test_name_with_nul_is_refused_natively():
+def test_name_with_nul_is_not_carried():
+    """Python builds a name holding a NUL; a C string cannot hold it, so the
+    twin says so (NotImplementedError), through the binding and the router."""
     spec = Qwen3TokenEmbeddingSpec(name="a\0b")
     build_qwen3_token_embedding(spec)  # Python builds it
-    with pytest.raises(ValueError, match="embedded NUL"):
+    with pytest.raises(NotImplementedError, match="cannot carry name: it holds a NUL"):
         native.qwen3_token_embedding_serialize_ir(
             qwen3_token_embedding_spec_to_dict(spec), "gfx1250"
         )
-    with pytest.raises(ValueError, match="embedded NUL"):
+    with pytest.raises(NotImplementedError, match="cannot carry name: it holds a NUL"):
         lower_qwen3_token_embedding(spec, backend="cpp")
 
 
@@ -646,3 +657,265 @@ def test_long_names_build_identically(name):
 def test_dict_with_non_dict_spec_is_a_type_error():
     with pytest.raises(TypeError):
         native.qwen3_token_embedding_serialize_ir([("hidden", 8)], "gfx1250")
+
+
+# ------------------------------------------- the Python-conversion matrix
+#
+# For every (field, value) below, the C++ path must give the Python outcome:
+# the same LLVM and IR text (and verifier diagnostics) when Python builds the
+# kernel, the same exception type and message when it refuses. Three paths are
+# held to it: the direct binding (a dict of the raw values), and the router
+# under cpp and under both. The only permitted difference is the documented
+# gap of the twin: a value Python builds that a C struct or C string cannot
+# carry (an int converted from hidden / block_size outside a C int; a NUL or a
+# lone surrogate in a name, the block_size attribute string or the arch) is
+# a NotImplementedError "qwen3_token_embedding C++ twin cannot carry ...".
+# _carry_gap() states those cases independently of the router.
+
+
+class _Float(float):
+    pass
+
+
+class _HasIndex:
+    def __index__(self):
+        return 8
+
+    def __repr__(self):
+        return "HasIndex(8)"
+
+
+class _HasInt:
+    def __int__(self):
+        return 8
+
+    def __repr__(self):
+        return "HasInt(8)"
+
+
+class _HasFloat:
+    def __float__(self):
+        return 8.0
+
+    def __repr__(self):
+        return "HasFloat(8.0)"
+
+
+class _HasStr:
+    def __str__(self):
+        return "bf16"
+
+    def __repr__(self):
+        return "HasStr('bf16')"
+
+
+class _EqStr:
+    """Equal to every dtype name, and not a str."""
+
+    def __eq__(self, other):
+        return other in ("fp16", "f16", "bf16")
+
+    def __hash__(self):
+        return 1
+
+    def __repr__(self):
+        return "EqStr()"
+
+
+_NAN = float("nan")
+_COMMON = [
+    None, True, False, 0, 1, -1, 8, 2048, _Int(8), 2.0, 8.0, 2.5, -8.0, _NAN,
+    float("inf"), "8", "2048", "x", "", " 8 ", _Str("8"), b"8", b"", bytearray(b"8"),
+    _HasIndex(), _HasInt(), _HasFloat(), _HasStr(), 2**31, 2**31 - 1, -(2**31) - 1,
+    2**64, 10**30, decimal.Decimal(8), fractions.Fraction(8), [8], (8,), {},
+    complex(8, 0),
+]  # fmt: skip
+_DTYPES = [
+    None, "bf16", "fp16", "f16", "fp8", "", "BF16", _Str("fp16"), _Str("bf16"),
+    b"bf16", 16, True, _EqStr(), _HasStr(), "bf16\n", "fp16\0", ("bf16",), ["bf16"],
+]  # fmt: skip
+_NAMES = [
+    None, "", "x", _Str("x"), 0, False, 5, True, b"x", ("a",), ["a"], 1.5, _HasStr(),
+    "x\0y", "x/y", "\u00e9", "a\nb", _EqStr(), "\ud800", "x\ud800y", "a\\b", "\u2028",
+    "x" * 2000, "\U0001f600", "'", '"',
+]  # fmt: skip
+_BLOCK_EXTRA = [
+    0.1, -0.0, 1e-7, 5e-324, 123456789.123, 1e9, _Float(2.5), "\uff18", "8_0", "+8",
+    "0x8", "8\n", "\u0661", "8\0", '8"', _Str("8"), 1e300, 2**31 - 1.0, -(2.0**31),
+    "\ud800",
+]  # fmt: skip
+_PAIRS = [
+    dict(hidden=8.0, vec=_Int(8)), dict(hidden=16.0, vec=2),
+    dict(hidden=_Int(16), vec=_Int(4)), dict(hidden=decimal.Decimal(16), vec=8),
+    dict(hidden=fractions.Fraction(32), vec=4), dict(hidden=8.0, block_size=2.5),
+    dict(hidden=8.0, name=0), dict(hidden=8.0, name=None),
+    dict(vec=_Int(8), name=_Str("n")), dict(block_size=True, name=""),
+    dict(block_size="64", hidden=64.0),
+    dict(dtype=_Str("fp16"), vec=_Int(2), block_size=_Int(64)),
+    dict(dtype="bf16", name=("a",)), dict(hidden=8.0, vec=1), dict(hidden=True, vec=1),
+    dict(vec=1, block_size="x"), dict(hidden="x", vec="y", dtype=None),
+]  # fmt: skip
+_ARCHES = [
+    "gfx1250", "gfx950", "gfx1151", "gfx000", "", None, 5, b"gfx1250", _Str("gfx1250"),
+    _Str("gfx0"), "gfx1250\0", "GFX1250", " gfx1250", ["gfx1250"], 1.5, True, "gfx1250\n",
+]  # fmt: skip
+
+_MATRIX = [
+    *[(dict(hidden=v), "gfx1250") for v in _COMMON],
+    *[(dict(vec=v), "gfx1250") for v in _COMMON],
+    *[(dict(block_size=v), "gfx1250") for v in [*_COMMON, *_BLOCK_EXTRA]],
+    *[(dict(dtype=v), "gfx1250") for v in _DTYPES],
+    *[(dict(name=v), "gfx1250") for v in _NAMES],
+    *[(kw, "gfx1250") for kw in _PAIRS],
+    *[({}, a) for a in _ARCHES],
+    *[
+        (dict(hidden=h, vec=v, block_size=b), "gfx1250")
+        for h in (8.0, _Int(16), decimal.Decimal(16), 16.0, 16)
+        for v in (2, _Int(2), _Int(4), 4.0, True, 8)
+        for b in (True, 2.5, "64", _Int(64))
+    ],
+]
+
+
+def _outcome(fn):
+    """('ok', *texts) or ('err', exception type, message)."""
+    try:
+        return ("ok", *fn())
+    except BaseException as e:  # noqa: BLE001 - the exception is the outcome
+        return ("err", type(e).__name__, str(e))
+
+
+def _python_outcome(kwargs, arch, channel="pair"):
+    """What Python does: construct the spec, build, then lower / serialize /
+    verify (channel ll | ir | verify | pair = lowering then serialization, as
+    the router's python path does)."""
+
+    def run():
+        spec = Qwen3TokenEmbeddingSpec(**kwargs)
+        kernel = build_qwen3_token_embedding(spec, arch=arch)
+        ll = lambda: lower_kernel_to_llvm(
+            kernel, arch=arch, backend="python"
+        )  # noqa: E731
+        if channel == "ll":
+            return (ll(),)
+        if channel == "ir":
+            return (serialize(kernel),)
+        if channel == "verify":
+            return (tuple(str(d) for d in verify(kernel)),)
+        return (ll(), serialize(kernel))
+
+    return _outcome(run)
+
+
+def _native_outcome(fields, arch, channel="ll"):
+    entry = {
+        "ll": native.qwen3_token_embedding_lower_llvm,
+        "ir": native.qwen3_token_embedding_serialize_ir,
+        "verify": native.qwen3_token_embedding_verify,
+    }[channel]
+    return _outcome(
+        lambda: (
+            tuple(entry(fields, arch)) if channel == "verify" else entry(fields, arch),
+        )
+    )
+
+
+def _routed_outcome(kwargs, arch, mode):
+    def run():
+        spec = Qwen3TokenEmbeddingSpec(**kwargs)
+        r = lower_qwen3_token_embedding(spec, arch=arch, backend=mode, want_ir=True)
+        return (r.llvm_text, r.ir_text)
+
+    return _outcome(run)
+
+
+def _outside_c_int(value):
+    try:
+        n = int(value)
+    except Exception:  # noqa: BLE001
+        return False
+    return not -(2**31) <= n <= 2**31 - 1
+
+
+def _unencodable(value):
+    return isinstance(value, str) and ("\0" in value or _surrogate(value))
+
+
+def _surrogate(value):
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return True
+    return False
+
+
+def _carry_gap(kwargs, arch, python):
+    """Does the documented gap of the twin apply: Python builds the kernel but
+    a value cannot be carried by a C int or C string? Stated here from the
+    values, independently of the router."""
+    if python[0] != "ok":
+        return False
+    if arch is not None and isinstance(arch, str) and _unencodable(arch):
+        return False  # a NUL arch is unknown to Python: it never builds
+    if "hidden" in kwargs and _outside_c_int(kwargs["hidden"]):
+        return True
+    if "block_size" in kwargs and _outside_c_int(kwargs["block_size"]):
+        return True
+    if "block_size" in kwargs and _unencodable(kwargs["block_size"]):
+        return True
+    if "name" in kwargs and _unencodable(kwargs["name"]):
+        return True
+    return False
+
+
+def _is_carry_refusal(outcome):
+    return (
+        outcome[0] == "err"
+        and outcome[1] == "NotImplementedError"
+        and outcome[2].startswith("qwen3_token_embedding C++ twin cannot carry ")
+    )
+
+
+def _matrix_id(case):
+    kwargs, arch = case
+    return ",".join(f"{k}={v!r:.40}" for k, v in kwargs.items()) + f"@{arch!r:.20}"
+
+
+def test_matrix_is_large():
+    assert len(_MATRIX) >= 300
+
+
+@pytest.mark.parametrize("case", _MATRIX, ids=_matrix_id)
+def test_matrix_direct_binding_equals_python(case):
+    kwargs, arch = case
+    fields = dataclasses.asdict(Qwen3TokenEmbeddingSpec()) | kwargs
+    # The binding takes the raw values; asdict kept the defaults only.
+    for channel in ("ll", "ir", "verify"):
+        python = _python_outcome(kwargs, arch, channel)
+        got = _native_outcome(fields, arch, channel)
+        if _carry_gap(kwargs, arch, python):
+            assert _is_carry_refusal(got), (python, got)
+        else:
+            assert got == python
+
+
+@pytest.mark.parametrize("mode", ["cpp", "both"])
+@pytest.mark.parametrize("case", _MATRIX, ids=_matrix_id)
+def test_matrix_router_equals_python(case, mode):
+    kwargs, arch = case
+    python = _python_outcome(kwargs, arch, "pair")
+    got = _routed_outcome(kwargs, arch, mode)
+    if _carry_gap(kwargs, arch, python):
+        assert _is_carry_refusal(got), (python, got)
+    else:
+        assert got == python
+
+
+def test_matrix_gap_cases_are_few_and_listed():
+    """Every case that differs from Python is one of the documented gap's."""
+    gap = [
+        case
+        for case in _MATRIX
+        if _carry_gap(case[0], case[1], _python_outcome(case[0], case[1]))
+    ]
+    assert 6 <= len(gap) <= 40, len(gap)

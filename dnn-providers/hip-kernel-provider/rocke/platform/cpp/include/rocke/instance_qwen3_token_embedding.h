@@ -64,6 +64,37 @@ rocke_qwen3_token_embedding_spec_t rocke_qwen3_token_embedding_spec_default(void
 rocke_kernel_def_t* rocke_build_qwen3_token_embedding_new(
     rocke_ir_builder_t* b, const rocke_qwen3_token_embedding_spec_t* spec, const char* arch);
 
+/* Hand-added. How Python records the block_size attribute (max_workgroup_size):
+ * the raw value's own attribute kind. The spec's `block_size` (an int) is still
+ * the value of the kernel's i32 constant, as Python's int(block_size) is. */
+enum rocke_qwen3_token_embedding_attr_kind
+{
+    ROCKE_QWEN3_TOKEN_EMBEDDING_ATTR_INT = 0, /* the spec's block_size */
+    ROCKE_QWEN3_TOKEN_EMBEDDING_ATTR_BOOL = 1,
+    ROCKE_QWEN3_TOKEN_EMBEDDING_ATTR_FLOAT = 2,
+    ROCKE_QWEN3_TOKEN_EMBEDDING_ATTR_STR = 3
+};
+
+/* Hand-added. Inputs the Python builder converts from values the C spec cannot
+ * hold (an integral float hidden, a bool or float block_size, a name Python
+ * formats from a non-str): the Python caller (the binding) converts them as
+ * Python does and passes the result. All fields optional. */
+typedef struct rocke_qwen3_token_embedding_build_opts
+{
+    const char* kernel_name; /* the whole kernel name; NULL: spec.kernel_name() */
+    int block_attr_kind; /* rocke_qwen3_token_embedding_attr_kind */
+    bool block_attr_bool;
+    double block_attr_float;
+    const char* block_attr_str;
+} rocke_qwen3_token_embedding_build_opts_t;
+
+/* Hand-added. rocke_build_qwen3_token_embedding_new with `opts` (NULL: none). */
+rocke_kernel_def_t*
+    rocke_build_qwen3_token_embedding_ex(rocke_ir_builder_t* b,
+                                         const rocke_qwen3_token_embedding_spec_t* spec,
+                                         const char* arch,
+                                         const rocke_qwen3_token_embedding_build_opts_t* opts);
+
 /* py: qwen3_token_embedding_grid. Returns false for a NULL spec or `out`, where
  * Python raises (a zero vec or block_size: ZeroDivisionError) and when a
  * component does not fit a C int (Python's ints do not wrap); `out` is then

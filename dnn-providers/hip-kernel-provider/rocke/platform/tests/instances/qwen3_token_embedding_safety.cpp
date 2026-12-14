@@ -437,6 +437,56 @@ rocke_kernel_def_t* build_for_sweep(const rocke_qwen3_token_embedding_spec_t& sp
     return k;
 }
 
+// rocke_build_qwen3_token_embedding_ex: NULL opts is _new; a kernel name and a
+// block_size attribute of every kind are recorded as given; a bad `b` / spec
+// is refused as _new refuses it.
+bool test_build_ex()
+{
+    bool ok = true;
+    const auto spec = rocke_qwen3_token_embedding_spec_default();
+    rocke_ir_builder_t b;
+    ok &= check(rocke_build_qwen3_token_embedding_ex(nullptr, &spec, "gfx1250", nullptr) == nullptr,
+                "ex NULL builder");
+    ok &= check_builder_refusal(
+        b, rocke_build_qwen3_token_embedding_ex(&b, nullptr, "gfx1250", nullptr), "ex NULL spec");
+    ok &= build_ok(
+        b, rocke_build_qwen3_token_embedding_ex(&b, &spec, nullptr, nullptr), "ex NULL opts");
+
+    struct Case
+    {
+        rocke_qwen3_token_embedding_build_opts_t opts;
+        const char* expect;
+    };
+    rocke_qwen3_token_embedding_build_opts_t o{};
+    Case cases[4];
+    o = {};
+    o.kernel_name = "custom_h2048.0_name";
+    cases[0] = {o, "kernel @custom_h2048.0_name {"};
+    o = {};
+    o.block_attr_kind = ROCKE_QWEN3_TOKEN_EMBEDDING_ATTR_BOOL;
+    o.block_attr_bool = true;
+    cases[1] = {o, "max_workgroup_size = b:true"};
+    o = {};
+    o.block_attr_kind = ROCKE_QWEN3_TOKEN_EMBEDDING_ATTR_FLOAT;
+    o.block_attr_float = 2.5;
+    cases[2] = {o, "max_workgroup_size = f:2.5"};
+    o = {};
+    o.block_attr_kind = ROCKE_QWEN3_TOKEN_EMBEDDING_ATTR_STR;
+    o.block_attr_str = "64";
+    cases[3] = {o, "max_workgroup_size = s:\"64\""};
+    for(const Case& c : cases)
+    {
+        rocke_kernel_def_t* k = rocke_build_qwen3_token_embedding_ex(&b, &spec, "gfx1250", &c.opts);
+        char* text = nullptr;
+        const bool built
+            = k != nullptr && rocke_ir_serialize(k, &text) == ROCKE_OK && text != nullptr;
+        ok &= check(built && contains(text, c.expect), c.expect);
+        std::free(text);
+        rocke_ir_builder_free(&b);
+    }
+    return ok;
+}
+
 bool test_allocation_failures()
 {
     bool ok = true;
@@ -582,6 +632,7 @@ int main()
     ok &= test_null_arguments();
     ok &= test_refusals_and_limits();
     ok &= test_allocation_failures();
+    ok &= test_build_ex();
     if(ok)
         std::printf("rocke_qwen3_token_embedding_safety: ok\n");
     return ok ? 0 : 1;

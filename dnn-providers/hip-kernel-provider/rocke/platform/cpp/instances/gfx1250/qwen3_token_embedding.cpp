@@ -114,9 +114,11 @@ std::tuple<bool, const char*> py__require_supported(const char* arch)
 }
 
 /* py: build_qwen3_token_embedding (qwen3_token_embedding.py:97) */
-rocke_kernel_def_t* py_build_qwen3_token_embedding(rocke_ir_builder_t* b,
-                                                   const rocke_qwen3_token_embedding_spec_t* spec,
-                                                   const char* arch)
+rocke_kernel_def_t*
+    py_build_qwen3_token_embedding(rocke_ir_builder_t* b,
+                                   const rocke_qwen3_token_embedding_spec_t* spec,
+                                   const char* arch,
+                                   const rocke_qwen3_token_embedding_build_opts_t* ext)
 {
     std::tuple<bool, const char*> require_supported_1 = py__require_supported(arch);
     bool ok = std::get<0>(require_supported_1);
@@ -131,12 +133,34 @@ rocke_kernel_def_t* py_build_qwen3_token_embedding(rocke_ir_builder_t* b,
     int64_t vpr = py::floordiv(H, vec);
     int bs = spec->block_size;
     int64_t align = (vec * 2);
-    std::string kernel_name_3 = py_Qwen3TokenEmbeddingSpec_kernel_name(spec);
+    /* Hand-edited: the binding's Python-converted inputs (see the header): a
+     * kernel name Python formatted from values the struct cannot hold, and the
+     * max_workgroup_size attribute as Python records it (raw block_size). */
+    std::string kernel_name_3 = (ext != nullptr && ext->kernel_name != nullptr)
+                                    ? std::string(ext->kernel_name)
+                                    : py_Qwen3TokenEmbeddingSpec_kernel_name(spec);
     py_adapt::init_builder(b, (kernel_name_3).c_str());
     [[maybe_unused]] const char* fence = nullptr;
     int seq_guards_count = 0;
     [[maybe_unused]] int* seq_guards = &seq_guards_count;
-    rocke_attr_set_int(b, &rocke_ir_builder_kernel(b)->attrs, "max_workgroup_size", bs);
+    {
+        rocke_attr_map_t* attrs_ = &rocke_ir_builder_kernel(b)->attrs;
+        switch(ext != nullptr ? ext->block_attr_kind : ROCKE_QWEN3_TOKEN_EMBEDDING_ATTR_INT)
+        {
+        case ROCKE_QWEN3_TOKEN_EMBEDDING_ATTR_BOOL:
+            rocke_attr_set_bool(b, attrs_, "max_workgroup_size", ext->block_attr_bool);
+            break;
+        case ROCKE_QWEN3_TOKEN_EMBEDDING_ATTR_FLOAT:
+            rocke_attr_set_float(b, attrs_, "max_workgroup_size", ext->block_attr_float);
+            break;
+        case ROCKE_QWEN3_TOKEN_EMBEDDING_ATTR_STR:
+            rocke_attr_set_str(b, attrs_, "max_workgroup_size", ext->block_attr_str);
+            break;
+        default:
+            rocke_attr_set_int(b, attrs_, "max_workgroup_size", bs);
+            break;
+        }
+    }
     rocke_param_opts_t opts_4{};
     opts_4.noalias = true;
     opts_4.noalias_set = true;
@@ -283,10 +307,21 @@ bool rocke_qwen3_token_embedding_grid(int num_tokens,
 rocke_kernel_def_t* rocke_build_qwen3_token_embedding_new(
     rocke_ir_builder_t* b, const rocke_qwen3_token_embedding_spec_t* spec, const char* arch)
 {
+    return rocke_build_qwen3_token_embedding_ex(b, spec, arch, nullptr);
+}
+
+/* Hand-added entry: rocke_build_qwen3_token_embedding_new with the Python-converted
+ * inputs of `opts` (see the header). */
+rocke_kernel_def_t*
+    rocke_build_qwen3_token_embedding_ex(rocke_ir_builder_t* b,
+                                         const rocke_qwen3_token_embedding_spec_t* spec,
+                                         const char* arch,
+                                         const rocke_qwen3_token_embedding_build_opts_t* opts)
+{
     return py_adapt::kernel_entry(b, [&]() -> rocke_kernel_def_t* {
         require_spec(spec);
         py_Qwen3TokenEmbeddingSpec___post_init__(spec);
-        return py_build_qwen3_token_embedding(b, spec, arch != nullptr ? arch : "gfx1250");
+        return py_build_qwen3_token_embedding(b, spec, arch != nullptr ? arch : "gfx1250", opts);
     });
 }
 
