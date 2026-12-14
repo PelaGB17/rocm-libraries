@@ -92,9 +92,7 @@ from rocke.instances.gfx1250.qwen3_token_embedding_bridge import (
 
 # pytest.ini uses --import-mode=importlib, which does not put the parity
 # directory on sys.path (the emitter imports its sibling _emit_common).
-sys.path.insert(
-    0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "parity")
-)
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "parity"))
 from qwen3_token_embedding_emit import _spec as _parity_spec  # noqa: E402
 
 _REQUIRED_SYMBOLS = (
@@ -216,7 +214,10 @@ def test_refusals_identical(index):
     if index in (23, 25):
         spec, parity_arch = _case(index)
         assert parity_arch == arch
-        _same_error(_python_error(lambda: build_qwen3_token_embedding(spec, arch=arch)), expected)
+        _same_error(
+            _python_error(lambda: build_qwen3_token_embedding(spec, arch=arch)),
+            expected,
+        )
     else:
         _same_error(_python_error(lambda: _parity_spec(index)), expected)
 
@@ -259,7 +260,7 @@ def test_unknown_arch_reason_is_carried_whole():
         )
     )
     _same_error(got, expected)
-    assert str(got).endswith("Add a row to arch_specs.json.\"")
+    assert str(got).endswith('Add a row to arch_specs.json."')
 
 
 @pytest.mark.parametrize("arch", ["", "gfx0", "GFX1250", "gfx1250 "])
@@ -579,7 +580,9 @@ def test_binding_takes_absent_fields_from_the_python_defaults():
 
 def test_binding_rejects_unexpected_fields():
     with pytest.raises(TypeError, match="unexpected field"):
-        native.qwen3_token_embedding_serialize_ir({"hidden": 2048, "extra": 1}, "gfx1250")
+        native.qwen3_token_embedding_serialize_ir(
+            {"hidden": 2048, "extra": 1}, "gfx1250"
+        )
 
 
 def test_name_with_nul_is_refused_natively():

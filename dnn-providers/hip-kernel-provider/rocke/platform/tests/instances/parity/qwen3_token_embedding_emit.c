@@ -39,20 +39,47 @@ static int make_spec(long idx, rocke_qwen3_token_embedding_spec_t* spec, const c
 
     switch(idx)
     {
-    case 0: break;
-    case 1: spec->dtype = "fp16"; break;
-    case 2: spec->dtype = "f16"; break;
-    case 3: spec->dtype = "bf16"; break;
-    case 4: spec->vec = 2; break;
-    case 5: spec->vec = 4; break;
-    case 6: spec->vec = 8; break;
-    case 7: spec->hidden = 4096; break;
-    case 8: spec->hidden = 1024; break;
-    case 9: spec->block_size = 64; break;
-    case 10: spec->block_size = 128; break;
-    case 11: spec->block_size = 512; break;
-    case 12: spec->block_size = 1024; break;
-    case 13: spec->name = "rocke_qwen3_embed_custom"; break;
+    case 0:
+        break;
+    case 1:
+        spec->dtype = "fp16";
+        break;
+    case 2:
+        spec->dtype = "f16";
+        break;
+    case 3:
+        spec->dtype = "bf16";
+        break;
+    case 4:
+        spec->vec = 2;
+        break;
+    case 5:
+        spec->vec = 4;
+        break;
+    case 6:
+        spec->vec = 8;
+        break;
+    case 7:
+        spec->hidden = 4096;
+        break;
+    case 8:
+        spec->hidden = 1024;
+        break;
+    case 9:
+        spec->block_size = 64;
+        break;
+    case 10:
+        spec->block_size = 128;
+        break;
+    case 11:
+        spec->block_size = 512;
+        break;
+    case 12:
+        spec->block_size = 1024;
+        break;
+    case 13:
+        spec->name = "rocke_qwen3_embed_custom";
+        break;
     case 14:
         spec->hidden = 4096;
         spec->dtype = "fp16";
@@ -70,7 +97,9 @@ static int make_spec(long idx, rocke_qwen3_token_embedding_spec_t* spec, const c
         spec->hidden = 8;
         spec->vec = 8;
         break;
-    case 17: spec->hidden = 2056; break;
+    case 17:
+        spec->hidden = 2056;
+        break;
     case 18:
         spec->hidden = 1024;
         spec->dtype = "bf16";
@@ -89,22 +118,41 @@ static int make_spec(long idx, rocke_qwen3_token_embedding_spec_t* spec, const c
         spec->block_size = 32;
         break;
     /* ---- Cross-arch ---- */
-    case 21: *arch = "gfx1151"; break;
-    case 22: *arch = "gfx950"; break;
+    case 21:
+        *arch = "gfx1151";
+        break;
+    case 22:
+        *arch = "gfx950";
+        break;
     /* ---- Refusals ---- */
-    case 23: *arch = "gfx000"; break;
-    case 24: spec->dtype = "fp8"; break;
-    case 25: spec->vec = 1; break;
-    case 26: spec->hidden = 100; break;
+    case 23:
+        *arch = "gfx000";
+        break;
+    case 24:
+        spec->dtype = "fp8";
+        break;
+    case 25:
+        spec->vec = 1;
+        break;
+    case 26:
+        spec->hidden = 100;
+        break;
     case 27:
         spec->hidden = 102;
         spec->vec = 3;
         break;
-    case 28: spec->vec = 3; break;
-    case 29: spec->dtype = "fp16\n"; break;
+    case 28:
+        spec->vec = 3;
+        break;
+    case 29:
+        spec->dtype = "fp16\n";
+        break;
     /* ---- Valid in Python: a control character in the name ---- */
-    case 30: spec->name = "rocke_qwen3_embed\nx"; break;
-    default: return -1;
+    case 30:
+        spec->name = "rocke_qwen3_embed\nx";
+        break;
+    default:
+        return -1;
     }
     return 0;
 }

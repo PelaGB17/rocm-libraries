@@ -212,10 +212,8 @@ bool test_null_arguments()
                         == ROCKE_OK
                     && std::strcmp(name, "h2048_bf16_v8") == 0,
                 "kernel_name NULL name (Python None) drops the prefix");
-    ok &= check(rocke_qwen3_token_embedding_spec_kernel_name(&spec, name, sizeof(name))
-                        == ROCKE_OK
-                    && std::strcmp(name, "rocke_gfx1250_qwen3_token_embedding_h2048_bf16_v8")
-                           == 0,
+    ok &= check(rocke_qwen3_token_embedding_spec_kernel_name(&spec, name, sizeof(name)) == ROCKE_OK
+                    && std::strcmp(name, "rocke_gfx1250_qwen3_token_embedding_h2048_bf16_v8") == 0,
                 "kernel_name default");
 
     // build: NULL builder, NULL spec.
@@ -417,7 +415,8 @@ bool sweep_allocation_failures(const char* label,
 // builder points into itself once it is initialised.
 rocke_ir_builder_t g_builder;
 
-rocke_kernel_def_t* build_for_sweep(const rocke_qwen3_token_embedding_spec_t& spec, const char* arch)
+rocke_kernel_def_t* build_for_sweep(const rocke_qwen3_token_embedding_spec_t& spec,
+                                    const char* arch)
 {
     std::memset(&g_builder, 0, sizeof(g_builder));
     rocke_kernel_def_t* k = rocke_build_qwen3_token_embedding_new(&g_builder, &spec, arch);
