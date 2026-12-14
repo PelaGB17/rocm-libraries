@@ -22,6 +22,10 @@ from typing import Sequence
 
 def probe_prod(shape: Sequence[int]) -> int:
     return math.prod(shape)
+
+
+def probe_join_genexp(shape: Sequence[int]) -> str:
+    return "x".join(str(d) for d in shape) or "scalar"
 """
 
 
@@ -85,7 +89,9 @@ def _compile_run(probe, tmp_path, calls):
         strip_holes(probe[2]).replace("} // namespace\n", calls + "} // namespace\n", 1)
     )
     driver = tmp_path / "driver.cpp"
-    driver.write_text('extern "C" int run_probe();\nint main() { return run_probe(); }\n')
+    driver.write_text(
+        'extern "C" int run_probe();\nint main() { return run_probe(); }\n'
+    )
     bin_path = tmp_path / "rt"
     p = subprocess.run(
         [
@@ -120,6 +126,25 @@ def test_math_prod_runtime(probe, tmp_path):
         "    if(py_probe_prod(std::vector<int>{2, 3, 4}) != 24) return 1;\n"
         "    if(py_probe_prod(std::vector<int>{}) != 1) return 2;\n"
         "    if(py_probe_prod(std::vector<int>{5}) != 5) return 3;\n"
+        "    return 0;\n"
+        "}\n"
+    )
+    run = _compile_run(probe, tmp_path, calls)
+    assert run.returncode == 0, (run.returncode, run.stdout + run.stderr)
+
+
+def test_join_over_generator_translates(probe):
+    assert re.search(r"^translated +probe_join_genexp$", probe[0], re.M), probe[0]
+
+
+def test_join_over_generator_runtime(probe, tmp_path):
+    # str(int) formatting, the empty join and `or` on the empty string
+    calls = (
+        'extern "C" int run_probe() {\n'
+        '    if(py_probe_join_genexp(std::vector<int>{2, 3}) != "2x3") return 1;\n'
+        '    if(py_probe_join_genexp(std::vector<int>{}) != "scalar") return 2;\n'
+        '    if(py_probe_join_genexp(std::vector<int>{-7}) != "-7") return 3;\n'
+        '    if(py_probe_join_genexp(std::vector<int>{10, 0, 123456}) != "10x0x123456") return 4;\n'
         "    return 0;\n"
         "}\n"
     )
