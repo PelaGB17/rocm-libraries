@@ -376,17 +376,22 @@ class SigMap:
         self.helpers = d["helpers"]
         self.external = d.get("external_helpers", {})
 
+    def helper(self, key: str) -> dict | None:
+        """A mined helper entry of the package ("batched_gemm:is_valid_spec",
+        "batched_gemm:BatchedGemmSpec.kernel_name") with the C parameters no
+        Python argument feeds re-tagged as external_function does."""
+        e = self.helpers.get(key)
+        if e is None or "slots" not in e.get("c", {}):
+            return e
+        return {
+            "python": e["python"],
+            "c": dict(e["c"], extra_c=self._retag(e["python"], e["c"])),
+            **{k: v for k, v in e.items() if k not in ("python", "c")},
+        }
+
     def external_function(self, module: str, name: str) -> dict | None:
         """A function of another rocke module (rocke.helpers.spec) that has a C
         twin, in the shape of a `helpers` entry ({"python": ..., "c": ...}).
-
-        mine_maps tags the C parameters no Python argument feeds only coarsely
-        (out / count / extra); the ones a call can still supply are re-tagged
-        here from the C declaration alone:
-        - `char* X` then `size_t X_cap` (or `out_cap`), for a Python `-> str`:
-          the string result written into a caller buffer (str_out, str_cap);
-        - `size_t* X_len` right after it: the result's length, not wanted (null);
-        - `rocke_arena_t*` of a helper with no builder: a scratch arena (arena).
         None when the module or name has no C function twin."""
         e = self.external.get(module, {}).get("symbols", {}).get(name)
         if not e or e.get("kind") != "function":
@@ -394,30 +399,68 @@ class SigMap:
         c = e.get("c")
         if not c or c.get("kind") != "function" or "slots" not in c:
             return None
+        py = {"params": e.get("params", []), "returns": e.get("returns") or ""}
+        return {"python": py, "c": dict(c, extra_c=self._retag(py, c))}
+
+    def external_class_struct(self, module: str, name: str) -> str | None:
+        """The C struct (typedef name) the miner paired with a class of another
+        rocke module (PagedKvDescriptor of rocke.helpers.attention), or None."""
+        e = self.external.get(module, {}).get("symbols", {}).get(name)
+        c = e.get("c") if e and e.get("kind") == "class" else None
+        return c["name"] if c else None
+
+    def external_method(self, module: str, cls: str, meth: str) -> dict | None:
+        """A method of a class of another rocke module that has a C twin, in the
+        shape of a `helpers` entry. None when there is none."""
+        e = self.external.get(module, {}).get("symbols", {}).get(cls, {})
+        m = e.get("methods", {}).get(meth)
+        if not m or "slots" not in m.get("c", {}):
+            return None
+        py = {"params": m.get("params", []), "returns": m.get("returns") or ""}
+        return {"python": py, "c": dict(m["c"], extra_c=self._retag(py, m["c"]))}
+
+    @staticmethod
+    def _retag(py: dict, c: dict) -> list[dict]:
+        """The extra C parameters of a twin, mine_maps tags the ones no Python
+        argument feeds only coarsely (out / count / extra); the ones a call can
+        still supply are re-tagged here from the C declaration alone:
+        - `char* X` then `size_t X_cap` (or `out_cap`), for a Python `-> str`:
+          the string result written into a caller buffer (str_out, str_cap);
+        - `size_t* X_len` right after it: the result's length, not wanted (null);
+        - `char* X` then `size_t X_cap` of a `bool` twin, for a Python
+          `-> Tuple[bool, str]` in a package with the validity-gate ABI
+          (ok_reason_abi): the reason of the (ok, reason) result
+          (reason_str, reason_cap);
+        - `int X[N]` of a twin returning a status (or nothing), for a Python
+          `-> Tuple[int, ... (N ints)]`: the fixed result array (fixed_out:N);
+        - `rocke_arena_t*` of a helper with no builder: a scratch arena."""
         extra = [dict(x) for x in c.get("extra_c", [])]
-        returns = e.get("returns") or ""
+        returns = (py.get("returns") or "").replace(" ", "")
         takes_b = any(
             p_.get("type", "").replace(" ", "") == "rocke_ir_builder_t*"
             for p_ in c.get("params", [])
         )
+        ints = re.fullmatch(r"[Tt]uple\[(int(?:,int)*)\]", returns)
         for i, x in enumerate(extra):
             nxt = extra[i + 1] if i + 1 < len(extra) else None
-            if (
-                x["c_type"].replace(" ", "") == "rocke_arena_t*"
-                and x.get("role") == "extra"
-                and not takes_b
-            ):
+            ct = x["c_type"].replace(" ", "")
+            if ct == "rocke_arena_t*" and x.get("role") == "extra" and not takes_b:
                 # the arena a builder-free helper formats its strings into: a
                 # scratch arena of the caller's scope
                 x["role"] = "arena"
                 continue
-            if (
-                returns == "str"
-                and x["c_type"].replace(" ", "") == "char*"
+            if ints is not None and c.get("returns") in ("rocke_status_t", "void"):
+                m_ = re.fullmatch(r"int\[(\d+)\]", ct)
+                if m_ and int(m_.group(1)) == len(ints.group(1).split(",")):
+                    x["role"] = f"fixed_out:{m_.group(1)}"
+                    continue
+            pair = (
+                ct == "char*"
                 and nxt is not None
                 and nxt["c_type"] == "size_t"
                 and nxt["c"] in (x["c"] + "_cap", "out_cap")
-            ):
+            )
+            if pair and returns == "str":
                 x["role"], nxt["role"] = "str_out", "str_cap"
                 aft = extra[i + 2] if i + 2 < len(extra) else None
                 if (
@@ -426,10 +469,14 @@ class SigMap:
                     and aft["c"].endswith("_len")
                 ):
                     aft["role"] = "null"
-        return {
-            "python": {"params": e.get("params", []), "returns": returns},
-            "c": dict(c, extra_c=extra),
-        }
+            elif (
+                pair
+                and PKG.ok_reason_abi
+                and c.get("returns") == "bool"
+                and re.fullmatch(r"[Tt]uple\[bool,str\]", returns)
+            ):
+                x["role"], nxt["role"] = "reason_str", "reason_cap"
+        return extra
 
 
 class PyModules:

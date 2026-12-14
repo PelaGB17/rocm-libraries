@@ -190,28 +190,28 @@ typedef struct rocke_attn_bwd_ws_slab
     rocke_attn_bwd_tuple_v_v_v_t parts;
 } rocke_attn_bwd_ws_slab_t;
 
-/* py: PackedRows.locate. ``(head, row, ok)`` of M row ``r``; dead rows get the last valid head. */
+/* py: PackedRows.locate. ``(head, row, ok)`` of M row ``r``; dead rows get the last valid head. Returns the zeroed value (`b` NULL, a NULL `spec`, a Python raise: recorded on the builder). */
 rocke_attn_bwd_tuple_v_v_v_t rocke_attn_bwd_packed_rows_locate(
     const rocke_attn_bwd_packed_rows_t* self, rocke_ir_builder_t* b, rocke_attn_bwd_iv_t r);
 
-/* py: RowSlab.sgpr_ptr. ``ptr`` for an operand that must be in SGPRs (:func:`sgpr_ptr`). */
+/* py: RowSlab.sgpr_ptr. ``ptr`` for an operand that must be in SGPRs (:func:`sgpr_ptr`). Returns NULL for a NULL `spec` and where Python raises. */
 rocke_value_t* rocke_attn_bwd_row_slab_sgpr_ptr(const rocke_attn_bwd_row_slab_t* self);
 
-/* py: RowSlab.local_row. i32 row offset from the slab base (clamped when the slab clamps). */
+/* py: RowSlab.local_row. i32 row offset from the slab base (clamped when the slab clamps). Returns NULL for a NULL `spec` or `row` and where Python raises. */
 rocke_value_t* rocke_attn_bwd_row_slab_local_row(const rocke_attn_bwd_row_slab_t* self,
                                                  rocke_value_t* row);
 
-/* py: RowSlab.index. i32 element index of ``(row, col)`` relative to the rebased pointer. */
+/* py: RowSlab.index. i32 element index of ``(row, col)`` relative to the rebased pointer. Returns NULL for a NULL `spec` or `row` and where Python raises. */
 rocke_value_t* rocke_attn_bwd_row_slab_index(const rocke_attn_bwd_row_slab_t* self,
                                              rocke_value_t* row,
                                              rocke_attn_bwd_iv_t col);
 
-/* py: RowSlab.load. One element (the tensor dtype). */
+/* py: RowSlab.load. One element (the tensor dtype). Returns NULL for a NULL `spec` or `row` and where Python raises. */
 rocke_value_t* rocke_attn_bwd_row_slab_load(const rocke_attn_bwd_row_slab_t* self,
                                             rocke_value_t* row,
                                             rocke_attn_bwd_iv_t col);
 
-/* py: RowSlab.store */
+/* py: RowSlab.store. Returns false and writes the Python exception text into `reason` (cut to `reason_cap`, always terminated; NULL or 0 skips it) for a refusal: a NULL `spec` or `row` or `value`, an invalid argument or a Python raise. */
 bool rocke_attn_bwd_row_slab_store(const rocke_attn_bwd_row_slab_t* self,
                                    rocke_value_t* row,
                                    rocke_attn_bwd_iv_t col,
@@ -219,13 +219,13 @@ bool rocke_attn_bwd_row_slab_store(const rocke_attn_bwd_row_slab_t* self,
                                    char* reason,
                                    size_t reason_cap);
 
-/* py: RowSlab.load_vec. ``n`` consecutive elements as ``<n x dtype>`` (``stage_vec`` width). */
+/* py: RowSlab.load_vec. ``n`` consecutive elements as ``<n x dtype>`` (``stage_vec`` width). Returns NULL for a NULL `spec` or `row` and where Python raises. */
 rocke_value_t* rocke_attn_bwd_row_slab_load_vec(const rocke_attn_bwd_row_slab_t* self,
                                                 rocke_value_t* row,
                                                 rocke_attn_bwd_iv_t col0,
                                                 int n);
 
-/* py: RowSlab.store_vec. Store ``<n x dtype>`` at ``(row, col0 .. col0 + n)`` (``stage_vec`` width). */
+/* py: RowSlab.store_vec. Store ``<n x dtype>`` at ``(row, col0 .. col0 + n)`` (``stage_vec`` width). Returns false and writes the Python exception text into `reason` (cut to `reason_cap`, always terminated; NULL or 0 skips it) for a refusal: a NULL `spec` or `row` or `value`, an invalid argument or a Python raise. */
 bool rocke_attn_bwd_row_slab_store_vec(const rocke_attn_bwd_row_slab_t* self,
                                        rocke_value_t* row,
                                        rocke_attn_bwd_iv_t col0,
@@ -239,7 +239,7 @@ rocke_attn_bwd_row_slab_t rocke_attn_bwd_row_slab_default(void);
 /* py: SeqInfo<default>. Python's field defaults. */
 rocke_attn_bwd_seq_info_t rocke_attn_bwd_seq_info_default(void);
 
-/* py: StridedBatchedAddr.__init__ */
+/* py: StridedBatchedAddr.__init__. Returns false (`b` NULL, a NULL `ptr` or `seq` or `dtype`, a Python raise: recorded on the builder). */
 bool rocke_attn_bwd_strided_batched_addr_init(rocke_attn_bwd_strided_batched_addr_t* self,
                                               rocke_ir_builder_t* b,
                                               rocke_value_t* ptr,
@@ -249,7 +249,7 @@ bool rocke_attn_bwd_strided_batched_addr_init(rocke_attn_bwd_strided_batched_add
                                               int stage_vec,
                                               int narrow_vec);
 
-/* py: StridedTensorAddr.__init__ */
+/* py: StridedTensorAddr.__init__. Returns false (`b` NULL, a NULL `spec` or `ptr` or `dtype` or `seq`, a Python raise: recorded on the builder). */
 bool rocke_attn_bwd_strided_tensor_addr_init(rocke_attn_bwd_strided_tensor_addr_t* self,
                                              rocke_ir_builder_t* b,
                                              rocke_value_t* ptr,
@@ -259,31 +259,31 @@ bool rocke_attn_bwd_strided_tensor_addr_init(rocke_attn_bwd_strided_tensor_addr_
                                              int stage_vec,
                                              int narrow_vec);
 
-/* py: StridedTensorAddr.slab. Rebase to head ``h`` and tile row ``row0`` (i64 byte offset). */
+/* py: StridedTensorAddr.slab. Rebase to head ``h`` and tile row ``row0`` (i64 byte offset). Returns the zeroed value for a NULL `spec` and where Python raises. */
 rocke_attn_bwd_row_slab_t
     rocke_attn_bwd_strided_tensor_addr_slab(const rocke_attn_bwd_strided_tensor_addr_t* self,
                                             rocke_attn_bwd_iv_t h,
                                             rocke_attn_bwd_iv_t row0,
                                             bool clamp);
 
-/* py: StridedTensorAddr.offset_bytes. The i64 byte offset :meth:`slab` adds to the base pointer for head ``h`` and (unclamped) row ``row0``. */
+/* py: StridedTensorAddr.offset_bytes. The i64 byte offset :meth:`slab` adds to the base pointer for head ``h`` and (unclamped) row ``row0``. Returns NULL for a NULL `spec` and where Python raises. */
 rocke_value_t* rocke_attn_bwd_strided_tensor_addr_offset_bytes(
     const rocke_attn_bwd_strided_tensor_addr_t* self,
     rocke_attn_bwd_iv_t h,
     rocke_attn_bwd_iv_t row0);
 
-/* py: StridedTensorAddr.stride_bytes. The i64 byte stride of one head (``"h"``) or one row (``"t"``). */
+/* py: StridedTensorAddr.stride_bytes. The i64 byte stride of one head (``"h"``) or one row (``"t"``). Returns NULL for a NULL `spec` or `which` and where Python raises. */
 rocke_value_t* rocke_attn_bwd_strided_tensor_addr_stride_bytes(
     const rocke_attn_bwd_strided_tensor_addr_t* self, const char* which);
 
-/* py: StridedTensorAddr.slab_at. The slab whose pointer is the base plus the i64 byte offset ``off`` (:meth:`offset_bytes` of a head and of ``row0``, possibly carried across steps) at base row ``row0``. Equal to :meth:`slab` ``(h, row0, clamp=clamp)`` when ``row0 <= last`` (the clamp of the base row is then an identity), which holds for every q tile a q loop visits. */
+/* py: StridedTensorAddr.slab_at. The slab whose pointer is the base plus the i64 byte offset ``off`` (:meth:`offset_bytes` of a head and of ``row0``, possibly carried across steps) at base row ``row0``. Equal to :meth:`slab` ``(h, row0, clamp=clamp)`` when ``row0 <= last`` (the clamp of the base row is then an identity), which holds for every q tile a q loop visits. Returns the zeroed value for a NULL `spec` or `off` or `row0` and where Python raises. */
 rocke_attn_bwd_row_slab_t
     rocke_attn_bwd_strided_tensor_addr_slab_at(const rocke_attn_bwd_strided_tensor_addr_t* self,
                                                rocke_value_t* off,
                                                rocke_value_t* row0,
                                                bool clamp);
 
-/* py: ThdOffsetAddr.__init__ */
+/* py: ThdOffsetAddr.__init__. Returns false (`b` NULL, a NULL `ptr` or `seq` or `dtype`, a Python raise: recorded on the builder). */
 bool rocke_attn_bwd_thd_offset_addr_init(rocke_attn_bwd_thd_offset_addr_t* self,
                                          rocke_ir_builder_t* b,
                                          rocke_value_t* ptr,
@@ -293,7 +293,7 @@ bool rocke_attn_bwd_thd_offset_addr_init(rocke_attn_bwd_thd_offset_addr_t* self,
                                          int stage_vec,
                                          int narrow_vec);
 
-/* py: WorkspaceAddr.__init__ */
+/* py: WorkspaceAddr.__init__. Returns false (`b` NULL, a NULL `spec` or `ptr` or `row0`, a Python raise: recorded on the builder). */
 bool rocke_attn_bwd_workspace_addr_init(rocke_attn_bwd_workspace_addr_t* self,
                                         rocke_ir_builder_t* b,
                                         rocke_value_t* ptr,
@@ -304,46 +304,46 @@ bool rocke_attn_bwd_workspace_addr_init(rocke_attn_bwd_workspace_addr_t* self,
                                         bool has_n_heads,
                                         rocke_attn_bwd_iv_t n_heads);
 
-/* py: WorkspaceAddr.slab. Rebase to head ``h`` and row ``row0 + tile_row0`` (i64 offsets). */
+/* py: WorkspaceAddr.slab. Rebase to head ``h`` and row ``row0 + tile_row0`` (i64 offsets). Returns the zeroed value for a NULL `spec` and where Python raises. */
 rocke_attn_bwd_ws_slab_t
     rocke_attn_bwd_workspace_addr_slab(const rocke_attn_bwd_workspace_addr_t* self,
                                        rocke_attn_bwd_iv_t h,
                                        rocke_attn_bwd_iv_t tile_row0);
 
-/* py: WsSlab.sgpr_ptr. ``ptr`` for an operand that must be in SGPRs (:func:`sgpr_ptr`). */
+/* py: WsSlab.sgpr_ptr. ``ptr`` for an operand that must be in SGPRs (:func:`sgpr_ptr`). Returns NULL for a NULL `spec` and where Python raises. */
 rocke_value_t* rocke_attn_bwd_ws_slab_sgpr_ptr(const rocke_attn_bwd_ws_slab_t* self);
 
-/* py: WsSlab.row_ok */
+/* py: WsSlab.row_ok. Returns NULL for a NULL `spec` or `r` and where Python raises. */
 rocke_value_t* rocke_attn_bwd_ws_slab_row_ok(const rocke_attn_bwd_ws_slab_t* self,
                                              rocke_value_t* r);
 
-/* py: WsSlab.local_row */
+/* py: WsSlab.local_row. Returns NULL for a NULL `spec` or `r` and where Python raises. */
 rocke_value_t* rocke_attn_bwd_ws_slab_local_row(const rocke_attn_bwd_ws_slab_t* self,
                                                 rocke_value_t* r);
 
-/* py: WsSlab.index */
+/* py: WsSlab.index. Returns NULL for a NULL `spec` or `r` and where Python raises. */
 rocke_value_t* rocke_attn_bwd_ws_slab_index(const rocke_attn_bwd_ws_slab_t* self,
                                             rocke_value_t* r,
                                             rocke_attn_bwd_iv_t x);
 
-/* py: WsSlab.load. f32 at ``(r, x)``; ``neutral`` for rows outside the workspace. */
+/* py: WsSlab.load. f32 at ``(r, x)``; ``neutral`` for rows outside the workspace. Returns NULL for a NULL `spec` or `r` and where Python raises. */
 rocke_value_t* rocke_attn_bwd_ws_slab_load(const rocke_attn_bwd_ws_slab_t* self,
                                            rocke_value_t* r,
                                            rocke_attn_bwd_iv_t x,
                                            double neutral);
 
-/* py: WsSlab.load_raw. f32 at the clamped address of ``(r, x)``, without the neutral value for rows outside the workspace (:meth:`neutral` applies it later). */
+/* py: WsSlab.load_raw. f32 at the clamped address of ``(r, x)``, without the neutral value for rows outside the workspace (:meth:`neutral` applies it later). Returns NULL for a NULL `spec` or `r` and where Python raises. */
 rocke_value_t* rocke_attn_bwd_ws_slab_load_raw(const rocke_attn_bwd_ws_slab_t* self,
                                                rocke_value_t* r,
                                                rocke_attn_bwd_iv_t x);
 
-/* py: WsSlab.neutral. ``v`` (a :meth:`load_raw` of row ``r``) or ``neutral`` outside the workspace: :meth:`load` in two parts. */
+/* py: WsSlab.neutral. ``v`` (a :meth:`load_raw` of row ``r``) or ``neutral`` outside the workspace: :meth:`load` in two parts. Returns NULL for a NULL `spec` or `r` or `v` and where Python raises. */
 rocke_value_t* rocke_attn_bwd_ws_slab_neutral(const rocke_attn_bwd_ws_slab_t* self,
                                               rocke_value_t* r,
                                               rocke_value_t* v,
                                               double neutral);
 
-/* py: WsSlab.atomic_add. Branch-free fp32 atomic add; rows outside the workspace add 0. */
+/* py: WsSlab.atomic_add. Branch-free fp32 atomic add; rows outside the workspace add 0. Returns false and writes the Python exception text into `reason` (cut to `reason_cap`, always terminated; NULL or 0 skips it) for a refusal: a NULL `spec` or `r` or `v`, an invalid argument or a Python raise. */
 bool rocke_attn_bwd_ws_slab_atomic_add(const rocke_attn_bwd_ws_slab_t* self,
                                        rocke_value_t* r,
                                        rocke_attn_bwd_iv_t x,
@@ -351,7 +351,7 @@ bool rocke_attn_bwd_ws_slab_atomic_add(const rocke_attn_bwd_ws_slab_t* self,
                                        char* reason,
                                        size_t reason_cap);
 
-/* py: WsSlab.atomic_add_row. fp32 atomic adds of ``(x, v)`` pairs into row ``r``, predicated. */
+/* py: WsSlab.atomic_add_row. fp32 atomic adds of ``(x, v)`` pairs into row ``r``, predicated. Returns false and writes the Python exception text into `reason` (cut to `reason_cap`, always terminated; NULL or 0 skips it) for a refusal: a NULL `spec` or `r` or `items` or `ok`, an invalid argument or a Python raise. */
 bool rocke_attn_bwd_ws_slab_atomic_add_row(const rocke_attn_bwd_ws_slab_t* self,
                                            rocke_value_t* r,
                                            const rocke_attn_bwd_tuple_iv_v_t* items,
@@ -360,7 +360,7 @@ bool rocke_attn_bwd_ws_slab_atomic_add_row(const rocke_attn_bwd_ws_slab_t* self,
                                            char* reason,
                                            size_t reason_cap);
 
-/* py: WsSlab.atomic_add_row_select. Branch-free :meth:`atomic_add_row`: every ``(x, v)`` pair is added. */
+/* py: WsSlab.atomic_add_row_select. Branch-free :meth:`atomic_add_row`: every ``(x, v)`` pair is added. Returns false and writes the Python exception text into `reason` (cut to `reason_cap`, always terminated; NULL or 0 skips it) for a refusal: a NULL `spec` or `r` or `items` or `ok`, an invalid argument or a Python raise. */
 bool rocke_attn_bwd_ws_slab_atomic_add_row_select(const rocke_attn_bwd_ws_slab_t* self,
                                                   rocke_value_t* r,
                                                   const rocke_attn_bwd_tuple_iv_v_t* items,
@@ -369,7 +369,7 @@ bool rocke_attn_bwd_ws_slab_atomic_add_row_select(const rocke_attn_bwd_ws_slab_t
                                                   char* reason,
                                                   size_t reason_cap);
 
-/* py: WsSlab.store_row. fp32 stores of ``(x, v)`` pairs into row ``r``, predicated. */
+/* py: WsSlab.store_row. fp32 stores of ``(x, v)`` pairs into row ``r``, predicated. Returns false and writes the Python exception text into `reason` (cut to `reason_cap`, always terminated; NULL or 0 skips it) for a refusal: a NULL `spec` or `r` or `items` or `ok`, an invalid argument or a Python raise. */
 bool rocke_attn_bwd_ws_slab_store_row(const rocke_attn_bwd_ws_slab_t* self,
                                       rocke_value_t* r,
                                       const rocke_attn_bwd_tuple_iv_v_t* items,
@@ -378,7 +378,7 @@ bool rocke_attn_bwd_ws_slab_store_row(const rocke_attn_bwd_ws_slab_t* self,
                                       char* reason,
                                       size_t reason_cap);
 
-/* py: WsSlab.store_vec_in_row. Store ``<n x f32>`` (``n`` in {1, 2, 4, 8}) at ``(r, x)`` with an unclamped index: the caller predicates on :meth:`row_ok`. ``x`` is a multiple of ``n``; every workspace row starts 16-byte aligned. */
+/* py: WsSlab.store_vec_in_row. Store ``<n x f32>`` (``n`` in {1, 2, 4, 8}) at ``(r, x)`` with an unclamped index: the caller predicates on :meth:`row_ok`. ``x`` is a multiple of ``n``; every workspace row starts 16-byte aligned. Returns false and writes the Python exception text into `reason` (cut to `reason_cap`, always terminated; NULL or 0 skips it) for a refusal: a NULL `spec` or `r` or `v`, an invalid argument or a Python raise. */
 bool rocke_attn_bwd_ws_slab_store_vec_in_row(const rocke_attn_bwd_ws_slab_t* self,
                                              rocke_value_t* r,
                                              rocke_attn_bwd_iv_t x,
@@ -386,7 +386,7 @@ bool rocke_attn_bwd_ws_slab_store_vec_in_row(const rocke_attn_bwd_ws_slab_t* sel
                                              char* reason,
                                              size_t reason_cap);
 
-/* py: WsSlab.store. Store at a clamped address; the caller predicates on ``row_ok``. */
+/* py: WsSlab.store. Store at a clamped address; the caller predicates on ``row_ok``. Returns false and writes the Python exception text into `reason` (cut to `reason_cap`, always terminated; NULL or 0 skips it) for a refusal: a NULL `spec` or `r` or `v`, an invalid argument or a Python raise. */
 bool rocke_attn_bwd_ws_slab_store(const rocke_attn_bwd_ws_slab_t* self,
                                   rocke_value_t* r,
                                   rocke_attn_bwd_iv_t x,
@@ -394,7 +394,7 @@ bool rocke_attn_bwd_ws_slab_store(const rocke_attn_bwd_ws_slab_t* self,
                                   char* reason,
                                   size_t reason_cap);
 
-/* py: WsSlab.store_vec. Store ``<n x f32>`` (``n`` in {4, 8}) as 16-byte pieces. */
+/* py: WsSlab.store_vec. Store ``<n x f32>`` (``n`` in {4, 8}) as 16-byte pieces. Returns false and writes the Python exception text into `reason` (cut to `reason_cap`, always terminated; NULL or 0 skips it) for a refusal: a NULL `spec` or `r` or `v`, an invalid argument or a Python raise. */
 bool rocke_attn_bwd_ws_slab_store_vec(const rocke_attn_bwd_ws_slab_t* self,
                                       rocke_value_t* r,
                                       rocke_attn_bwd_iv_t x,
@@ -402,7 +402,7 @@ bool rocke_attn_bwd_ws_slab_store_vec(const rocke_attn_bwd_ws_slab_t* self,
                                       char* reason,
                                       size_t reason_cap);
 
-/* py: WsSlab.load_vec4. ``<4 x f32>`` at ``(r, x)`` (clamped address, no masking). */
+/* py: WsSlab.load_vec4. ``<4 x f32>`` at ``(r, x)`` (clamped address, no masking). Returns NULL for a NULL `spec` or `r` and where Python raises. */
 rocke_value_t* rocke_attn_bwd_ws_slab_load_vec4(const rocke_attn_bwd_ws_slab_t* self,
                                                 rocke_value_t* r,
                                                 rocke_attn_bwd_iv_t x);
@@ -410,28 +410,28 @@ rocke_value_t* rocke_attn_bwd_ws_slab_load_vec4(const rocke_attn_bwd_ws_slab_t* 
 /* py: WsSlab<default>. Python's field defaults. */
 rocke_attn_bwd_ws_slab_t rocke_attn_bwd_ws_slab_default(void);
 
-/* py: as_i32. An int as an i32 constant; an SSA value unchanged. */
+/* py: as_i32. An int as an i32 constant; an SSA value unchanged. Returns NULL (`b` NULL, a NULL pointer, a Python raise: recorded on the builder). */
 rocke_value_t* rocke_attn_bwd_as_i32(rocke_ir_builder_t* b, rocke_attn_bwd_iv_t x);
 
-/* py: as_i64. Widen an int or i32 value to i64 (``zext`` unless ``signed``). */
+/* py: as_i64. Widen an int or i32 value to i64 (``zext`` unless ``signed``). Returns NULL (`b` NULL, a NULL pointer, a Python raise: recorded on the builder). */
 rocke_value_t* rocke_attn_bwd_as_i64(rocke_ir_builder_t* b, rocke_attn_bwd_iv_t x, bool signed_);
 
-/* py: block_table_entry. ``block_table[seq_idx][j]`` (int32 table), with an i64 sequence rebase. */
+/* py: block_table_entry. ``block_table[seq_idx][j]`` (int32 table), with an i64 sequence rebase. Returns NULL (`b` NULL, a NULL `bt_ptr` or `seq_idx` or `j`, a Python raise: recorded on the builder). */
 rocke_value_t* rocke_attn_bwd_block_table_entry(rocke_ir_builder_t* b,
                                                 rocke_value_t* bt_ptr,
                                                 rocke_value_t* seq_idx,
                                                 rocke_value_t* j,
                                                 rocke_attn_bwd_iv_t bt_stride);
 
-/* py: chunk_coords. ``(row, column)`` of a ``vec``-element chunk of rows of ``per_row`` chunks: ``(chunk / per_row, (chunk % per_row) * vec)``; ``(chunk, 0)`` with no division for one chunk per row. */
+/* py: chunk_coords. ``(row, column)`` of a ``vec``-element chunk of rows of ``per_row`` chunks: ``(chunk / per_row, (chunk % per_row) * vec)``; ``(chunk, 0)`` with no division for one chunk per row. Returns the zeroed value (`b` NULL, a NULL `chunk`, a Python raise: recorded on the builder). */
 rocke_attn_bwd_tuple_v_v_t
     rocke_attn_bwd_chunk_coords(rocke_ir_builder_t* b, rocke_value_t* chunk, int per_row, int vec);
 
-/* py: deal_chunks. Thread ``tid``'s chunks of a ``total``-chunk tile dealt round-robin over ``threads`` threads: one ``(chunk, partial)`` per round, ``chunk = tid + round * threads`` (i32) and ``partial`` (a host bool) true for a round that reaches past ``total``, where the caller guards ``chunk < total``. */
+/* py: deal_chunks. Thread ``tid``'s chunks of a ``total``-chunk tile dealt round-robin over ``threads`` threads: one ``(chunk, partial)`` per round, ``chunk = tid + round * threads`` (i32) and ``partial`` (a host bool) true for a round that reaches past ``total``, where the caller guards ``chunk < total``. Returns the zeroed value (`b` NULL, a NULL `tid`, a Python raise: recorded on the builder). */
 rocke_attn_bwd_tuple_v_bool_t
     rocke_attn_bwd_deal_chunks(rocke_ir_builder_t* b, rocke_value_t* tid, int total, int threads);
 
-/* py: decode_batched. Valid length and bases of batch ``batch`` (fixed or padded lengths). */
+/* py: decode_batched. Valid length and bases of batch ``batch`` (fixed or padded lengths). Returns the zeroed value (`b` NULL, a NULL `batch` or `seq_ptr`, a Python raise: recorded on the builder). */
 rocke_attn_bwd_seq_info_t rocke_attn_bwd_decode_batched(rocke_ir_builder_t* b,
                                                         int* seq_guards,
                                                         rocke_value_t* batch,
@@ -440,7 +440,7 @@ rocke_attn_bwd_seq_info_t rocke_attn_bwd_decode_batched(rocke_ir_builder_t* b,
                                                         rocke_attn_bwd_iv_t has_len,
                                                         rocke_attn_bwd_iv_t len_stride);
 
-/* py: decode_thd. Valid length and token base of THD sequence ``batch``. */
+/* py: decode_thd. Valid length and token base of THD sequence ``batch``. Returns the zeroed value (`b` NULL, a NULL `batch` or `off_ptr` or `seq_ptr`, a Python raise: recorded on the builder). */
 rocke_attn_bwd_seq_info_t rocke_attn_bwd_decode_thd(rocke_ir_builder_t* b,
                                                     int* seq_guards,
                                                     rocke_value_t* batch,
@@ -454,35 +454,35 @@ rocke_attn_bwd_seq_info_t rocke_attn_bwd_decode_thd(rocke_ir_builder_t* b,
                                                     rocke_attn_bwd_iv_t len_stride,
                                                     rocke_attn_bwd_iv_t ws_seg);
 
-/* py: last_row. ``max(length - 1, 0)``: the clamp bound of a row index into ``length`` rows. */
+/* py: last_row. ``max(length - 1, 0)``: the clamp bound of a row index into ``length`` rows. Returns NULL (`b` NULL, a NULL `length`, a Python raise: recorded on the builder). */
 rocke_value_t* rocke_attn_bwd_last_row(rocke_ir_builder_t* b, rocke_value_t* length);
 
-/* py: load_offset. Entry ``idx`` of an int32 or int64 offset table, as i64. */
+/* py: load_offset. Entry ``idx`` of an int32 or int64 offset table, as i64. Returns NULL (`b` NULL, a NULL `off_ptr` or `idx`, a Python raise: recorded on the builder). */
 rocke_value_t* rocke_attn_bwd_load_offset(rocke_ir_builder_t* b,
                                           rocke_value_t* off_ptr,
                                           rocke_value_t* idx,
                                           rocke_attn_bwd_iv_t off64);
 
-/* py: _elem_bytes */
+/* py: _elem_bytes. Returns -1 and writes the Python exception text into `reason` (cut to `reason_cap`, always terminated; NULL or 0 skips it) for a refusal: a NULL `dtype`, an invalid argument or a Python raise. */
 int rocke_attn_bwd_elem_bytes(const rocke_type_t* dtype, char* reason, size_t reason_cap);
 
-/* py: _scaled32 */
+/* py: _scaled32. Returns NULL (`b` NULL, a NULL `idx`, a Python raise: recorded on the builder). */
 rocke_value_t*
     rocke_attn_bwd_scaled32(rocke_ir_builder_t* b, rocke_value_t* idx, rocke_attn_bwd_iv_t stride);
 
-/* py: _scaled64 */
+/* py: _scaled64. Returns NULL (`b` NULL, a NULL `idx64`, a Python raise: recorded on the builder). */
 rocke_value_t* rocke_attn_bwd_scaled64(rocke_ir_builder_t* b,
                                        rocke_value_t* idx64,
                                        rocke_attn_bwd_iv_t stride);
 
-/* py: _clamp64_to_i32. ``clamp(x, 0, hi)`` of an i64 value, returned as i32 (``hi`` is i32). */
+/* py: _clamp64_to_i32. ``clamp(x, 0, hi)`` of an i64 value, returned as i32 (``hi`` is i32). Returns NULL (`b` NULL, a NULL `x` or `hi`, a Python raise: recorded on the builder). */
 rocke_value_t*
     rocke_attn_bwd_clamp64_to_i32(rocke_ir_builder_t* b, rocke_value_t* x, rocke_value_t* hi);
 
-/* py: _max64 */
+/* py: _max64. Returns NULL (`b` NULL, a NULL `x` or `y`, a Python raise: recorded on the builder). */
 rocke_value_t* rocke_attn_bwd_max64(rocke_ir_builder_t* b, rocke_value_t* x, rocke_value_t* y);
 
-/* py: _min64 */
+/* py: _min64. Returns NULL (`b` NULL, a NULL `x` or `y`, a Python raise: recorded on the builder). */
 rocke_value_t* rocke_attn_bwd_min64(rocke_ir_builder_t* b, rocke_value_t* x, rocke_value_t* y);
 #ifdef __cplusplus
 }

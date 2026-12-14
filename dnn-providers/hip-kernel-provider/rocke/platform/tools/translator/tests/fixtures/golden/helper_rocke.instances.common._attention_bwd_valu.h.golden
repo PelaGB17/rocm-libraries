@@ -37,7 +37,7 @@ extern const int ROCKE_ATTN_BWD_STATS_VECS[ROCKE_ATTN_BWD_STATS_VECS_N];
 extern const char* const
     ROCKE_ATTN_BWD_NATIVE_BF16_CVT_ARCHS[ROCKE_ATTN_BWD_NATIVE_BF16_CVT_ARCHS_N];
 
-/* py: batched_stats_rows. ``(lse2, Dsum)`` of q-step rows ``rows``, one vector load per run. */
+/* py: batched_stats_rows. ``(lse2, Dsum)`` of q-step rows ``rows``, one vector load per run. Returns false (`b` NULL, a NULL `lse2` or `dsum` or `h` or `out_0` or `out_1` or `n_out`, a Python raise: recorded on the builder). */
 bool rocke_attn_bwd_batched_stats_rows(rocke_ir_builder_t* b,
                                        const rocke_attn_bwd_workspace_addr_t* lse2,
                                        const rocke_attn_bwd_workspace_addr_t* dsum,
@@ -51,21 +51,21 @@ bool rocke_attn_bwd_batched_stats_rows(rocke_ir_builder_t* b,
                                        rocke_value_t*** out_1,
                                        int* n_out);
 
-/* py: cast_c_frag. Round an fp32 C fragment to the I/O dtype ``elem`` under ``bf16_cast``. */
+/* py: cast_c_frag. Round an fp32 C fragment to the I/O dtype ``elem`` under ``bf16_cast``. Returns NULL (`b` NULL, a NULL `frag` or `elem`, a Python raise: recorded on the builder). */
 rocke_value_t* rocke_attn_bwd_cast_c_frag(rocke_ir_builder_t* b,
                                           rocke_value_t* frag,
                                           const rocke_type_t* elem,
                                           const char* bf16_cast);
 
-/* py: check_stats_vec_layout. Raise unless every lane's C slots form runs of ``width`` consecutive rows. */
+/* py: check_stats_vec_layout. Raise unless every lane's C slots form runs of ``width`` consecutive rows. Returns false (`b` NULL, a NULL `op`, a Python raise: recorded on the builder). */
 bool rocke_attn_bwd_check_stats_vec_layout(rocke_ir_builder_t* b,
                                            const rocke_mma_op_t* op,
                                            int width);
 
-/* py: rne_noguard_bf16. ``<n x f32>`` -> ``<n x bf16>`` (``n`` even), round to nearest even, no NaN guard (see the module docstring for the NaN results). */
+/* py: rne_noguard_bf16. ``<n x f32>`` -> ``<n x bf16>`` (``n`` even), round to nearest even, no NaN guard (see the module docstring for the NaN results). Returns NULL (`b` NULL, a NULL `frag`, a Python raise: recorded on the builder). */
 rocke_value_t* rocke_attn_bwd_rne_noguard_bf16(rocke_ir_builder_t* b, rocke_value_t* frag);
 
-/* py: softmax_p. ``P = exp2(S * scale_log2 - lse2)`` of one element. */
+/* py: softmax_p. ``P = exp2(S * scale_log2 - lse2)`` of one element. Returns NULL (`b` NULL, a NULL `sv` or `scale_log2` or `lse2` or `neg_lse2`, a Python raise: recorded on the builder). */
 rocke_value_t* rocke_attn_bwd_softmax_p(rocke_ir_builder_t* b,
                                         rocke_value_t* sv,
                                         rocke_value_t* scale_log2,
@@ -73,7 +73,7 @@ rocke_value_t* rocke_attn_bwd_softmax_p(rocke_ir_builder_t* b,
                                         rocke_value_t* neg_lse2,
                                         const char* bwd_exp2);
 
-/* py: stats_rows_neg. ``{key: -lse2}`` of a stats dict ``{key: (lse2, Dsum)}`` (``stats_fma``). */
+/* py: stats_rows_neg. ``{key: -lse2}`` of a stats dict ``{key: (lse2, Dsum)}`` (``stats_fma``). Returns false (`b` NULL, a NULL `out_keys` or `out_vals` or `n_out`, a Python raise: recorded on the builder). */
 bool rocke_attn_bwd_stats_rows_neg(rocke_ir_builder_t* b,
                                    const int* stats_keys,
                                    rocke_value_t* const* stats_vals_0,

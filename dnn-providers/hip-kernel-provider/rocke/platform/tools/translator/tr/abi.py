@@ -676,7 +676,14 @@ class Abi:
         params += more
         extra += roles
         doc = (ast.get_docstring(fn) or "").split("\n\n")[0].replace("\n", " ")
-        self.decls.append(Decl(cname, ret, params, slots, extra, qual, doc))
+        from .translate import unused_params
+
+        idle_py = unused_params(fn)
+        idle = tuple(
+            ["self"] * (cls is not None and "self" in idle_py)
+            + [s["c"] for s in slots if s["py"] in idle_py]
+        )
+        self.decls.append(Decl(cname, ret, params, slots, extra, qual, doc, idle))
 
     def needs_scratch_builder(self, fn, seen=None) -> bool:
         """The C side needs a builder the Python does not pass: a helper whose
@@ -1082,6 +1089,44 @@ class Abi:
         self.structs = {c: [sub(x) for x in ls] for c, ls in self.structs.items()}
         self.consts = [sub(c) for c in self.consts]
 
+    def arch_supported(self):
+        """`<kernel>_arch_supported(arch, reason, reason_cap)`: the builder's
+        `_require_supported(arch)` check with the whole reason written into a
+        caller-sized buffer. The builder's error record is a fixed
+        ROCKE_ERR_MSG_CAP field, so a long reason (the unknown-arch text is 289
+        characters before the arch itself) would be cut there. Only for a module
+        that has such a validator (translate.arch_validator)."""
+        from .translate import arch_validator
+
+        v = arch_validator(self.mod)
+        if v is None:
+            return
+        vname, dflt, exc = v
+        cname = self.func_name("arch_supported")
+        if any(d.name == cname for d in self.decls):
+            return
+        what = f" (NULL means {dflt!r})" if dflt else ""
+        self.decls.append(
+            Decl(
+                cname,
+                "bool",
+                [(T.STR, "arch"), ("char*", "reason"), ("size_t", "reason_cap")],
+                [],
+                [
+                    {"c": "reason", "c_type": "char*", "role": "reason"},
+                    {"c": "reason_cap", "c_type": "size_t", "role": "reason_cap"},
+                ],
+                f"{vname}<arch_supported>",
+                f"The builder's `{vname}(arch)` check{what}. Returns true when `arch` is"
+                f" supported. Otherwise false, with the {exc} text the Python build"
+                " raises written into `reason` (cut to `reason_cap`, always terminated;"
+                " NULL or 0 skips it): the whole text, which the builder's error record"
+                " (ROCKE_ERR_MSG_CAP bytes) would cut. The text embeds `arch`, so size"
+                " `reason` from it (8 times its length plus 8192 bytes holds any text)."
+                + ("" if dflt else ' A NULL `arch` returns false ("NULL arch").'),
+            )
+        )
+
     def run(self):
         allv = getattr(self.mod.pymod, "__all__", None) or [
             n for n in vars(self.mod.pymod) if not n.startswith("_")
@@ -1157,6 +1202,7 @@ class Abi:
                 self.refused.append(
                     (name, e.reason if hasattr(e, "reason") else str(e))
                 )
+        self.arch_supported()
         self.struct_closure()
         self.rename()  # final names first: support must not re-add what the rename produced
         self.support()
@@ -1434,10 +1480,89 @@ class Decl:
     extra: list = field(default_factory=list)
     py: str = ""
     doc: str = ""
+    idle: tuple = ()  # C parameters the Python never reads: NULL is fine there
 
     def text(self) -> str:
         ps = ", ".join(f"{t} {n}" for t, n in self.params) or "void"
         return f"{self.ret} {self.name}({ps});"
+
+    def failure_doc(self) -> str:
+        """What the generated entry does with a NULL argument and a Python raise
+        (the shim rules of translate.make_gen_shim, gaps G6 and G7)."""
+        if "<" in self.py:
+            return ""  # derived entries (_free, _default, _arch_supported)
+        roles = {x["c"]: x["role"] for x in self.extra}
+        req = {
+            s["c"]
+            for s in self.slots
+            if s.get("c_type") == T.STR and s.get("default") is None
+        }
+        names = []
+        for t, n in self.params:
+            role = roles.get(n, "")
+            if n in ("b", "fence", "seq_guards", "reason", "reason_cap"):
+                continue
+            if role in ("str_out", "str_cap"):
+                continue
+            ptr_struct = re.fullmatch(r"(?:const )?rocke_\w+_t\*", t) is not None
+            if role.startswith("fixed_out") or role in (
+                "opt_out",
+                "opt_has",
+                "owned_out",
+                "owned_count",
+            ):
+                names.append(f"`{n}`")
+            elif (ptr_struct or n in req) and n not in self.idle:
+                names.append("`spec`" if n == "self" else f"`{n}`")
+        what = "a NULL " + " or ".join(names) if names else ""
+        if self.ret == "rocke_kernel_def_t*":
+            return (
+                "Returns NULL for a NULL `b`; any other refusal"
+                + (f" ({what}, " if what else " (")
+                + "an invalid spec, an unsupported arch) returns NULL with the builder's"
+                " sticky error set (text cut to ROCKE_ERR_MSG_CAP). The caller frees `b`"
+                " with rocke_ir_builder_free() in every case."
+            )
+        if "str_out" in roles.values():
+            return (
+                "ROCKE_OK, or ROCKE_ERR_VALUE for "
+                + (f"{what}, " if what else "")
+                + "a NULL `out` or a buffer too small (`out` is then empty; the string is"
+                " never cut, so size `out` from its inputs); ROCKE_ERR_OOM when an"
+                " allocation fails."
+            )
+        fail = {
+            "bool": "false",
+            "int": "-1",
+            "double": "-1.0",
+            "rocke_status_t": "ROCKE_ERR_VALUE",
+        }.get(self.ret) or (
+            "NULL"
+            if self.ret.endswith("*")
+            else "-1" if T.is_int(self.ret) else "the zeroed value"
+        )
+        if "reason" in roles.values() or "reason_str" in roles.values():
+            return (
+                f"Returns {fail} and writes the Python exception text into `reason` (cut"
+                " to `reason_cap`, always terminated; NULL or 0 skips it) for a refusal"
+                + (f": {what}" if what else "")
+                + ", an invalid argument or a Python raise."
+            )
+        tail = (
+            ", where Python raises (a zero divisor: ZeroDivisionError) and when a"
+            " component does not fit a C int (Python's ints do not wrap); the outputs"
+            " are then untouched"
+            if any(r.startswith("fixed_out") for r in roles.values())
+            else " and where Python raises"
+        )
+        if any(t == T.B for t, _ in self.params):
+            return (
+                f"Returns {fail} (`b` NULL, {what or 'a NULL pointer'}, a Python raise:"
+                " recorded on the builder)."
+            )
+        if not what and "fixed_out" not in "".join(roles.values()):
+            return f"Returns {fail} where Python raises."
+        return f"Returns {fail} for {what or 'a NULL pointer'}{tail}."
 
 
 def self_fields(node: ast.ClassDef) -> list:
@@ -1599,6 +1724,15 @@ def _platform_struct(env: Env, mod: Module, c: str) -> str | None:
     return sname if sname in env.headers.typedef_file else None
 
 
+def _stores_inherited(mod: Module, cls: str, attr: str) -> bool:
+    """attr is a method cls inherits from a rocke.* helper base whose C twin
+    returns the value to store (adapters.INHERITED_METHODS): calling it
+    stores into self."""
+    from .lower import inherited_helper_method
+
+    return inherited_helper_method(mod, cls, attr) is not None
+
+
 def u3_mutating(
     env: Env, mod: Module, cls: str, fn: ast.FunctionDef, seen: set | None = None
 ) -> bool:
@@ -1637,7 +1771,10 @@ def u3_mutating(
         elif (
             isinstance(v, ast.Name)
             and v.id == me
-            and _u3_method(env, mod, cls, attr, seen)
+            and (
+                _u3_method(env, mod, cls, attr, seen)
+                or _stores_inherited(mod, cls, attr)
+            )
         ):
             return True
     return False
@@ -1899,8 +2036,9 @@ def header_text(abi: Abi, env: Env, modname: str) -> str:
     for t in abi.typedefs:
         body += [t, ""]
     for d in abi.decls:
-        if d.doc:
-            body.append(f"/* py: {d.py}. {d.doc} */")
+        doc = " ".join(x for x in (d.doc, d.failure_doc()) if x)
+        if doc:
+            body.append(f"/* py: {d.py}. {doc} */")
         else:
             body.append(f"/* py: {d.py} */")
         body += [d.text(), ""]

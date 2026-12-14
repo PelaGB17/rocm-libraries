@@ -166,16 +166,21 @@ def test_translates(probe, name):
 def test_kernel_name_join_through_its_c_twin(probe):
     """kernel_name_join(self.name, self.dtype, f"..", ..): the parts as owned
     strings in Python's order, flags=None as NULL, NULL, 0, the str result
-    through a caller buffer and its length not asked for."""
+    through a caller buffer sized from the inputs (the name, each part and a
+    separator each) and its length not asked for."""
     body = _body(probe[1], "py_BatchedTranspose2DSpec_kernel_name")
     parts = re.findall(r"parts_\d+\.push_back\(([^;]*)\);", body)
     assert parts[0] == "std::string(self->dtype)", parts
     assert len(parts) == 4, parts
     assert re.search(
         r"rocke_kernel_name_join\(self->name, cstrs_\d+\.data\(\), "
-        r"\(int\)py::len\(parts_\d+\), nullptr, nullptr, 0, buf_\d+, "
-        r"sizeof\(buf_\d+\), nullptr\)",
+        r"\(int\)py::len\(parts_\d+\), nullptr, nullptr, 0, buf_\d+\.data\(\), "
+        r"buf_\d+\.size\(\), nullptr\)",
         body,
+    ), body
+    assert re.search(r"std::vector<char> buf_\d+\(cap_\d+, '\\0'\)", body), body
+    assert re.search(
+        r"cap_\d+ \+= \(.*strlen\(cstrs_\d+\.data\(\)\[i_\d+\]\)", body
     ), body
     assert 'throw ckc::ValueError("string result does not fit")' in body
 
