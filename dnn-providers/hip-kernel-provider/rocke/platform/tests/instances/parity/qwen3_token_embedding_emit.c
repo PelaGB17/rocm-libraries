@@ -66,6 +66,28 @@ static int make_spec(long idx, rocke_qwen3_token_embedding_spec_t* spec, const c
         spec->vec = 4;
         spec->block_size = 256;
         break;
+    case 16:
+        spec->hidden = 8;
+        spec->vec = 8;
+        break;
+    case 17: spec->hidden = 2056; break;
+    case 18:
+        spec->hidden = 1024;
+        spec->dtype = "bf16";
+        spec->vec = 2;
+        spec->block_size = 64;
+        break;
+    case 19:
+        spec->hidden = 4096;
+        spec->dtype = "f16";
+        spec->vec = 4;
+        spec->block_size = 128;
+        break;
+    case 20:
+        spec->hidden = 6;
+        spec->vec = 2;
+        spec->block_size = 32;
+        break;
     /* ---- Cross-arch ---- */
     case 21: *arch = "gfx1151"; break;
     case 22: *arch = "gfx950"; break;
