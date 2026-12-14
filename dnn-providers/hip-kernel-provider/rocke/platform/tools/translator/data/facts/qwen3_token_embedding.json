@@ -18,8 +18,8 @@
    ]
   }
  },
- "built": 16,
- "configs": 16,
+ "built": 24,
+ "configs": 31,
  "driver": {},
  "emit": "qwen3_token_embedding_emit",
  "funcs": {
@@ -27,7 +27,7 @@
    "args": [
     "self"
    ],
-   "calls": 16,
+   "calls": 31,
    "params": {
     "self": [
      "Qwen3TokenEmbeddingSpec"
@@ -42,7 +42,7 @@
    "args": [
     "self"
    ],
-   "calls": 16,
+   "calls": 25,
    "params": {
     "self": [
      "Qwen3TokenEmbeddingSpec"
@@ -57,7 +57,7 @@
    "args": [
     "dtype"
    ],
-   "calls": 16,
+   "calls": 25,
    "params": {
     "dtype": [
      "str"
@@ -72,7 +72,7 @@
    "args": [
     "arch"
    ],
-   "calls": 16,
+   "calls": 26,
    "params": {
     "arch": [
      "str"
@@ -88,7 +88,7 @@
     "spec",
     "arch"
    ],
-   "calls": 16,
+   "calls": 26,
    "params": {
     "arch": [
      "str"
@@ -98,11 +98,12 @@
     ]
    },
    "return": [
-    "KernelDef"
+    "KernelDef",
+    "None"
    ],
    "src": "861cc50cbc56"
   }
  },
- "rejected": 0,
- "seconds": 0.02
+ "rejected": 7,
+ "seconds": 0.03
 }

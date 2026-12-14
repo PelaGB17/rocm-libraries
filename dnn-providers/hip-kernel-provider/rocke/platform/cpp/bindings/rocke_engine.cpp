@@ -117,6 +117,10 @@ void register_fused_moe_e2e(py::module_& m);
 /* Defined in rocke_engine_moe_gemm_fused.cpp. */
 void register_moe_gemm_fused(py::module_& m);
 
+/* The gfx1250 token-embedding gather twin, from its own translation unit
+ * (rocke_engine_qwen3_token_embedding.cpp). */
+void register_qwen3_token_embedding(py::module_& m);
+
 namespace
 {
 
@@ -3451,4 +3455,7 @@ PYBIND11_MODULE(rocke_engine, m)
 
     /* ---- fused-MoE end-to-end orchestrator (separate TU) ---- */
     register_fused_moe_e2e(m);
+
+    /* ---- gfx1250 token-embedding gather (separate TU) ---- */
+    register_qwen3_token_embedding(m);
 }
