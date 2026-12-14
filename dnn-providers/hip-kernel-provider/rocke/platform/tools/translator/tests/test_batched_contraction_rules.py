@@ -3,11 +3,13 @@
 
 """Rules found porting batched_contraction (gap G4): math.prod of an int
 sequence, "sep".join over a generator expression, a method inherited from a
-rocke.* helper mixin (WarpTileBlockSizeMixin._init_block_size)."""
+rocke.* helper mixin (WarpTileBlockSizeMixin._init_block_size), the sibling
+package batched_gemm read by the batched_contraction maps."""
 
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -15,6 +17,9 @@ import sys
 
 import pytest
 from trtest import ROCKE, TR, overlay_root, platform_probe, strip_holes
+
+sys.path.insert(0, str(TR))
+from tr.package import PACKAGES  # noqa: E402
 
 PROBE = """\
 import math
@@ -50,11 +55,11 @@ def probe_join_genexp(shape: Sequence[int]) -> str:
 """
 
 
-def _run(env, abi, out=None):
+def _run(env, abi, out=None, package="batched_transpose"):
     run = None
     for args in (
-        ["tr.abi", "batched_transpose", "--header", str(abi)],
-        ["tr.translate", "batched_transpose", "--abi", str(abi)]
+        ["tr.abi", package, "--header", str(abi)],
+        ["tr.translate", package, "--abi", str(abi)]
         + (["--out", str(out)] if out else ["--analyze"]),
     ):
         run = subprocess.run(
@@ -222,3 +227,41 @@ def test_inherited_mixin_method_runtime(probe, tmp_path):
     )
     run = _compile_run(probe, tmp_path, calls, twin)
     assert run.returncode == 0, (run.returncode, run.stdout + run.stderr)
+
+
+def test_sibling_files_are_read_but_not_translated():
+    p = PACKAGES["batched_contraction"]
+    assert p.modules == ("batched_contraction",)
+    assert p.prefix == "batched_contraction"
+    assert "batched_gemm.py" in p.py_globs
+    assert "instance_batched_gemm.h" in p.h_globs
+    assert "batched_gemm.cpp" in p.cpp_globs
+    # the other platform instances keep reading only their own files
+    assert PACKAGES["batched_transpose"].py_globs == ("batched_transpose.py",)
+
+
+def test_sibling_calls_pair_with_their_c_twins(tmp_path):
+    env = dict(os.environ, TR_PACKAGE="batched_contraction")
+    for k in ("TR_LIBRARY", "TR_MAPS", "TR_DATA", "TR_HOLES"):
+        env.pop(k, None)
+    mine = subprocess.run(
+        [sys.executable, "tools/mine_maps.py", "--rocke", str(ROCKE)]
+        + ["--out", str(tmp_path), "--only", "sigmap", "--only", "twin_map"],
+        cwd=TR,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert mine.returncode == 0, mine.stdout + mine.stderr
+    helpers = json.loads((tmp_path / "sigmap.json").read_text())["helpers"]
+    got = {k: v["c"]["name"] for k, v in helpers.items()}
+    assert got == {
+        "batched_gemm:BatchedGemmSpec._data_spec": "rocke_batched_gemm_data_spec",
+        "batched_gemm:BatchedGemmSpec.kernel_name": "rocke_batched_gemm_kernel_name",
+        "batched_gemm:BatchedGemmSpec.to_universal_spec": "rocke_batched_gemm_to_universal_spec",
+        "batched_gemm:batched_gemm_grid": "rocke_batched_gemm_grid",
+        "batched_gemm:batched_gemm_signature": "rocke_batched_gemm_signature",
+        "batched_gemm:build_batched_gemm": "rocke_build_batched_gemm",
+        "batched_gemm:build_persistent_batched_gemm": "rocke_build_persistent_batched_gemm",
+        "batched_gemm:is_valid_spec": "rocke_batched_gemm_is_valid_spec",
+    }
