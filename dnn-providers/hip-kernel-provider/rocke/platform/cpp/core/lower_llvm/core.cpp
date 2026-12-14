@@ -2230,14 +2230,23 @@ void rocke_ll_finalize(rocke_lower_t* L, rocke_strbuf_t* out)
     rocke_strbuf_append(out, "}\n\n");
 
     /* attributes #0. */
-    int max_wg = L->kernel ? rocke_kernel_max_workgroup_size(L->kernel) : 256;
+    int64_t max_wg = 256;
+    {
+        char wg_msg[256];
+        wg_msg[0] = '\0';
+        if(L->kernel
+           && rocke_kernel_max_workgroup_size_checked(L->kernel, &max_wg, wg_msg, sizeof wg_msg)
+                  != ROCKE_OK)
+            rocke_ll_fail(L, ROCKE_ERR_VALUE, "%s", wg_msg);
+    }
     const rocke_arch_target_t* target = rocke_arch_target_from_gfx(L->backend->gfx);
     if(target == NULL)
         rocke_ll_fail(L, ROCKE_ERR_KEY, "arch metadata not present for %s", L->backend->gfx);
-    int min_wg = target->wave_size < max_wg ? target->wave_size : max_wg;
+    int64_t min_wg = target->wave_size < max_wg ? target->wave_size : max_wg;
     rocke_strbuf_append(out, "attributes #0 = { ");
     rocke_strbuf_append(out, "\"uniform-work-group-size\"=\"true\" ");
-    rocke_strbuf_appendf(out, "\"amdgpu-flat-work-group-size\"=\"%d,%d\"", min_wg, max_wg);
+    rocke_strbuf_appendf(
+        out, "\"amdgpu-flat-work-group-size\"=\"%lld,%lld\"", (long long)min_wg, (long long)max_wg);
 
     if(L->kernel)
     {

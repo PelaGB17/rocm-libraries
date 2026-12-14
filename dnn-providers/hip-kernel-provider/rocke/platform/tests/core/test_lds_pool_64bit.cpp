@@ -8,8 +8,9 @@
  * allocations at byte offsets past 2**32. The lowerer used to keep sizes,
  * offsets and the pool size in `int`: the second buffer then landed at offset 0
  * (no base GEP) and the pool global read as a wrapped or negative size. The
- * expected numbers below are what Python's `_compute_smem_layout` computes for the
- * same kernel (all buffers live at once, so they pack end to end).
+ * expected text is what Python's `_compute_smem_layout` and lowerer produce for the
+ * same kernel (all buffers live at once, so they pack end to end), generated into
+ * lds_pool_expected.inc by gen_lowerer_fixtures.py.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -91,30 +92,29 @@ static void check_pool_dims(int count,
     free(ll);
 }
 
-static void check_pool(int count, int elems, const char* pool_decl, const char* last_offset)
+/* The pool global and the offset of the last buffer for each case are what the
+ * PYTHON lowerer emits for the same kernel (lds_pool_expected.inc, written by
+ * gen_lowerer_fixtures.py; refresh it there, not by hand). */
+static void check_pool_cases(void)
 {
-    int dims[4] = {elems, elems, elems, elems};
-    check_pool_dims(count, dims, pool_decl, last_offset, false);
-}
-
-/* The pool size and the next free offset are the MAX over the slots, taken from
- * the first slot (Python `max(...)`), so a zero or negative allocation keeps its
- * zero or negative size and offset. Expected text: Python's lowering of the same
- * kernel. */
-static void check_nonpositive(void)
-{
-    const int zero[1] = {0};
-    check_pool_dims(1, zero, "global [0 x i8] poison", NULL, false);
-    const int neg[1] = {-32}; /* -128 bytes */
-    check_pool_dims(1, neg, "global [-128 x i8] poison", NULL, true);
-    const int neg_then_pos[2] = {-32, 8};
-    check_pool_dims(2, neg_then_pos, "global [-96 x i8] poison", "-128", true);
-    const int neg_neg[2] = {-32, -32};
-    check_pool_dims(2, neg_neg, "global [-128 x i8] poison", "-128", true);
-    const int pos_neg[2] = {8, -32};
-    check_pool_dims(2, pos_neg, "global [32 x i8] poison", "32", true);
-    const int big_neg[3] = {-1024, 8, 8};
-    check_pool_dims(3, big_neg, "global [-4032 x i8] poison", "-4064", true);
+    static const struct
+    {
+        const char* label;
+        int count;
+        int elems[4];
+        const char* pool_decl;
+        const char* last_offset;
+    } cases[] = {
+#include "lds_pool_expected.inc"
+    };
+    for(const auto& c : cases)
+    {
+        fprintf(stderr, "case: %s\n", c.label);
+        bool negative = false;
+        for(int i = 0; i < c.count; ++i)
+            negative |= c.elems[i] < 0;
+        check_pool_dims(c.count, c.elems, c.pool_decl, c.last_offset, negative);
+    }
 }
 
 /* rocke/checked_arith.h: the portable replacement of __builtin_*_overflow. */
@@ -172,14 +172,7 @@ static void check_size_overflow_is_refused(void)
 
 int main(void)
 {
-    /* Small: unchanged arithmetic. Two 1024-element f32 buffers: 4096 bytes,
-     * the second at offset 4096. */
-    check_pool(2, 1024, "global [8192 x i8] poison", "4096");
-    /* 2**30 elements = 2**32 bytes each. */
-    check_pool(1, 1 << 30, "global [4294967296 x i8] poison", NULL);
-    check_pool(2, 1 << 30, "global [8589934592 x i8] poison", "4294967296");
-    check_pool(3, 1 << 30, "global [12884901888 x i8] poison", "8589934592");
-    check_nonpositive();
+    check_pool_cases();
     check_checked_arith();
     check_size_overflow_is_refused();
     if(failures != 0)
