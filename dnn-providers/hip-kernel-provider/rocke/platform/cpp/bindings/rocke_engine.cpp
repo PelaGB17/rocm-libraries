@@ -123,6 +123,9 @@ void register_moe_gemm_fused(py::module_& m);
 void register_batched_transpose(py::module_& m);
 void register_transpose_bc(py::module_& m);
 
+/* The gfx1250 KV-cache twin's two builders (rocke_engine_qwen3_kv_cache.cpp). */
+void register_qwen3_kv_cache(py::module_& m);
+
 namespace
 {
 
@@ -3461,4 +3464,7 @@ PYBIND11_MODULE(rocke_engine, m)
     /* ---- batched 2D transpose and no-LDS transpose (separate TUs) ---- */
     register_batched_transpose(m);
     register_transpose_bc(m);
+
+    /* ---- gfx1250 KV-cache dequant and append + RoPE (separate TU) ---- */
+    register_qwen3_kv_cache(m);
 }
