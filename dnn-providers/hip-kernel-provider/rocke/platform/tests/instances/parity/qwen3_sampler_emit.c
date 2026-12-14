@@ -125,6 +125,9 @@ static int make_spec(int idx, rocke_qwen3_sampler_spec_t* spec, const char** arc
     case 22:
         spec->name = repeat_name("k", 100000);
         break;
+    case 23:
+        spec->block_size = 1 << 30;
+        break;
     default:
         return -1;
     }
@@ -135,7 +138,7 @@ int main(int argc, char** argv)
 {
     if(argc < 2)
     {
-        fprintf(stderr, "usage: %s <config_index 0..22> [mode]\n", argv[0]);
+        fprintf(stderr, "usage: %s <config_index 0..23> [mode]\n", argv[0]);
         return 2;
     }
     int idx = atoi(argv[1]);

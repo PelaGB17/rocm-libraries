@@ -96,7 +96,7 @@ _REQUIRED_SYMBOLS = (
     "qwen3_greedy_sampler_verify",
 )
 
-_VALID_INDICES = [*range(0, 14), 16, 19]
+_VALID_INDICES = [*range(0, 14), 16, 19, 20, 21, 22, 23]
 _INVALID_INDICES = [14, 15, 17, 18]
 _FLAVORS = ("llvm23", "llvm24")
 
@@ -374,6 +374,7 @@ _ARCH = "gfx1250"
         {"block_size": Int(64)},
         {"block_size": Int(1)},
         {"block_size": 0},
+        {"block_size": 2**30},  # 4 GiB per LDS buffer: the pool is past 32 bits
         {"block_size": 4096},
         # name: str subclass, falsy values dropped by kernel_name_join
         {"name": Str("abc")},

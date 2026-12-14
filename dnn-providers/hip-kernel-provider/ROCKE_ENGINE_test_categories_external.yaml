@@ -126,6 +126,7 @@ test_categories:
       - "rocke_attention_bwd_dma_slab_int64"
       - "rocke_attention_bwd_ring_slot_schedule"
       - "rocke_qwen3_sampler_safety"
+      - "rocke_lds_pool_64bit"
       - "rocke_tensor_view_buffer_errors"
       - "rocke_mfma_atom_lane_to_output"
       - "rocke_scf_for_name_reuse"

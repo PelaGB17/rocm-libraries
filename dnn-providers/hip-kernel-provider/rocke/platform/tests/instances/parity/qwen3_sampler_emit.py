@@ -98,6 +98,10 @@ def _spec(idx: int) -> Qwen3GreedySamplerSpec:
         return Qwen3GreedySamplerSpec(name="\u00e9\u4e2d\U0001f600" * 600)
     if idx == 22:
         return Qwen3GreedySamplerSpec(name="k" * 100000)
+    if idx == 23:
+        # 2**30 elements of f32 per LDS buffer: 4 GiB each, so the pool and the
+        # second buffer's offset are past 32 bits.
+        return Qwen3GreedySamplerSpec(block_size=1 << 30)
     raise SystemExit(f"unknown config index {idx}")
 
 
@@ -121,7 +125,7 @@ def main() -> int:
         _spec,
         _build,
         arch="gfx1250",
-        usage="usage: qwen3_sampler_emit.py <config_index 0..22> [mode]\n",
+        usage="usage: qwen3_sampler_emit.py <config_index 0..23> [mode]\n",
     )
 
 

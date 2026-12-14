@@ -29,6 +29,7 @@ set(ROCKE_WINDOWS_UNTIMED_ENTRIES
     rocke_attention_unified_selectors
     rocke_buffer_load_hip
     rocke_gfx942_attention_4warp_gqa_lower_to_llvm
+    rocke_lds_pool_64bit
     rocke_library_attention_bwd_hipdnn_pytest
     rocke_library_attention_dense_bias_gpu_pytest
     rocke_library_attention_strided_gpu_pytest
