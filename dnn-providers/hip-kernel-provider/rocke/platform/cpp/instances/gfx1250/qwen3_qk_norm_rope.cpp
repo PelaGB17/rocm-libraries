@@ -58,19 +58,25 @@ std::string py_Qwen3QkNormRopeSpec_kernel_name(const rocke_qwen3_qk_norm_rope_sp
     std::vector<const char*> cstrs_4;
     for(const auto& s_ : parts_1)
         cstrs_4.push_back(s_.c_str());
-    char buf_5[1024] = "";
+    /* Hand-edited: the generated fixed 1024-byte buffer refused a name Python
+     * builds (any length). The buffer is sized from its inputs (the name, the
+     * parts and a separator each). */
+    size_t cap_5 = (self->name != nullptr ? strlen(self->name) : 0) + 8;
+    for(const auto& s_ : parts_1)
+        cap_5 += s_.size() + 1;
+    std::vector<char> buf_5(cap_5, '\0');
     [[maybe_unused]] const rocke_status_t ok_6 = rocke_kernel_name_join(self->name,
                                                                         cstrs_4.data(),
                                                                         (int)py::len(parts_1),
                                                                         nullptr,
                                                                         nullptr,
                                                                         0,
-                                                                        buf_5,
-                                                                        sizeof(buf_5),
+                                                                        buf_5.data(),
+                                                                        buf_5.size(),
                                                                         nullptr);
     if(ok_6 != ROCKE_OK)
         throw ckc::ValueError("string result does not fit");
-    return std::string(buf_5);
+    return std::string(buf_5.data());
 }
 
 /* py: _pair (qwen3_qk_norm_rope.py:104) */
