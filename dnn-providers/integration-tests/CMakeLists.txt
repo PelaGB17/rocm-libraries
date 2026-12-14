@@ -360,11 +360,14 @@ clang_tidy_check(${GOLDEN_DATA_TESTS_EXE})
 # the entries are also staged into the installed CTest file below, which the GPU jobs run.
 #   - --benchmark-reference with a mode that never runs a reference
 #   - --reference-compute with a value that is not a compute policy
+#   - --require-verified-on-arch with no architecture argument
 set(HIPDNN_IT_BENCHMARK_REFERENCE_REFUSAL_TEST hipdnn_integration_tests_benchmark_reference_refusal)
 set(HIPDNN_IT_REFERENCE_COMPUTE_REFUSAL_TEST hipdnn_integration_tests_reference_compute_refusal)
+set(HIPDNN_IT_REQUIRE_VERIFIED_ON_ARCH_REFUSAL_TEST hipdnn_integration_tests_require_verified_on_arch_refusal)
 set(HIPDNN_IT_CLI_REFUSAL_TESTS
     ${HIPDNN_IT_BENCHMARK_REFERENCE_REFUSAL_TEST}
     ${HIPDNN_IT_REFERENCE_COMPUTE_REFUSAL_TEST}
+    ${HIPDNN_IT_REQUIRE_VERIFIED_ON_ARCH_REFUSAL_TEST}
 )
 # Per test: <test>_ARGS (the command line) and <test>_PASS (the refusal message, or the device
 # skip message).
@@ -375,6 +378,10 @@ set(${HIPDNN_IT_BENCHMARK_REFERENCE_REFUSAL_TEST}_PASS
 set(${HIPDNN_IT_REFERENCE_COMPUTE_REFUSAL_TEST}_ARGS --reference-compute half)
 set(${HIPDNN_IT_REFERENCE_COMPUTE_REFUSAL_TEST}_PASS
     "--reference-compute must be 'float' or 'graph'|No HIP devices available"
+)
+set(${HIPDNN_IT_REQUIRE_VERIFIED_ON_ARCH_REFUSAL_TEST}_ARGS --require-verified-on-arch)
+set(${HIPDNN_IT_REQUIRE_VERIFIED_ON_ARCH_REFUSAL_TEST}_PASS
+    "Too few arguments for '--require-verified-on-arch'|No HIP devices available"
 )
 foreach(_refusal_test IN LISTS HIPDNN_IT_CLI_REFUSAL_TESTS)
     add_test(
