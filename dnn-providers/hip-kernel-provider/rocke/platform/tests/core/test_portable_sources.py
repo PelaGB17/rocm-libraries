@@ -21,6 +21,8 @@ _CPP = Path(__file__).resolve().parents[2] / "cpp"
 _FILES = [
     "core/lower_llvm/core.cpp",
     "instances/gfx1250/rocke_py.hpp",
+    "instances/common/rocke_py.hpp",
+    "instances/common/rocke_py_adapters.hpp",
     "instances/gfx1250/rocke_py_adapters.hpp",
     "instances/gfx1250/qwen3_qk_norm_rope.cpp",
     "instances/gfx1250/qwen3_sampler.cpp",

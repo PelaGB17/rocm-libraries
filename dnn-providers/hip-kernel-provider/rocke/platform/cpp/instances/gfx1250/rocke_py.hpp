@@ -524,7 +524,12 @@ int64_t prod(const S& xs)
 {
     int64_t out = 1;
     for(const auto& x : xs)
-        out *= static_cast<int64_t>(x);
+    {
+        /* Python's product is unbounded; a signed int64 overflow is undefined
+         * here, so it is refused like ipow's. */
+        if(rocke_mul_overflow_i64(out, static_cast<int64_t>(x), &out))
+            throw ckc::ValueError("integer product overflow");
+    }
     return out;
 }
 
