@@ -813,6 +813,7 @@ REFUSAL_COMPARED_FAMILIES = frozenset(
         "gfx950_kda_chunkwise",
         "img2col",
         "qwen3_qk_norm_rope",
+        "qwen3_sampler",
         "tensor_view_buffer",
         "transpose_bc",
     }

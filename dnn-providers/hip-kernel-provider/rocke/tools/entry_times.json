@@ -1,6 +1,10 @@
 {
   "linux": {
     "sources": {
+      "Linux x64 host CTest (GCC 13.3), qwen3_sampler safety and LDS pool 64-bit tests, 2026-12-14": [
+        "rocke_lds_pool_64bit",
+        "rocke_qwen3_sampler_safety"
+      ],
       "Linux x64 host CTest (GCC 13.3 / Clang 18.1), unsharded gfx942 kda_chunkwise safety test, 2026-12-09": [
         "rocke_gfx942_kda_chunkwise_safety"
       ],
@@ -251,6 +255,7 @@
       "rocke_ir_serialize_roundtrip": 0.04,
       "rocke_ir_types": 0.0,
       "rocke_isa_backend_targets": 0.0,
+      "rocke_lds_pool_64bit": 0.0,
       "rocke_library_attention_bias_gpu_pytest": 4.74,
       "rocke_library_attention_builds_pytest": 20.47,
       "rocke_library_attention_bwd_cpu_pytest": 110.19,
@@ -305,6 +310,7 @@
       "rocke_python_import_smoke": 0.67,
       "rocke_qk_scale_spec_validate": 0.0,
       "rocke_qwen3_qk_norm_rope_safety": 0.01,
+      "rocke_qwen3_sampler_safety": 0.0,
       "rocke_reference_common_pytest": 12.47,
       "rocke_scf_for_lowering_restores_names": 0.0,
       "rocke_scf_for_name_reuse": 0.0,

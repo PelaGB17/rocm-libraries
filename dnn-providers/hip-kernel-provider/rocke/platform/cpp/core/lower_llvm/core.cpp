@@ -1299,15 +1299,31 @@ static void
 }
 
 /* Size of one smem allocation in bytes (Python _seg_size), measured with
- * the same element width the accesses claim (rocke_i_type_bytes). */
-static int ll_smem_seg_size(const rocke_type_t* stype)
+ * the same element width the accesses claim (rocke_i_type_bytes). 64-bit: a
+ * Python int does not wrap, and a 2**30-element f32 buffer is 2**32 bytes. A
+ * size past int64 (no Python spec reaches it) returns -1 for the caller to
+ * refuse. */
+static int64_t ll_smem_seg_size(const rocke_type_t* stype)
 {
     if(!stype || !stype->elem || !stype->elem->name)
         return 0;
-    int seg = rocke_i_type_bytes(stype->elem);
+    int64_t seg = rocke_i_type_bytes(stype->elem);
     for(int d = 0; d < stype->rank; d++)
-        seg *= stype->shape[d];
+    {
+        if(__builtin_mul_overflow(seg, (int64_t)stype->shape[d], &seg))
+            return -1;
+    }
     return seg;
+}
+
+/* a + b for the LDS pool layout. Python ints do not wrap; a sum past 64 bits is
+ * refused rather than wrapped. */
+static int64_t ll_add64(rocke_lower_t* L, int64_t a, int64_t b)
+{
+    int64_t r;
+    if(__builtin_add_overflow(a, b, &r))
+        rocke_ll_fail(L, ROCKE_ERR_VALUE, "smem_layout: pool size overflows 64 bits");
+    return r;
 }
 
 /* Record, per smem global, the widest alignment any access to it claims
@@ -1440,8 +1456,8 @@ void rocke_ll_compute_smem_layout(rocke_lower_t* L)
     /* Each slot: (offset, size, last_seq). */
     typedef struct ll_slot
     {
-        int offset;
-        int size;
+        int64_t offset;
+        int64_t size;
         int last_seq;
     } ll_slot_t;
 
@@ -1451,11 +1467,11 @@ void rocke_ll_compute_smem_layout(rocke_lower_t* L)
     int num_slots = 0;
 
     /* Offset array in declaration order (parallel to smem_globals). */
-    int* offsets = (int*)rocke_arena_calloc(&L->arena, n * sizeof(int));
+    int64_t* offsets = (int64_t*)rocke_arena_calloc(&L->arena, n * sizeof(int64_t));
     if(!offsets)
         rocke_ll_fail(L, ROCKE_ERR_OOM, "smem_layout: offsets alloc");
     /* Bytes each placed allocation spans (Python _smem_sizes); 0 if dead. */
-    int* sizes = (int*)rocke_arena_calloc(&L->arena, n * sizeof(int));
+    int64_t* sizes = (int64_t*)rocke_arena_calloc(&L->arena, n * sizeof(int64_t));
     if(!sizes)
         rocke_ll_fail(L, ROCKE_ERR_OOM, "smem_layout: sizes alloc");
 
@@ -1472,7 +1488,9 @@ void rocke_ll_compute_smem_layout(rocke_lower_t* L)
         if(!intervals[gi].used)
             continue;
         const rocke_type_t* stype = L->smem_globals.data[gi].stype;
-        int seg = ll_smem_seg_size(stype);
+        int64_t seg = ll_smem_seg_size(stype);
+        if(seg < 0)
+            rocke_ll_fail(L, ROCKE_ERR_VALUE, "smem_layout: allocation size overflows 64 bits");
         sizes[gi] = seg;
         int aln = ll_smem_align(stype, access_align[gi]);
         int first_seq = intervals[gi].first_seq;
@@ -1487,12 +1505,12 @@ void rocke_ll_compute_smem_layout(rocke_lower_t* L)
 
         /* Find the best (lowest aligned-offset) free slot. */
         int best = -1;
-        int best_aligned = -1;
+        int64_t best_aligned = -1;
         for(int k = 0; excl ? 0 : (k < num_slots); k++)
         {
             if(slots[k].last_seq >= first_seq)
                 continue; /* still live, interference */
-            int aligned_off = (slots[k].offset + aln - 1) & ~(aln - 1);
+            int64_t aligned_off = (slots[k].offset + aln - 1) & ~((int64_t)aln - 1);
             /* Reusing slot k places this allocation at [aligned_off,
              * aligned_off+seg). Because it may be larger than slot k's original
              * footprint, that range can spill upward into a DIFFERENT slot that
@@ -1500,13 +1518,14 @@ void rocke_ll_compute_smem_layout(rocke_lower_t* L)
              * two simultaneously-live allocations and corrupt data. Reject any
              * candidate whose placed range overlaps a still-live slot; slots
              * already dead before first_seq are safe to overlap. */
-            int placed_end = aligned_off + seg;
+            int64_t placed_end = ll_add64(L, aligned_off, seg);
             int conflict = 0;
             for(int j = 0; j < num_slots; j++)
             {
                 if(j == k || slots[j].last_seq < first_seq)
                     continue;
-                if(aligned_off < slots[j].offset + slots[j].size && slots[j].offset < placed_end)
+                if(aligned_off < ll_add64(L, slots[j].offset, slots[j].size)
+                   && slots[j].offset < placed_end)
                 {
                     conflict = 1;
                     break;
@@ -1523,10 +1542,10 @@ void rocke_ll_compute_smem_layout(rocke_lower_t* L)
 
         if(best >= 0)
         {
-            int aligned_off = best_aligned;
+            int64_t aligned_off = best_aligned;
             offsets[gi] = aligned_off;
-            int new_size = slots[best].size;
-            int end_needed = aligned_off - slots[best].offset + seg;
+            int64_t new_size = slots[best].size;
+            int64_t end_needed = ll_add64(L, aligned_off - slots[best].offset, seg);
             if(end_needed > new_size)
                 new_size = end_needed;
             slots[best].size = new_size;
@@ -1535,14 +1554,14 @@ void rocke_ll_compute_smem_layout(rocke_lower_t* L)
         else
         {
             /* No reusable slot; open a new one at the end of the pool. */
-            int current_end = 0;
+            int64_t current_end = 0;
             for(int k = 0; k < num_slots; k++)
             {
-                int e = slots[k].offset + slots[k].size;
+                int64_t e = ll_add64(L, slots[k].offset, slots[k].size);
                 if(e > current_end)
                     current_end = e;
             }
-            int aligned_off = (current_end + aln - 1) & ~(aln - 1);
+            int64_t aligned_off = ll_add64(L, current_end, aln - 1) & ~((int64_t)aln - 1);
             offsets[gi] = aligned_off;
             slots[num_slots].offset = aligned_off;
             slots[num_slots].size = seg;
@@ -1552,14 +1571,15 @@ void rocke_ll_compute_smem_layout(rocke_lower_t* L)
     }
 
     /* Compute pool size (max slot end, rounded to 16). */
-    int pool_size = 0;
+    int64_t pool_size = 0;
     for(int k = 0; k < num_slots; k++)
     {
-        int e = slots[k].offset + slots[k].size;
+        int64_t e = ll_add64(L, slots[k].offset, slots[k].size);
         if(e > pool_size)
             pool_size = e;
     }
-    L->smem_pool_size = (pool_size + ROCKE_SMEM_POOL_ALIGN - 1) & ~(ROCKE_SMEM_POOL_ALIGN - 1);
+    L->smem_pool_size
+        = ll_add64(L, pool_size, ROCKE_SMEM_POOL_ALIGN - 1) & ~(int64_t)(ROCKE_SMEM_POOL_ALIGN - 1);
 
     /* Populate L->smem_offsets in declaration order. */
     for(size_t i = 0; i < n; i++)
@@ -1569,7 +1589,7 @@ void rocke_ll_compute_smem_layout(rocke_lower_t* L)
         if(rc != 0)
             rocke_ll_fail(L, ROCKE_ERR_OOM, "smem_layout: offsets push");
         /* Python _smem_sizes: only allocations that got a pool slot. */
-        int sz = intervals[i].used ? ll_smem_seg_size(L->smem_globals.data[i].stype) : -1;
+        int64_t sz = intervals[i].used ? ll_smem_seg_size(L->smem_globals.data[i].stype) : -1;
         rocke_vec_push(&L->arena, &L->smem_sizes, sz, rc);
         if(rc != 0)
             rocke_ll_fail(L, ROCKE_ERR_OOM, "smem_layout: sizes push");
@@ -1648,8 +1668,8 @@ static void ll_lds_aa_render(rocke_lower_t* L, rocke_strbuf_t* out)
     for(size_t i = 0; i < n; i++)
     {
         size_t gi = idx[i];
-        int lo = L->smem_offsets.data[gi];
-        int hi = lo + L->smem_sizes.data[gi];
+        int64_t lo = L->smem_offsets.data[gi];
+        int64_t hi = ll_add64(L, lo, L->smem_sizes.data[gi]);
         rocke_strbuf_append(
             out,
             rocke_arena_printf(&L->arena, "!%lld = !{", b + 1 + 2 * (long long)n + (long long)i));
@@ -1659,8 +1679,8 @@ static void ll_lds_aa_render(rocke_lower_t* L, rocke_strbuf_t* out)
             if(j == i)
                 continue;
             size_t gj = idx[j];
-            int lo2 = L->smem_offsets.data[gj];
-            int hi2 = lo2 + L->smem_sizes.data[gj];
+            int64_t lo2 = L->smem_offsets.data[gj];
+            int64_t hi2 = ll_add64(L, lo2, L->smem_sizes.data[gj]);
             if(lo2 >= hi || hi2 <= lo)
             {
                 rocke_strbuf_append(
@@ -1702,7 +1722,7 @@ const char*
         return L->smem_pool_name ? L->smem_pool_name : "";
 
     /* Find the offset for this global. */
-    int offset = 0;
+    int64_t offset = 0;
     for(size_t i = 0; i < L->smem_globals.len; i++)
     {
         if(L->smem_globals.data[i].gname && strcmp(L->smem_globals.data[i].gname, gname) == 0)
@@ -1733,10 +1753,10 @@ const char*
     (void)agg_ty; /* not needed for the byte-GEP */
     const char* base = rocke_ll_fresh(L, "smem_base");
     rocke_ll_emitf(L,
-                   "  %s = getelementptr inbounds i8, ptr addrspace(3) %s, i32 %d",
+                   "  %s = getelementptr inbounds i8, ptr addrspace(3) %s, i32 %lld",
                    base,
                    L->smem_pool_name,
-                   offset);
+                   (long long)offset);
 
     rocke_ll_smem_base_cache_t ent;
     ent.block = blk;
@@ -2069,13 +2089,26 @@ void rocke_ll_finalize(rocke_lower_t* L, rocke_strbuf_t* out)
     /* smem pool: a single unified addrspace(3) global backing all smem allocations.
      * The pool alignment bounds every segment alignment (an access claims at
      * most the pool alignment; see rocke_ll_lds_access_align). */
-    if(L->smem_globals.len > 0 && L->smem_pool_name && L->smem_pool_size > 0)
+    /* Python emits the pool global when _smem_globals is non-empty, and it clears
+     * that list only when every allocation is dead. A pool of used allocations
+     * that are all zero bytes (a block_size 0 sampler) is therefore emitted as
+     * `[0 x i8]`, so the gate is "some allocation is used", not size > 0. */
+    bool pool_has_used_alloc = false;
+    for(size_t i = 0; i < L->smem_sizes.len; i++)
+    {
+        if(L->smem_sizes.data[i] >= 0)
+        {
+            pool_has_used_alloc = true;
+            break;
+        }
+    }
+    if(L->smem_globals.len > 0 && L->smem_pool_name && pool_has_used_alloc)
     {
         rocke_strbuf_appendf(out,
                              "%s = internal unnamed_addr addrspace(3) "
-                             "global [%d x i8] poison, align %d\n",
+                             "global [%lld x i8] poison, align %d\n",
                              L->smem_pool_name,
-                             L->smem_pool_size,
+                             (long long)L->smem_pool_size,
                              ROCKE_SMEM_POOL_ALIGN);
         rocke_strbuf_append(out, "\n");
     }

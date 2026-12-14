@@ -526,3 +526,35 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/instances/qwen3_qk_norm_rope_safety.cpp")
   set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
                rocke_qwen3_qk_norm_rope_safety)
 endif()
+
+# Host-only safety test of the gfx1250 greedy sampler C++ twin: NULL arguments,
+# undersized buffers, control characters, the C int extremes and a sweep that
+# fails the Nth allocation of every C entry the twin exports.
+add_executable(rocke_qwen3_sampler_safety instances/qwen3_sampler_safety.cpp)
+target_link_libraries(rocke_qwen3_sampler_safety PRIVATE rocke_core)
+if(UNIX)
+  target_link_libraries(rocke_qwen3_sampler_safety PRIVATE m)
+endif()
+add_test(NAME rocke_qwen3_sampler_safety COMMAND rocke_qwen3_sampler_safety)
+set_tests_properties(rocke_qwen3_sampler_safety PROPERTIES LABELS "ckc;unit;host")
+rocke_cxx_test_installed_name(_rocke_installed_name rocke_qwen3_sampler_safety)
+set_target_properties(rocke_qwen3_sampler_safety
+                      PROPERTIES OUTPUT_NAME "${_rocke_installed_name}")
+install(TARGETS rocke_qwen3_sampler_safety RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
+set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
+             rocke_qwen3_sampler_safety)
+
+# The sampler's bridge test needs the rocke_engine extension, so it is a
+# build-tree entry that exists only where this build makes it (ROCKE_BUILD_PYBIND).
+# It runs under ROCKE_BACKEND=cpp, where a missing engine is a failure.
+if(ROCKE_BUILD_PYBIND AND Python3_EXECUTABLE)
+  add_test(NAME rocke_qwen3_sampler_bridge_pytest
+           COMMAND "${Python3_EXECUTABLE}" -m pytest
+                   "${CMAKE_CURRENT_SOURCE_DIR}/instances/test_qwen3_sampler_cpp_bridge.py"
+                   "${CMAKE_CURRENT_SOURCE_DIR}/instances/test_qwen3_sampler_cpp_matrix.py"
+                   -q -p no:cacheprovider)
+  set_tests_properties(rocke_qwen3_sampler_bridge_pytest
+                       PROPERTIES LABELS "ckc;python;host"
+                                  ENVIRONMENT "ROCKE_BACKEND=cpp;PYTHONPATH=${CMAKE_BINARY_DIR}/cpp/bindings"
+                                  TIMEOUT 600)
+endif()

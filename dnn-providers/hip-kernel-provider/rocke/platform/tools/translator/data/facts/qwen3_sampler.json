@@ -1,0 +1,102 @@
+{
+ "attrs": {
+  "Qwen3GreedySamplerSpec": {
+   "block_size": [
+    "int"
+   ],
+   "logits_dtype": [
+    "str"
+   ],
+   "name": [
+    "str"
+   ]
+  }
+ },
+ "built": 16,
+ "configs": 20,
+ "driver": {},
+ "emit": "qwen3_sampler_emit",
+ "funcs": {
+  "Qwen3GreedySamplerSpec.__post_init__": {
+   "args": [
+    "self"
+   ],
+   "calls": 20,
+   "params": {
+    "self": [
+     "Qwen3GreedySamplerSpec"
+    ]
+   },
+   "return": [
+    "None"
+   ],
+   "src": "678907d5216a"
+  },
+  "Qwen3GreedySamplerSpec.kernel_name": {
+   "args": [
+    "self"
+   ],
+   "calls": 16,
+   "params": {
+    "self": [
+     "Qwen3GreedySamplerSpec"
+    ]
+   },
+   "return": [
+    "str"
+   ],
+   "src": "2051192868c1"
+  },
+  "_dtype_ir": {
+   "args": [
+    "dtype"
+   ],
+   "calls": 16,
+   "params": {
+    "dtype": [
+     "str"
+    ]
+   },
+   "return": [
+    "Type"
+   ],
+   "src": "313ff5d1aabc"
+  },
+  "_require_supported": {
+   "args": [
+    "arch"
+   ],
+   "calls": 16,
+   "params": {
+    "arch": [
+     "str"
+    ]
+   },
+   "return": [
+    "tuple[bool,str]"
+   ],
+   "src": "c39e6194a34d"
+  },
+  "build_qwen3_greedy_sampler": {
+   "args": [
+    "spec",
+    "arch"
+   ],
+   "calls": 16,
+   "params": {
+    "arch": [
+     "str"
+    ],
+    "spec": [
+     "Qwen3GreedySamplerSpec"
+    ]
+   },
+   "return": [
+    "KernelDef"
+   ],
+   "src": "65389ae95fbd"
+  }
+ },
+ "rejected": 4,
+ "seconds": 0.05
+}
