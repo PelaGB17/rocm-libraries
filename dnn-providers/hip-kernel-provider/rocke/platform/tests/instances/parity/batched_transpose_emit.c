@@ -5,15 +5,15 @@
  * transpose instance parity harness. Selects one of the sampled (tile_m,
  * tile_n,vec,dtype,lds_pad,name,arch) configs by argv[1] (the config index),
  * builds rocke_batched_transpose2d_spec_t identically to the Python emitter
- * batched_transpose_emit.py, validates it with
- * rocke_batched_transpose2d_is_valid_spec, builds into a fresh IRBuilder via
+ * batched_transpose_emit.py, builds into a fresh IRBuilder via
  * rocke_build_batched_transpose2d_new (the C build entry, which inits the
  * builder with spec.kernel_name()), lowers via rocke_lower_kernel_to_llvm
  * (flavor AUTO, the config's arch) and prints the .ll to stdout so the two
  * outputs can be byte-compared.
  *
- * A rejected config prints "invalid spec: <reason>" to stdout and exits 1 on
- * both sides, so the gate compares the reject reasons byte for byte.
+ * A rejected config prints "builder error: invalid batched_transpose2d spec:
+ * <reason>" on stderr (no stdout, exit 1); the Python emitter raises the same
+ * ValueError text, so the gate compares the refusal messages byte for byte.
  *
  * Optional argv[2] = mode: "ll" (default), "ir", "verify".
  */
@@ -150,11 +150,15 @@ int main(int argc, char** argv)
         return 2;
     }
 
-    char reason[ROCKE_ERR_MSG_CAP];
+    /* The twin's validator reports into a caller-owned buffer, so a long
+     * reason (the unknown-arch list) arrives whole. The builder's own error
+     * record is a fixed ROCKE_ERR_MSG_CAP field and would cut it, so a refusal
+     * is reported from here, in the build entry's wording. */
+    char reason[1024];
     reason[0] = 0;
     if(!rocke_batched_transpose2d_is_valid_spec(&spec, arch, reason, sizeof reason))
     {
-        printf("invalid spec: %s\n", reason);
+        fprintf(stderr, "builder error: invalid batched_transpose2d spec: %s\n", reason);
         return 1;
     }
 
@@ -164,7 +168,8 @@ int main(int argc, char** argv)
     rocke_kernel_def_t* kernel = rocke_build_batched_transpose2d_new(&b, &spec, arch);
     if(!kernel)
     {
-        fprintf(stderr, "build failed: %s\n", b.err);
+        const char* m = rocke_ir_builder_error(&b);
+        fprintf(stderr, "builder error: %s\n", m ? m : "(no message)");
         rocke_ir_builder_free(&b);
         return 1;
     }
