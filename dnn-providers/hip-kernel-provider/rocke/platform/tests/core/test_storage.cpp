@@ -20,6 +20,8 @@
  *   --quantize-prescaled <qdtype> <arch> <ir|llvm>
  *       print the serialized IR or the llvm23 lowering of a kernel built with
  *       rocke_b_quantize_prescaled_f32.
+ *   --dequant-x8 <fp8|bf8> <bf16|f16> <arch> <ir|llvm>
+ *       the same for rocke_dequant_{fp8,bf8}x8_to_dtype.
  */
 #include "rocke/storage.h"
 
@@ -31,6 +33,7 @@
 #include <string>
 
 #include "rocke/error.hpp"
+#include "rocke/helper_rocke.helpers.attention.h"
 #include "rocke/helper_rocke.helpers.fp8_encoding.h"
 #include "rocke/helper_rocke.helpers.mma_io.h"
 #include "rocke/helper_rocke.helpers.quant.h"
@@ -510,6 +513,28 @@ static int print_quantize_prescaled(const char* qdtype, const char* arch, const 
     return print_kernel(&b, arch, route);
 }
 
+/* The kernel test_storage.py builds with dequant_{fp8,bf8}x8_to_dtype:
+ * Y[lane] = dequant(X[lane] as <8 x fp8 / bf8>, scale, dtype). */
+static int
+    print_dequant_x8(const char* kind, const char* dtype, const char* arch, const char* route)
+{
+    const bool bf8 = strcmp(kind, "bf8") == 0;
+    const rocke_type_t* out = strcmp(dtype, "bf16") == 0 ? rocke_bf16() : rocke_f16();
+    const rocke_type_t* in = bf8 ? rocke_bf8e5m2() : rocke_fp8e4m3();
+    rocke_ir_builder_t b;
+    CHECK(rocke_ir_builder_init(&b, "dequant_x8") == ROCKE_OK);
+    rocke_value_t* x = rocke_b_param(&b, "X", rocke_ptr_type(&b, in, "global"), NULL);
+    rocke_value_t* scale = rocke_b_param(&b, "scale", rocke_f32(), NULL);
+    rocke_value_t* y = rocke_b_param(&b, "Y", rocke_ptr_type(&b, out, "global"), NULL);
+    rocke_value_t* lane = rocke_b_thread_id_x(&b);
+    rocke_value_t* vec = rocke_b_global_load_vN(&b, x, lane, in, 8, 0);
+    rocke_value_t* result = bf8 ? rocke_dequant_bf8x8_to_dtype(&b, vec, scale, out)
+                                : rocke_dequant_fp8x8_to_dtype(&b, vec, scale, out);
+    rocke_b_global_store_vN(&b, y, lane, result, 8, 0);
+    rocke_b_ret(&b);
+    return print_kernel(&b, arch, route);
+}
+
 int main(int argc, char** argv)
 {
     if(argc == 3 && strcmp(argv[1], "--emit") == 0)
@@ -524,6 +549,8 @@ int main(int argc, char** argv)
         return print_packed_word_range(argv[2], argv[3], argv[4], argv[5]);
     if(argc == 5 && strcmp(argv[1], "--quantize-prescaled") == 0)
         return print_quantize_prescaled(argv[2], argv[3], argv[4]);
+    if(argc == 6 && strcmp(argv[1], "--dequant-x8") == 0)
+        return print_dequant_x8(argv[2], argv[3], argv[4], argv[5]);
     if(argc == 3 && strcmp(argv[1], "--parse") == 0)
     {
         rocke_ir_builder_t b;

@@ -12,9 +12,10 @@ import re
 import subprocess
 
 import pytest
-from rocke.core.ir import F32, IRBuilder, PtrType
+from rocke.core.ir import BF8E5M2, BF16, F16, F32, FP8E4M3, IRBuilder, PtrType
 from rocke.core.ir_serialize import serialize
 from rocke.core.lower_llvm import _lower_kernel_to_llvm_python
+from rocke.helpers.attention import dequant_bf8x8_to_dtype, dequant_fp8x8_to_dtype
 from rocke.helpers.quant import quant_ir_type, quantize_prescaled_f32
 from rocke.core.arch.wmma_scale import ScalePacking, scaled_matrix_layout
 from rocke.core.storage import (
@@ -435,6 +436,23 @@ def _quantize_prescaled_kernel(qdtype: str, arch: str):
     return b.kernel
 
 
+def _dequant_x8_kernel(kind: str, dtype: str, arch: str):
+    """Y[lane] = dequant_{fp8,bf8}x8_to_dtype(X[lane], scale, dtype): the twin
+    of ``rocke_storage --dequant-x8``."""
+    source = BF8E5M2 if kind == "bf8" else FP8E4M3
+    out = BF16 if dtype == "bf16" else F16
+    dequant = dequant_bf8x8_to_dtype if kind == "bf8" else dequant_fp8x8_to_dtype
+    b = IRBuilder("dequant_x8")
+    x = b.param("X", PtrType(source, "global"))
+    scale = b.param("scale", F32)
+    y = b.param("Y", PtrType(out, "global"))
+    lane = b.thread_id_x()
+    vec = b.global_load_vN(x, lane, source, 8)
+    b.global_store_vN(y, lane, dequant(b, vec, scale, out), 8)
+    b.ret()
+    return b.kernel
+
+
 def _python_text(kernel, arch: str, route: str) -> str:
     """The Python engine's serialized IR or llvm23 lowering of ``kernel``."""
     if route == "ir":
@@ -453,3 +471,13 @@ def test_native_quantize_prescaled_f32_matches(qdtype, arch, route):
     native = _native("--quantize-prescaled", qdtype, arch, route)
     assert native == _python_text(_quantize_prescaled_kernel(qdtype, arch), arch, route)
 
+
+@pytest.mark.parametrize("route", ["ir", "llvm"])
+@pytest.mark.parametrize("arch", ["gfx942", "gfx950", "gfx1250"])
+@pytest.mark.parametrize("dtype", ["bf16", "f16"])
+@pytest.mark.parametrize("kind", ["fp8", "bf8"])
+def test_native_dequant_x8_to_dtype_matches(kind, dtype, arch, route):
+    """rocke_dequant_{fp8,bf8}x8_to_dtype build the same kernel as their Python
+    twins, and it lowers to the same LLVM."""
+    native = _native("--dequant-x8", kind, dtype, arch, route)
+    assert native == _python_text(_dequant_x8_kernel(kind, dtype, arch), arch, route)
