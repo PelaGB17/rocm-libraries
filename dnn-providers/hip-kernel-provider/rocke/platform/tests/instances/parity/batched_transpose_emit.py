@@ -16,14 +16,13 @@
 #
 # Configs 9..13 are rejected: an unknown arch, an unsupported dtype, a vec
 # outside {2, 4, 8}, a non-square tile and a negative tile whose block_size
-# floors to -2. A rejected config prints "invalid spec: <reason>" to stdout and
-# exits 1 on both sides, so the gate compares the reject reasons byte for byte.
-import sys
-
+# floors to -2. Both engines refuse them from the build entry (Python raises
+# ValueError, the native emitter reports "builder error: <message>") with no
+# stdout, so the gate compares the refusal messages themselves and
+# _EXPECTED_REJECTIONS pins the reason of each.
 from rocke.instances.common.batched_transpose import (
     BatchedTranspose2DSpec,
     build_batched_transpose2d,
-    is_valid_spec,
 )
 from _emit_common import run_emit
 
@@ -84,11 +83,19 @@ def _spec(idx: int):
     raise SystemExit(f"unknown config index {idx}")
 
 
+# Configs both engines must reject, with the reason each one pins: run_diff
+# requires the regex in both engines' stderr (BOTH_REJECTED alone accepts any
+# reason, a typo included).
+_EXPECTED_REJECTIONS = {
+    9: r"invalid batched_transpose2d spec: \"unknown gfx target 'gfx000'; known: ",
+    10: r"invalid batched_transpose2d spec: unsupported dtype 'f32'",
+    11: r"invalid batched_transpose2d spec: block_size 341 not in \{64, 256, 128, 512, 1024\}",
+    12: r"invalid batched_transpose2d spec: non-square tiles not yet supported",
+    13: r"invalid batched_transpose2d spec: block_size -2 not in \{64, 256, 128, 512, 1024\}",
+}
+
+
 def _build(spec, arch="gfx950"):
-    ok, why = is_valid_spec(spec, arch)
-    if not ok:
-        sys.stdout.write(f"invalid spec: {why}\n")
-        raise SystemExit(1)
     return build_batched_transpose2d(spec, arch)
 
 
