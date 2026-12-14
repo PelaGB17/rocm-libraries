@@ -20,15 +20,13 @@
 # gfx942, a tile_m that is not a multiple of warp_m * warp_tile_m, a tile_k
 # that is not a multiple of warp_tile_k, a block_size that overrides the
 # derived value, a zero batch dim, a negative batch dim and a wave_size
-# mismatch. A rejected config prints "invalid spec: <reason>" to stdout and
-# exits 1 on both sides, so the gate compares the reject reasons byte for
-# byte.
-import sys
-
+# mismatch. Both engines refuse a rejected config from the build entry with no
+# stdout (Python raises ValueError, the native emitter reports "builder error:
+# <message>"), so the gate compares the refusal messages themselves and
+# _EXPECTED_REJECTIONS pins the reason of each.
 from rocke.instances.common.batched_contraction import (
     BatchedContractionSpec,
     build_batched_contraction,
-    is_valid_spec,
 )
 from rocke.instances.common.gemm_universal import TileSpec, TraitSpec
 from _emit_common import run_emit
@@ -178,11 +176,21 @@ def _spec(idx: int):
     raise SystemExit(f"unknown config index {idx}")
 
 
+# Configs both engines must reject, with the reason each one pins (run_diff
+# requires the regex in both engines' stderr).
+_EXPECTED_REJECTIONS = {
+    17: r"invalid batched_contraction spec for gfx000: base batched_gemm spec invalid: \"unknown gfx target 'gfx000'; known: ",
+    18: r"invalid batched_contraction spec for gfx942: base batched_gemm spec invalid: unsupported fp16 warp_tile \(32, 32, 16\) on gfx942",
+    19: r"base batched_gemm spec invalid: tile_m not divisible by warp_m \* warp_tile_m",
+    20: r"base batched_gemm spec invalid: tile_k not divisible by warp_tile_k",
+    21: r"base batched_gemm spec invalid: block_size 999 != warp_m\*warp_n\*wave_size = 256",
+    22: r"batch_shape must be all positive, got \[0, 3\]",
+    23: r"batch_shape must be all positive, got \[2, -3\]",
+    24: r"base batched_gemm spec invalid: spec wave_size 32 != gfx950 wave_size 64",
+}
+
+
 def _build(spec, arch="gfx950"):
-    ok, why = is_valid_spec(spec, arch)
-    if not ok:
-        sys.stdout.write(f"invalid spec: {why}\n")
-        raise SystemExit(1)
     return build_batched_contraction(spec, arch)
 
 

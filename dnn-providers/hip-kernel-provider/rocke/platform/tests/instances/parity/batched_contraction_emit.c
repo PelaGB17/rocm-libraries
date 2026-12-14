@@ -10,9 +10,10 @@
  * rocke_lower_kernel_to_llvm (flavor AUTO, the config's arch) and prints the
  * .ll to stdout so the two outputs can be byte-compared.
  *
- * Configs 0..16 build; configs 17..24 are rejected. A rejected config prints
- * "invalid spec: <reason>" to stdout and exits 1, exactly as the Python
- * emitter does, so the gate compares the refusal text byte for byte. The
+ * Configs 0..16 and 25..26 build; configs 17..24 are rejected. A rejected config
+ * prints "builder error: invalid batched_contraction spec for <arch>: <reason>"
+ * to stderr (no stdout) and exits 1; the Python emitter raises the same
+ * ValueError text, so the gate compares the refusal messages. The
  * validator reports into a caller-owned buffer (the builder's own error
  * record is a fixed ROCKE_ERR_MSG_CAP field and would cut a long reason).
  *
@@ -263,7 +264,10 @@ int main(int argc, char** argv)
     reason[0] = 0;
     if(!rocke_batched_contraction_is_valid_spec(&spec, arch, reason, sizeof reason))
     {
-        printf("invalid spec: %s\n", reason);
+        fprintf(stderr,
+                "builder error: invalid batched_contraction spec for %s: %s\n",
+                arch != NULL ? arch : "gfx950",
+                reason);
         rocke_batched_contraction_spec_free(&spec);
         return 1;
     }

@@ -803,6 +803,7 @@ NATIVE_REFUSAL_PREFIX = "builder error: "
 # failed:" or a status code today, so their refusals cannot be compared yet).
 REFUSAL_COMPARED_FAMILIES = frozenset(
     {
+        "batched_contraction",
         "batched_transpose",
         "buffer_atomic_fadd",
         "buffer_load_vN",
