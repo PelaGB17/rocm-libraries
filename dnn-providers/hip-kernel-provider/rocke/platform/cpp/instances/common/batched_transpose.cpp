@@ -12,8 +12,11 @@
  */
 #include "rocke/instance_batched_transpose.h"
 
+#include <limits.h>
 #include <stdio.h>
+#include <string.h>
 
+#include <new>
 #include <string>
 #include <vector>
 
@@ -29,10 +32,11 @@
 /* str(ZeroDivisionError) for an int // 0 or % 0. */
 static const char* const BT_ZERO_DIV = "integer division or modulo by zero";
 
-/* Python a // b (floor division) for b != 0. */
-static int bt_floordiv(int a, int b)
+/* Python a // b (floor division) for b != 0, on 64 bits: Python's ints do not
+ * wrap, and the product of two C ints needs 62 of them. */
+static long long bt_floordiv(long long a, long long b)
 {
-    const int q = a / b;
+    const long long q = a / b;
     return (a % b != 0 && ((a < 0) != (b < 0))) ? q - 1 : q;
 }
 
@@ -54,37 +58,89 @@ int rocke_batched_transpose2d_block_size(const rocke_batched_transpose2d_spec_t*
     {
         return 0;
     }
-    /* (tile_m * tile_n) // vec */
-    return bt_floordiv(spec->tile_m * spec->tile_n, spec->vec);
+    /* (tile_m * tile_n) // vec, exact; a quotient past a C int has no int to
+     * return, and is 0 here as for vec == 0 (is_valid_spec carries it whole). */
+    const long long bs = bt_floordiv((long long)spec->tile_m * spec->tile_n, spec->vec);
+    return (bs < INT_MIN || bs > INT_MAX) ? 0 : (int)bs;
 }
 
 /* BatchedTranspose2DSpec.kernel_name():
  *   kernel_name_join(self.name, self.dtype, f"{TM}x{TN}", f"v{vec}",
  *                    f"p{lds_pad}")
- */
-rocke_status_t rocke_batched_transpose2d_kernel_name(const rocke_batched_transpose2d_spec_t* spec,
-                                                     char* out,
-                                                     size_t out_cap)
+ * The empty parts are dropped, so are a NULL name (Python's None) and a NULL
+ * dtype, and every "/" becomes "_". The name is built in a std::string, so no
+ * length limit applies to it (Python has none). May throw std::bad_alloc. */
+static std::string bt_kernel_name(const rocke_batched_transpose2d_spec_t* spec)
 {
     char tile_part[32];
     char vec_part[16];
     char pad_part[16];
+    snprintf(tile_part, sizeof(tile_part), "%dx%d", spec->tile_m, spec->tile_n);
+    snprintf(vec_part, sizeof(vec_part), "v%d", spec->vec);
+    snprintf(pad_part, sizeof(pad_part), "p%d", spec->lds_pad);
+    const char* parts[5] = {spec->name, spec->dtype, tile_part, vec_part, pad_part};
+    std::string out;
+    for(const char* p : parts)
+    {
+        if(p == NULL || p[0] == '\0')
+        {
+            continue;
+        }
+        if(!out.empty())
+        {
+            out += '_';
+        }
+        out += p;
+    }
+    for(char& c : out)
+    {
+        if(c == '/')
+        {
+            c = '_';
+        }
+    }
+    return out;
+}
 
+rocke_status_t rocke_batched_transpose2d_kernel_name(const rocke_batched_transpose2d_spec_t* spec,
+                                                     char* out,
+                                                     size_t out_cap)
+{
+    if(out != NULL && out_cap > 0)
+    {
+        out[0] = '\0';
+    }
     if(spec == NULL || out == NULL)
     {
         return ROCKE_ERR_VALUE;
     }
-    snprintf(tile_part, sizeof(tile_part), "%dx%d", spec->tile_m, spec->tile_n);
-    snprintf(vec_part, sizeof(vec_part), "v%d", spec->vec);
-    snprintf(pad_part, sizeof(pad_part), "p%d", spec->lds_pad);
-    const char* parts[4] = {spec->dtype, tile_part, vec_part, pad_part};
-    return rocke_kernel_name_join(spec->name, parts, 4, NULL, NULL, 0, out, out_cap, NULL);
+    try
+    {
+        const std::string name = bt_kernel_name(spec);
+        if(name.size() + 1 > out_cap)
+        {
+            return ROCKE_ERR_VALUE;
+        }
+        memcpy(out, name.c_str(), name.size() + 1);
+        return ROCKE_OK;
+    }
+    catch(const std::bad_alloc&)
+    {
+        return ROCKE_ERR_OOM;
+    }
+    catch(...)
+    {
+        return ROCKE_ERR_VALUE;
+    }
 }
 
 /* is_valid_spec(spec, arch). ArchTarget.from_gfx's KeyError is the C lookup
  * returning NULL, and str(e) is rocke_set_unknown_arch_reason. The Python
  * evaluates spec.block_size before validate_io, so vec == 0 raises
- * ZeroDivisionError there; here it is a reject with that error's text. */
+ * ZeroDivisionError there; here it is a reject with that error's text. The
+ * arithmetic is Python's, on 64 bits: block_size and the LDS size of a spec
+ * with huge tiles are numbers a reject reason quotes whole. A NULL dtype is
+ * Python's None. */
 bool rocke_batched_transpose2d_is_valid_spec(const rocke_batched_transpose2d_spec_t* spec,
                                              const char* arch,
                                              char* reason,
@@ -92,7 +148,6 @@ bool rocke_batched_transpose2d_is_valid_spec(const rocke_batched_transpose2d_spe
 {
     rocke_io_spec_rule_t rule;
     const char* why = NULL;
-    char buf[160];
 
     if(spec == NULL)
     {
@@ -114,9 +169,17 @@ bool rocke_batched_transpose2d_is_valid_spec(const rocke_batched_transpose2d_spe
         rocke_spec_set_reason(reason, reason_cap, BT_ZERO_DIV);
         return false;
     }
+    if(spec->dtype == NULL)
+    {
+        rocke_spec_set_reason(reason, reason_cap, "unsupported dtype None");
+        return false;
+    }
 
-    const int block_size = rocke_batched_transpose2d_block_size(spec);
-    rocke_io_spec_rule_init(&rule, spec->dtype, block_size, spec->vec);
+    const long long block_size64 = bt_floordiv((long long)spec->tile_m * spec->tile_n, spec->vec);
+    const bool bs_is_int = block_size64 >= INT_MIN && block_size64 <= INT_MAX;
+    /* validate_io takes an int. A block_size past one is in none of its allowed
+     * sets: 1 stands in (also in none), and its text gets the number back. */
+    rocke_io_spec_rule_init(&rule, spec->dtype, bs_is_int ? (int)block_size64 : 1, spec->vec);
     /* validate_io formats its reject reason into a scratch arena; without one
      * it can only return a static fallback that differs from the Python. */
     rocke_arena_t arena;
@@ -128,13 +191,27 @@ bool rocke_batched_transpose2d_is_valid_spec(const rocke_batched_transpose2d_spe
     const bool io_ok = rocke_validate_io(&arena, &rule, &why) != 0;
     if(!io_ok)
     {
-        rocke_spec_set_reason(reason, reason_cap, why != NULL ? why : "invalid io");
+        static const char placeholder[] = "block_size 1 not in ";
+        if(!bs_is_int && why != NULL && strncmp(why, placeholder, sizeof(placeholder) - 1) == 0)
+        {
+            rocke_spec_set_reasonf(reason,
+                                   reason_cap,
+                                   "block_size %lld not in %s",
+                                   block_size64,
+                                   why + sizeof(placeholder) - 1);
+        }
+        else
+        {
+            rocke_spec_set_reason(reason, reason_cap, why != NULL ? why : "invalid io");
+        }
     }
     rocke_arena_destroy(&arena);
     if(!io_ok)
     {
         return false;
     }
+    /* From here block_size is one of validate_io's allowed sizes (an int). */
+    const int block_size = (int)block_size64;
     if((spec->tile_m != 16 && spec->tile_m != 32 && spec->tile_m != 64)
        || (spec->tile_n != 16 && spec->tile_n != 32 && spec->tile_n != 64))
     {
@@ -154,26 +231,26 @@ bool rocke_batched_transpose2d_is_valid_spec(const rocke_batched_transpose2d_spe
     const int max_threads = rocke_arch_max_threads_per_block(target);
     if(block_size > max_threads)
     {
-        snprintf(buf,
-                 sizeof(buf),
-                 "block_size %d > %d hardware cap on %s",
-                 block_size,
-                 max_threads,
-                 arch);
-        rocke_spec_set_reason(reason, reason_cap, buf);
+        rocke_spec_set_reasonf(reason,
+                               reason_cap,
+                               "block_size %d > %d hardware cap on %s",
+                               block_size,
+                               max_threads,
+                               arch);
         return false;
     }
-    /* LDS staging buffer: [tile_m, tile_n + lds_pad] half-words (2 bytes). */
-    const long lds_bytes = (long)spec->tile_m * (long)(spec->tile_n + spec->lds_pad) * 2L;
-    if(!rocke_arch_fits_lds(target, lds_bytes))
+    /* LDS staging buffer: [tile_m, tile_n + lds_pad] half-words (2 bytes). On
+     * 64 bits: lds_pad is any C int. ArchTarget.fits_lds is bytes <= capacity. */
+    const long long lds_bytes
+        = (long long)spec->tile_m * ((long long)spec->tile_n + spec->lds_pad) * 2LL;
+    if(lds_bytes > (long long)target->lds_capacity_bytes)
     {
-        snprintf(buf,
-                 sizeof(buf),
-                 "LDS staging %ld > %d cap on %s",
-                 lds_bytes,
-                 target->lds_capacity_bytes,
-                 arch);
-        rocke_spec_set_reason(reason, reason_cap, buf);
+        rocke_spec_set_reasonf(reason,
+                               reason_cap,
+                               "LDS staging %lld > %d cap on %s",
+                               lds_bytes,
+                               target->lds_capacity_bytes,
+                               arch);
         return false;
     }
     rocke_spec_set_reason(reason, reason_cap, "ok");
@@ -201,12 +278,13 @@ static rocke_kernel_def_t*
     bt_build(rocke_ir_builder_t* b, const rocke_batched_transpose2d_spec_t* spec, const char* arch)
 {
     char why[512];
-    if(spec->vec == 0)
-    {
-        throw ckc::ValueError(BT_ZERO_DIV);
-    }
     if(!rocke_batched_transpose2d_is_valid_spec(spec, arch, why, sizeof(why)))
     {
+        /* The Python's ZeroDivisionError is not wrapped in the ValueError. */
+        if(strcmp(why, BT_ZERO_DIV) == 0)
+        {
+            throw ckc::ValueError(BT_ZERO_DIV);
+        }
         throw ckc::ValueError(std::string("invalid batched_transpose2d spec: ") + why);
     }
 
@@ -336,17 +414,42 @@ static rocke_kernel_def_t*
     return b->kernel;
 }
 
+/* NULL `b` is refused. Any other refusal initialises `b` (so the caller can
+ * read its error and free it) and returns NULL with its sticky error set. The
+ * kernel name is not length-limited. */
 rocke_kernel_def_t* rocke_build_batched_transpose2d_new(
     rocke_ir_builder_t* b, const rocke_batched_transpose2d_spec_t* spec, const char* arch)
 {
-    char name[256];
-    if(b == NULL || spec == NULL)
+    if(b == NULL)
     {
         return NULL;
     }
-    if(rocke_batched_transpose2d_kernel_name(spec, name, sizeof(name)) != ROCKE_OK
-       || rocke_ir_builder_init(b, name) != ROCKE_OK)
+    std::string name;
+    const char* refusal = NULL;
+    rocke_status_t refusal_code = ROCKE_ERR_VALUE;
+    if(spec == NULL)
     {
+        refusal = "NULL spec";
+    }
+    else
+    {
+        try
+        {
+            name = bt_kernel_name(spec);
+        }
+        catch(...)
+        {
+            refusal = "out of memory";
+            refusal_code = ROCKE_ERR_OOM;
+        }
+    }
+    if(rocke_ir_builder_init(b, refusal != NULL ? "" : name.c_str()) != ROCKE_OK)
+    {
+        return NULL;
+    }
+    if(refusal != NULL)
+    {
+        rocke_i_set_err_msg(b, refusal_code, refusal);
         return NULL;
     }
     return ckc::guard_builder(b, [&]() -> rocke_kernel_def_t* { return bt_build(b, spec, arch); });
