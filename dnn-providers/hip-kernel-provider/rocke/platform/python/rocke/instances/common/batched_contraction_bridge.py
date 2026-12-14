@@ -317,7 +317,9 @@ def _default(cls, field: str) -> object:
     return _NO_DEFAULT
 
 
-def _carried_spec(spec: BatchedContractionSpec) -> Tuple[BatchedContractionSpec, List[str]]:
+def _carried_spec(
+    spec: BatchedContractionSpec,
+) -> Tuple[BatchedContractionSpec, List[str]]:
     """``(carried spec, fields replaced by their default)``: the strict spec the
     Python objects of ``spec`` stand for. A field whose value cannot be carried
     is replaced by its default when it has one: whether that is harmless (the
@@ -353,7 +355,9 @@ def _carried_spec(spec: BatchedContractionSpec) -> Tuple[BatchedContractionSpec,
         )
     for k in _TRAIT_BOOL_FIELDS:
         t[k] = carry(
-            f"trait.{k}", lambda k=k: bool(getattr(spec.trait, k)), _default(TraitSpec, k)
+            f"trait.{k}",
+            lambda k=k: bool(getattr(spec.trait, k)),
+            _default(TraitSpec, k),
         )
     for k in _TRAIT_INT_FIELDS:
         t[k] = carry(
@@ -382,7 +386,8 @@ def _carried_spec(spec: BatchedContractionSpec) -> Tuple[BatchedContractionSpec,
             "a single-use iterator has no stable value (Python's own calls consume it)",
         )
     shape = tuple(
-        _to_c_int(f"batch_shape[{i}]", d, _C_INT) for i, d in enumerate(spec.batch_shape)
+        _to_c_int(f"batch_shape[{i}]", d, _C_INT)
+        for i, d in enumerate(spec.batch_shape)
     )
     if not _batch_product_ok(shape):
         raise _not_carried(
@@ -601,9 +606,7 @@ def batched_contraction_is_valid(
                 # cannot hold, and carrying them would give the verdict of a
                 # different spec.
                 return verdict
-            args = _carry_proven(
-                spec, arch, verdict, is_valid_spec, "validity verdict"
-            )
+            args = _carry_proven(spec, arch, verdict, is_valid_spec, "validity verdict")
         ok, why = import_engine().batched_contraction_is_valid(*args)
         return bool(ok), why
 

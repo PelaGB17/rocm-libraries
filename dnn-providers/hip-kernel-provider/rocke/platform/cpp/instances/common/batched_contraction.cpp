@@ -66,7 +66,7 @@ rocke_batched_gemm_spec_t
      * kernel_name reads depends on it), so a count outside a C int saturates
      * instead of wrapping to a wrong or negative value; the launch grid, which
      * does carry the count, refuses it (rocke_batched_contraction_grid). */
-    const int batch_size_5 = batch_count_4 > (int64_t)INT_MAX ? INT_MAX
+    const int batch_size_5 = batch_count_4 > (int64_t)INT_MAX   ? INT_MAX
                              : batch_count_4 < (int64_t)INT_MIN ? INT_MIN
                                                                 : (int)batch_count_4;
     return rocke_batched_gemm_spec_t{.name = py::keep(prefix),

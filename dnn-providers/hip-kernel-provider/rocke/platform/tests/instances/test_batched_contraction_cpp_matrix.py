@@ -140,7 +140,9 @@ def _routed(op, field, value, mode):
         return batched_contraction_grid_routed(spec, m, n, backend=mode)
     if op == "ll":
         return lower_batched_contraction(spec, arch=arch, backend=mode).llvm_text
-    return lower_batched_contraction(spec, arch=arch, backend=mode, want_ir=True).ir_text
+    return lower_batched_contraction(
+        spec, arch=arch, backend=mode, want_ir=True
+    ).ir_text
 
 
 def _direct(op, field, value):
@@ -164,9 +166,13 @@ _RANGES = {f"tile.{k}": bridge._DIM for k in bridge._TILE_INT_FIELDS}
 _RANGES.update({"wave_size": bridge._DIM, "block_size": bridge._BLOCK})
 _RANGES.update({f"trait.{k}": bridge._TRAIT_INT for k in TRAIT_INTS})
 _RANGES.update({f"trait.{k}": bridge._trait_range(k) for k in TRAIT_OPT_INTS})
-_RANGES.update({"batch_shape[0]": bridge._C_INT, "grid.m": bridge._MN, "grid.n": bridge._MN})
+_RANGES.update(
+    {"batch_shape[0]": bridge._C_INT, "grid.m": bridge._MN, "grid.n": bridge._MN}
+)
 _STR_FIELDS = {"name", "arch"} | {f"trait.{k}" for k in TRAIT_STRS}
-_BOOL_FIELDS = {f"trait.{k}" for k in TRAIT_BOOLS} | {f"trait.{k}" for k in TRAIT_OPT_BOOLS}
+_BOOL_FIELDS = {f"trait.{k}" for k in TRAIT_BOOLS} | {
+    f"trait.{k}" for k in TRAIT_OPT_BOOLS
+}
 
 
 def _field_default(field):
@@ -203,7 +209,9 @@ def _stand_ins(field, value):
     elif field == "batch_shape":
         if not isinstance(value, Iterator):
             try:
-                dims = tuple(int(d) for d in value if isinstance(d, (bool, int, Real, Decimal)))
+                dims = tuple(
+                    int(d) for d in value if isinstance(d, (bool, int, Real, Decimal))
+                )
                 shape = tuple(value)
             except Exception:  # noqa: BLE001
                 dims, shape = (), ()
@@ -234,6 +242,7 @@ def _carriable(op_fn, op, field, value, py):
         if _same(py, _run(lambda: op_fn(op, field, cand))):
             return True
     return False
+
 
 def _reason_class(msg):
     for key, text in (
@@ -267,6 +276,7 @@ def _check(case, op, route, oracle_fn, oracle_py, truth, other, seen):
         return
     assert _same(truth, other), (case_id(case), op, route, truth, other)
 
+
 @pytest.mark.parametrize("case", MATRIX, ids=case_id)
 def test_native_outcome_equals_python(case):
     field, _label, value = case
@@ -294,6 +304,7 @@ def test_native_outcome_equals_python(case):
         if op in DIRECT_OPS:
             d = _run(lambda: _direct(op, field, value))
             _check(case, op, "direct", _python, py, py, d, seen)
+
 
 def test_z_extent_is_the_only_grid_refusal_of_a_valid_spec():
     """The launch grid's z extent is the flattened batch count; one past a C int

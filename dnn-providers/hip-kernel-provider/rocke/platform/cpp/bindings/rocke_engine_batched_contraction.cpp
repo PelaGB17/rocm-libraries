@@ -92,7 +92,8 @@ constexpr int kMaxElemBytes = 1024; // ab_load_elem_bytes: 1..kMaxElemBytes
 int read_int(const std::string& key, py::handle v, int lo, int hi)
 {
     if(!PyLong_Check(v.ptr()) || PyBool_Check(v.ptr()))
-        throw py::type_error(key + " must be an int, not " + std::string(Py_TYPE(v.ptr())->tp_name));
+        throw py::type_error(key + " must be an int, not "
+                             + std::string(Py_TYPE(v.ptr())->tp_name));
     int overflow = 0;
     const long long n = PyLong_AsLongLongAndOverflow(v.ptr(), &overflow);
     if(n == -1 && PyErr_Occurred())
@@ -121,8 +122,7 @@ bool read_bool(const std::string& key, py::handle v)
 bool read_str(const std::string& key, py::handle v, std::string& out)
 {
     if(!PyUnicode_Check(v.ptr()))
-        throw py::type_error(key + " must be a str, not "
-                             + std::string(Py_TYPE(v.ptr())->tp_name));
+        throw py::type_error(key + " must be a str, not " + std::string(Py_TYPE(v.ptr())->tp_name));
     Py_ssize_t n = 0;
     const char* p = PyUnicode_AsUTF8AndSize(v.ptr(), &n);
     if(p == nullptr)
@@ -185,7 +185,8 @@ struct Spec
         return py::reinterpret_borrow<py::object>(v);
     }
 
-    static void check_keys(const py::dict& d, std::initializer_list<const char*> known, const char* what)
+    static void
+        check_keys(const py::dict& d, std::initializer_list<const char*> known, const char* what)
     {
         size_t recognized = 0;
         for(const char* k : known)
@@ -336,7 +337,8 @@ struct Spec
         std::vector<int> dims;
         dims.reserve(seq.size());
         for(size_t i = 0; i < seq.size(); ++i)
-            dims.push_back(read_int("batch_shape[" + std::to_string(i) + "]", seq[i], INT32_MIN, INT32_MAX));
+            dims.push_back(
+                read_int("batch_shape[" + std::to_string(i) + "]", seq[i], INT32_MIN, INT32_MAX));
         /* The twin multiplies the dims in 64 bits where Python's product is
          * unbounded. */
         __int128 mag = 1;
@@ -361,8 +363,9 @@ struct Spec
 
     explicit Spec(const py::dict& d)
     {
-        check_keys(
-            d, {"tile", "batch_shape", "trait", "wave_size", "block_size", "name"}, "BatchedContractionSpec");
+        check_keys(d,
+                   {"tile", "batch_shape", "trait", "wave_size", "block_size", "name"},
+                   "BatchedContractionSpec");
         if(auto v = get(d, "tile"))
             read_tile(v);
         if(auto v = get(d, "batch_shape"))
@@ -459,10 +462,11 @@ std::string serialize_ir(const py::dict& d, const py::object& arch)
 
 std::vector<std::string> verify(const py::dict& d, const py::object& arch)
 {
-    return with_kernel(d,
-                       arch,
-                       "rocke_engine.batched_contraction_verify",
-                       [&](rocke_kernel_def_t* k, const char*) { return rocke_bind::verify_kernel(k); });
+    return with_kernel(
+        d,
+        arch,
+        "rocke_engine.batched_contraction_verify",
+        [&](rocke_kernel_def_t* k, const char*) { return rocke_bind::verify_kernel(k); });
 }
 
 py::tuple is_valid(const py::dict& d, const py::object& arch_arg)

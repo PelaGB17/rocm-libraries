@@ -443,10 +443,10 @@ def _build_matrix():
 
 MATRIX = _build_matrix()
 
+
 # The case's field and label, as a pytest id.
 def case_id(case):
     return f"{case[0]}::{case[1]}"
-
 
 
 def make_spec(field: str, value):
@@ -474,6 +474,7 @@ def make_spec(field: str, value):
         n = value
     else:
         top[field] = value
-    spec = BatchedContractionSpec(tile=TileSpec(**tile), trait=TraitSpec(**trait), **top)
+    spec = BatchedContractionSpec(
+        tile=TileSpec(**tile), trait=TraitSpec(**trait), **top
+    )
     return spec, arch, m, n
-

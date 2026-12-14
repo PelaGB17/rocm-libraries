@@ -32,7 +32,8 @@
 
 /* Python: _tile(m, n, k, wm, wn, wtm, wtn, wtk) -> TileSpec(...) with every
  * other field at its dataclass default. */
-static rocke_gemm_tile_spec_t make_tile(int m, int n, int k, int wm, int wn, int wtm, int wtn, int wtk)
+static rocke_gemm_tile_spec_t
+    make_tile(int m, int n, int k, int wm, int wn, int wtm, int wtn, int wtk)
 {
     rocke_gemm_tile_spec_t t = rocke_gemm_universal_spec_default().tile;
     t.tile_m = m;

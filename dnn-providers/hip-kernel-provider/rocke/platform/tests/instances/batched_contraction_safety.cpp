@@ -180,9 +180,7 @@ rocke_batched_contraction_spec_t make_spec()
 }
 
 // A spec with the given batch dims (borrowed: not freed through the struct).
-rocke_batched_contraction_spec_t with_shape(rocke_batched_contraction_spec_t s,
-                                            int* dims,
-                                            int n)
+rocke_batched_contraction_spec_t with_shape(rocke_batched_contraction_spec_t s, int* dims, int n)
 {
     s.batch_shape = dims;
     s.n_batch_shape = n;
@@ -250,8 +248,7 @@ bool test_null_arguments()
                 "to_batched_spec carries the name tag, the batch count and the block size");
 
     // kernel_name.
-    ok &= check(rocke_batched_contraction_spec_kernel_name(nullptr, name, sizeof(name))
-                    != ROCKE_OK,
+    ok &= check(rocke_batched_contraction_spec_kernel_name(nullptr, name, sizeof(name)) != ROCKE_OK,
                 "kernel_name NULL spec");
     ok &= check(rocke_batched_contraction_spec_kernel_name(&spec, nullptr, 0) != ROCKE_OK,
                 "kernel_name NULL out");
@@ -276,8 +273,9 @@ bool test_null_arguments()
     ok &= check(rocke_batched_contraction_is_valid_spec(&spec, nullptr, reason, sizeof(reason))
                     && std::strcmp(reason, "ok") == 0,
                 "validate NULL arch");
-    ok &= check(rocke_batched_contraction_is_valid_spec(&null_name, "gfx950", reason, sizeof(reason)),
-                "validate NULL name (Python None) accepted");
+    ok &= check(
+        rocke_batched_contraction_is_valid_spec(&null_name, "gfx950", reason, sizeof(reason)),
+        "validate NULL name (Python None) accepted");
     reason[0] = '\0';
     ok &= check(!rocke_batched_contraction_is_valid_spec(&spec, "gfx000", reason, 4)
                     && std::strlen(reason) == 3,
@@ -309,8 +307,10 @@ bool test_null_arguments()
                 "build NULL builder and spec");
     rocke_ir_builder_t b;
     std::memset(&b, 0x5a, sizeof(b)); // garbage: the entry must initialise it
-    ok &= check_builder_refusal(
-        b, rocke_build_batched_contraction_new(&b, nullptr, "gfx950"), "build NULL spec", "NULL spec");
+    ok &= check_builder_refusal(b,
+                                rocke_build_batched_contraction_new(&b, nullptr, "gfx950"),
+                                "build NULL spec",
+                                "NULL spec");
     // NULL arch is the Python default (gfx950); NULL name is None.
     ok &= build_ok(b, rocke_build_batched_contraction_new(&b, &spec, nullptr), "build NULL arch");
     ok &= build_ok(
@@ -367,9 +367,10 @@ bool test_values_and_refusals()
     ok &= check(!rocke_batched_contraction_is_valid_spec(&bad, "gfx950", reason, sizeof(reason))
                     && std::strcmp(reason, "batch_shape must be all positive, got [2, -3]") == 0,
                 "negative batch dim refused");
-    ok &= check(!rocke_batched_contraction_is_valid_spec(&spec, "gfx942", reason, sizeof(reason))
-                    && contains(reason, "base batched_gemm spec invalid: unsupported fp16 warp_tile"),
-                "the 32x32x16 atom is refused on gfx942");
+    ok &= check(
+        !rocke_batched_contraction_is_valid_spec(&spec, "gfx942", reason, sizeof(reason))
+            && contains(reason, "base batched_gemm spec invalid: unsupported fp16 warp_tile"),
+        "the 32x32x16 atom is refused on gfx942");
     auto s = spec;
     s.wave_size = 32;
     ok &= check(!rocke_batched_contraction_is_valid_spec(&s, "gfx950", reason, sizeof(reason))
@@ -393,8 +394,7 @@ bool test_values_and_refusals()
     s.trait.direct_to_lds = true;
     s.tile.tile_k = 4;
     s.tile.warp_tile_k = 4;
-    ok &= check(!rocke_build_batched_contraction_new(&b, &s, "gfx950")
-                    && !rocke_ir_builder_ok(&b)
+    ok &= check(!rocke_build_batched_contraction_new(&b, &s, "gfx950") && !rocke_ir_builder_ok(&b)
                     && rocke_ir_builder_error(&b)[0] != '\0',
                 "a refused direct_to_lds build reports a reason");
     rocke_ir_builder_free(&b);
@@ -423,7 +423,8 @@ bool test_values_and_refusals()
     ok &= check(!rocke_batched_contraction_grid(&huge, 100, 200, grid, reason, sizeof(reason))
                     && std::strcmp(reason, "result does not fit in C int") == 0,
                 "grid past a C int refused");
-    ok &= build_ok(b, rocke_build_batched_contraction_new(&b, &huge, "gfx950"), "huge batch builds");
+    ok &= build_ok(
+        b, rocke_build_batched_contraction_new(&b, &huge, "gfx950"), "huge batch builds");
 
     // Output buffers: undersized fails with ROCKE_ERR_VALUE, never truncates.
     char tiny[8];
@@ -448,8 +449,9 @@ bool test_values_and_refusals()
     s.name = huge_name.c_str();
     static char big[16384];
     ok &= check(rocke_batched_contraction_spec_kernel_name(&s, big, sizeof(big)) == ROCKE_OK
-                    && std::strlen(big) == 5000 + std::strlen(kDefaultName)
-                                               - std::strlen("rocke_batched_contraction"),
+                    && std::strlen(big)
+                           == 5000 + std::strlen(kDefaultName)
+                                  - std::strlen("rocke_batched_contraction"),
                 "kernel_name long prefix");
     ok &= build_ok(b, rocke_build_batched_contraction_new(&b, &s, "gfx950"), "long name build");
     const std::string long_pipe(5000, 'p');
@@ -619,10 +621,9 @@ bool test_allocation_failures()
         },
         [&](bool v) { return !v && reason[0] != '\0'; },
         [&](bool v) {
-            return check(!v
-                             && std::strcmp(reason, "batch_shape must be all positive, got [0, 3]")
-                                    == 0,
-                         "validate refusal text");
+            return check(
+                !v && std::strcmp(reason, "batch_shape must be all positive, got [0, 3]") == 0,
+                "validate refusal text");
         });
     ok &= sweep_allocation_failures(
         "is_valid_spec unknown arch",
@@ -655,8 +656,8 @@ bool test_allocation_failures()
         true,
         [&]() {
             reason[0] = '\0';
-            const bool v = rocke_batched_contraction_grid(
-                &spec, 100, 200, grid_out, reason, sizeof(reason));
+            const bool v
+                = rocke_batched_contraction_grid(&spec, 100, 200, grid_out, reason, sizeof(reason));
             disarm();
             return v;
         },

@@ -230,7 +230,9 @@ def test_host_side_entries_route_through_the_twin(index, engine_calls):
         assert batched_contraction_grid_routed(
             spec, 100, 200, backend=mode
         ) == batched_contraction_grid(spec, 100, 200)
-        assert len(engine_calls) >= before + 3, f"the twin was not selected under {mode}"
+        assert (
+            len(engine_calls) >= before + 3
+        ), f"the twin was not selected under {mode}"
     before = len(engine_calls)
     assert batched_contraction_kernel_name(spec, backend="python") == spec.kernel_name()
     assert batched_contraction_is_valid(spec, arch, backend="python") == is_valid_spec(
@@ -293,7 +295,9 @@ def test_unknown_arch_reason_is_carried_whole():
     expected = _python_error(lambda: build_batched_contraction(spec, "gfx000"))
     assert len(str(expected)) > 255
     fields = batched_contraction_spec_to_dict(spec)
-    got = _python_error(lambda: native.batched_contraction_serialize_ir(fields, "gfx000"))
+    got = _python_error(
+        lambda: native.batched_contraction_serialize_ir(fields, "gfx000")
+    )
     _same_error(got, expected)
     assert str(got).endswith('Add a row to arch_specs.json."')
     got = _python_error(
@@ -413,12 +417,16 @@ def test_trait_strings_of_any_length(field, engine_calls):
 def test_batch_shapes_sweep(engine_calls):
     for shape in [(), (1,), (4,), (3, 2), (2, 3, 2), (1, 1, 1, 1), (8, 4, 2), [2, 3]]:
         spec = _spec(batch_shape=shape)
-        assert batched_contraction_kernel_name(spec, backend="both") == spec.kernel_name()
+        assert (
+            batched_contraction_kernel_name(spec, backend="both") == spec.kernel_name()
+        )
         assert batched_contraction_grid_routed(
             spec, 100, 200, backend="both"
         ) == batched_contraction_grid(spec, 100, 200)
         py = serialize(build_batched_contraction(spec, "gfx950"))
-        got = lower_batched_contraction(spec, arch="gfx950", backend="cpp", want_ir=True)
+        got = lower_batched_contraction(
+            spec, arch="gfx950", backend="cpp", want_ir=True
+        )
         assert got.ir_text == py
 
 
@@ -500,7 +508,11 @@ def batched_contraction_is_valid_or_error(spec, mode):
 
 
 def test_ctor_errors_never_reach_the_router():
-    for kwargs in (dict(wave_size=None), dict(wave_size="x"), dict(wave_size=float("nan"))):
+    for kwargs in (
+        dict(wave_size=None),
+        dict(wave_size="x"),
+        dict(wave_size=float("nan")),
+    ):
         with pytest.raises((TypeError, ValueError)):
             _spec(**kwargs)
 
@@ -514,7 +526,9 @@ def test_batch_dims_that_are_part_of_the_name(dims):
     spec = _spec(batch_shape=dims)
     py = _outcome(lambda: serialize(build_batched_contraction(spec, "gfx950")))
     got = _outcome(
-        lambda: lower_batched_contraction(spec, arch="gfx950", backend="cpp", want_ir=True).ir_text
+        lambda: lower_batched_contraction(
+            spec, arch="gfx950", backend="cpp", want_ir=True
+        ).ir_text
     )
     if py[0] == "err":
         assert got == py
@@ -542,7 +556,11 @@ def test_a_launch_grid_past_a_c_int_is_not_carried():
         ({"tile": {"tile_m": 64.0}}, TypeError, "tile.tile_m must be an int"),
         ({"tile": {"tile_m": True}}, TypeError, "tile.tile_m must be an int"),
         ({"tile": {"tile_m": 2**31}}, TypeError, "does not fit a C int"),
-        ({"tile": {"tile_m": 5000}}, NotImplementedError, "range the C++ engine is held"),
+        (
+            {"tile": {"tile_m": 5000}},
+            NotImplementedError,
+            "range the C++ engine is held",
+        ),
         ({"tile": {"warp_m": 0}}, NotImplementedError, "tile.warp_m=0 is outside"),
         ({"trait": {"pad_m": 1}}, TypeError, "trait.pad_m must be a bool"),
         ({"trait": {"pipeline": 1}}, TypeError, "trait.pipeline must be a str"),
@@ -586,7 +604,9 @@ def test_a_zero_warp_count_is_python_s_zero_division_not_a_crash():
             expected,
         )
     _same_error(
-        _python_error(lambda: batched_contraction_is_valid(spec, "gfx950", backend="cpp")),
+        _python_error(
+            lambda: batched_contraction_is_valid(spec, "gfx950", backend="cpp")
+        ),
         _python_error(lambda: is_valid_spec(spec, "gfx950")),
     )
 
@@ -667,7 +687,9 @@ def test_missing_engine_fails_under_cpp(monkeypatch):
     with pytest.raises(BackendError):
         batched_contraction_kernel_name(spec, backend="cpp")
     # python never needs it
-    assert lower_batched_contraction(spec, arch=arch, backend="python").backend == "python"
+    assert (
+        lower_batched_contraction(spec, arch=arch, backend="python").backend == "python"
+    )
 
 
 def test_the_engine_under_test_is_importable_and_named():

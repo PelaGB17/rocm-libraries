@@ -105,7 +105,9 @@ def test_reject_reason(spec, arch, reason):
 
 
 def test_unknown_arch_reason_is_key_error_text():
-    ok, why = is_valid_spec(BatchedContractionSpec(tile=_T64, batch_shape=(2,)), "gfx000")
+    ok, why = is_valid_spec(
+        BatchedContractionSpec(tile=_T64, batch_shape=(2,)), "gfx000"
+    )
     assert not ok
     assert why.startswith(
         "base batched_gemm spec invalid: \"unknown gfx target 'gfx000'; known: ["
@@ -116,8 +118,10 @@ def test_batch_count_is_the_product_and_names_the_kernel():
     spec = BatchedContractionSpec(tile=_T64, batch_shape=(2, 3, 2), name="bc")
     assert spec.batch_count == 12
     assert spec.kernel_name().startswith("bc_b2x3x2_")
-    assert BatchedContractionSpec(tile=_T64).kernel_name().startswith(
-        "rocke_batched_contraction_bscalar_"
+    assert (
+        BatchedContractionSpec(tile=_T64)
+        .kernel_name()
+        .startswith("rocke_batched_contraction_bscalar_")
     )
     assert BatchedContractionSpec(tile=_T64).batch_count == 1
 
