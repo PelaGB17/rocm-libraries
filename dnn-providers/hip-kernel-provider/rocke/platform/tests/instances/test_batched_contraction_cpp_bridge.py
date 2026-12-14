@@ -88,9 +88,11 @@ from rocke.instances.common.batched_contraction import (
     BatchedContractionSpec,
     batched_contraction_grid,
     build_batched_contraction,
+    flatten_batch_strides,
     is_valid_spec,
 )
 from rocke.instances.common.batched_contraction_bridge import (
+    batched_contraction_flatten_batch_strides_routed,
     batched_contraction_grid_routed,
     batched_contraction_is_valid,
     batched_contraction_kernel_name,
@@ -112,6 +114,7 @@ _REQUIRED_SYMBOLS = (
     "batched_contraction_is_valid",
     "batched_contraction_kernel_name",
     "batched_contraction_grid",
+    "batched_contraction_flatten_batch_strides",
 )
 
 # The parity driver's configs: 0..16 and 25, 26 (control characters in the name)
@@ -805,3 +808,56 @@ def test_wsp3_on_gfx942_is_python_s_refusal(engine_calls):
             ),
             expected,
         )
+
+
+_STRIDE_SHAPES = [
+    (),
+    [],
+    (2, 3),
+    [5],
+    (2, 0),
+    (2, -1),
+    (0,),
+    (_Int(2), _Int(3)),
+    (2.0, 3.0),
+    (True, 2),
+    "23",
+    b"\x02\x03",
+    None,
+    5,
+    range(3),
+    iter((2, 3)),
+]
+_STRIDE_INNERS = [
+    0,
+    7,
+    -1,
+    2**31 - 1,
+    -(2**31),
+    _Int(7),
+    7.5,
+    True,
+    None,
+    "7",
+    2**40,
+    1e30,
+]
+
+
+@pytest.mark.parametrize("shape", _STRIDE_SHAPES, ids=lambda v: repr(v)[:30])
+def test_flatten_batch_strides_native_equals_python(shape, engine_calls):
+    for inner in _STRIDE_INNERS:
+        for mode in ("cpp", "both"):
+            # an iterator is single-use: each call gets its own
+            s1 = iter((2, 3)) if hasattr(shape, "__next__") else shape
+            s2 = iter((2, 3)) if hasattr(shape, "__next__") else shape
+            py = _outcome(lambda: flatten_batch_strides(s1, inner))
+            got = _outcome(
+                lambda: batched_contraction_flatten_batch_strides_routed(
+                    s2, inner, backend=mode
+                )
+            )
+            if got[0] == "err" and got[1] is NotImplementedError and py[0] == "ok":
+                continue  # a value no C int / list of C ints stands for (documented)
+            assert got == py, (shape, inner, mode, py, got)
+    assert engine_calls

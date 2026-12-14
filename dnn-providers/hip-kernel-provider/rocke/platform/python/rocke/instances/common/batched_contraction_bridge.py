@@ -61,11 +61,13 @@ from .batched_contraction import (
     BatchedContractionSpec,
     batched_contraction_grid,
     build_batched_contraction,
+    flatten_batch_strides,
     is_valid_spec,
 )
 from .gemm_universal import TileSpec, TraitSpec
 
 __all__ = [
+    "batched_contraction_flatten_batch_strides_routed",
     "batched_contraction_grid_routed",
     "batched_contraction_is_valid",
     "batched_contraction_kernel_name",
@@ -685,5 +687,56 @@ def batched_contraction_grid_routed(
         lambda: batched_contraction_grid(spec, m, n),
         cpp,
         name_of(spec),
+        "-",
+    )
+
+
+def batched_contraction_flatten_batch_strides_routed(
+    batch_shape,
+    inner_size,
+    *,
+    backend: Optional[str] = None,
+) -> int:
+    """``flatten_batch_strides(batch_shape, inner_size)`` through
+    ``ROCKE_BACKEND``. A list / tuple of C ints and a C int go to the twin as
+    they are; anything else is Python's own call first (its exact exception), then
+    carried as ints, once Python gives the same number for them."""
+    from ...core.backend import import_engine
+
+    def cpp() -> int:
+        if (
+            type(batch_shape) in (tuple, list)
+            and all(is_c_int(d) for d in batch_shape)
+            and is_c_int(inner_size)
+        ):
+            dims, inner = list(batch_shape), inner_size
+        else:
+            py = flatten_batch_strides(batch_shape, inner_size)  # Python's own checks
+            if isinstance(batch_shape, Iterator):
+                raise _not_carried(
+                    "batch_shape",
+                    batch_shape,
+                    "a single-use iterator has no stable value (Python's own calls "
+                    "consume it)",
+                )
+            dims = [
+                _to_c_int(f"batch_shape[{i}]", d, _C_INT)
+                for i, d in enumerate(batch_shape)
+            ]
+            inner = _to_c_int("inner_size", inner_size, _C_INT)
+            try:
+                same = repr(flatten_batch_strides(tuple(dims), inner)) == repr(py)
+            except Exception:  # noqa: BLE001
+                same = False
+            if not same:
+                raise _no_carry("stride", [])
+        return import_engine().batched_contraction_flatten_batch_strides(dims, inner)
+
+    return _routed(
+        "flatten_batch_strides",
+        backend,
+        lambda: flatten_batch_strides(batch_shape, inner_size),
+        cpp,
+        "-",
         "-",
     )

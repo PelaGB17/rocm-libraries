@@ -11,6 +11,7 @@
  *   batched_contraction_is_valid(spec: dict, arch: str)  -> (ok, reason)
  *   batched_contraction_kernel_name(spec: dict)          -> str
  *   batched_contraction_grid(spec: dict, m: int, n: int) -> (x, y, z)
+ *   batched_contraction_flatten_batch_strides(batch_shape: list, inner_size: int) -> int
  *
  * The spec dict carries BatchedContractionSpec by field name: tile (a dict of
  * the nine TileSpec ints), batch_shape (a list of ints), trait (a dict of the
@@ -513,6 +514,23 @@ py::tuple grid(const py::dict& d, const py::object& m, const py::object& n)
     }
     return py::make_tuple(out[0], out[1], out[2]);
 }
+/* flatten_batch_strides(batch_shape, inner_size): the twin returns -1 where
+ * Python raises, which no list of C ints and C int can make it do, so -1 is the
+ * value of inner_size == -1 here. */
+int flatten_batch_strides(const py::object& shape, const py::object& inner)
+{
+    if(!py::isinstance<py::list>(shape) && !py::isinstance<py::tuple>(shape))
+        throw py::type_error("batch_shape must be a list or tuple of ints");
+    const py::sequence seq = py::reinterpret_borrow<py::sequence>(shape);
+    std::vector<int> dims;
+    dims.reserve(seq.size());
+    for(size_t i = 0; i < seq.size(); ++i)
+        dims.push_back(
+            read_int("batch_shape[" + std::to_string(i) + "]", seq[i], INT32_MIN, INT32_MAX));
+    const int inner_size = read_int("inner_size", inner, INT32_MIN, INT32_MAX);
+    return rocke_batched_contraction_flatten_batch_strides(
+        dims.empty() ? nullptr : dims.data(), static_cast<int>(dims.size()), inner_size);
+}
 
 } // namespace
 
@@ -524,4 +542,8 @@ void register_batched_contraction(py::module_& m)
     m.def("batched_contraction_is_valid", &is_valid, py::arg("spec"), py::arg("arch"));
     m.def("batched_contraction_kernel_name", &kernel_name, py::arg("spec"));
     m.def("batched_contraction_grid", &grid, py::arg("spec"), py::arg("m"), py::arg("n"));
+    m.def("batched_contraction_flatten_batch_strides",
+          &flatten_batch_strides,
+          py::arg("batch_shape"),
+          py::arg("inner_size"));
 }
