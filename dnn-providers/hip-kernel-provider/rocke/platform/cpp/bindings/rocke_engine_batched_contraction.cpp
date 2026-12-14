@@ -41,6 +41,7 @@
  *   the build          ValueError (the builder's refusal).
  * Exceptions never cross the C boundary: the twin's entries guard every call.
  */
+#include <climits>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
@@ -152,6 +153,7 @@ struct Spec
 {
     rocke_batched_contraction_spec_t spec = rocke_batched_contraction_spec_default();
     std::string name;
+    std::string block_exact; /* the exact text of a block_size past a C int */
     std::string pipeline;
     std::string scheduler;
     std::string epilogue;
@@ -335,7 +337,42 @@ struct Spec
         spec.cap_batch_shape = static_cast<int>(dims.size());
     }
 
-    explicit Spec(const py::dict& d, bool reads_block_size = true)
+    /* An int block_size no C int holds (up to 38 digits) is carried as its clamp
+     * and exact text; anything else is read as the other int fields are. */
+    void read_block_size(py::handle v)
+    {
+        if(PyLong_Check(v.ptr()) && !PyBool_Check(v.ptr()))
+        {
+            int overflow = 0;
+            const long long x = PyLong_AsLongLongAndOverflow(v.ptr(), &overflow);
+            if(overflow == 0 && x >= INT_MIN && x <= INT_MAX)
+            {
+                spec.block_size = static_cast<int>(x);
+                return;
+            }
+            PyObject* exact = PyNumber_Long(v.ptr());
+            if(exact == nullptr)
+                throw py::error_already_set();
+            PyObject* text_obj = PyObject_Str(exact);
+            Py_DECREF(exact);
+            if(text_obj == nullptr)
+                throw py::error_already_set();
+            const std::string text = py::reinterpret_steal<py::str>(text_obj).cast<std::string>();
+            const size_t digits = text.size() - (text[0] == '-' ? 1 : 0);
+            if(digits > 38)
+                raise(PyExc_NotImplementedError,
+                      "block_size has more than 38 digits, which the C++ engine's exact "
+                      "arithmetic cannot hold; use the python backend");
+            const bool negative = overflow != 0 ? overflow < 0 : x < 0;
+            spec.block_size = negative ? INT_MIN : INT_MAX;
+            block_exact = text;
+            spec.block_size_exact = block_exact.c_str();
+            return;
+        }
+        spec.block_size = read_int("block_size", v);
+    }
+
+    explicit Spec(const py::dict& d)
     {
         check_keys(d,
                    {"tile", "batch_shape", "trait", "wave_size", "block_size", "name"},
@@ -349,7 +386,7 @@ struct Spec
         if(auto v = get(d, "wave_size"))
             spec.wave_size = read_int("wave_size", v);
         if(auto v = get(d, "block_size"))
-            spec.block_size = read_int("block_size", v);
+            read_block_size(v);
         if(auto v = get(d, "name"))
         {
             if(!read_str("name", v, name))
@@ -357,19 +394,9 @@ struct Spec
             spec.name = name.c_str();
         }
         /* BatchedContractionSpec.__post_init__: block_size 0 derives
-         * warp_m * warp_n * warp_k * wave_size, an unbounded Python int. The
-         * name and the grid never read it, so only the entries that do refuse
-         * a derived value no C int holds. */
-        if(spec.block_size == 0 && reads_block_size)
-        {
-            bool in_range = true;
-            (void)rocke_product4_clamped_i32(
-                spec.tile.warp_m, spec.tile.warp_n, spec.tile.warp_k, spec.wave_size, &in_range);
-            if(!in_range)
-                raise(PyExc_NotImplementedError,
-                      "the derived block_size is outside a C int, which the C++ engine's "
-                      "struct cannot carry; use the python backend");
-        }
+         * warp_m * warp_n * warp_k * wave_size, an unbounded Python int; one
+         * past a C int travels as its clamp plus its exact text
+         * (spec.block_size_exact), which the validity gate prints and compares. */
         rocke_batched_contraction_spec_validate(&spec);
     }
 };
@@ -476,7 +503,7 @@ py::tuple is_valid(const py::dict& d, const py::object& arch_arg)
 
 std::string kernel_name(const py::dict& d)
 {
-    Spec s(d, /*reads_block_size=*/false);
+    Spec s(d);
     std::string out(1024 + std::strlen(s.spec.name) + s.spec.n_batch_shape * 12, '\0');
     for(;;)
     {
@@ -497,7 +524,7 @@ std::string kernel_name(const py::dict& d)
 
 py::tuple grid(const py::dict& d, const py::object& m, const py::object& n)
 {
-    Spec s(d, /*reads_block_size=*/false);
+    Spec s(d);
     const int mm = read_int("m", m);
     const int nn = read_int("n", n);
     int out[3] = {0, 0, 0};

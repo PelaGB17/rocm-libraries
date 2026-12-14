@@ -179,10 +179,11 @@ rocke_status_t
  *      def is_valid_spec(spec, arch="gfx950"):
  *          return is_valid_gemm_spec(spec.to_universal_spec(), arch=arch)
  * ===================================================================== */
-bool rocke_batched_gemm_is_valid_spec(const rocke_batched_gemm_spec_t* spec,
-                                      const char* arch,
-                                      char* reason,
-                                      size_t reason_cap)
+bool rocke_batched_gemm_is_valid_spec_wide(const rocke_batched_gemm_spec_t* spec,
+                                           const char* arch,
+                                           char* reason,
+                                           size_t reason_cap,
+                                           const char* block_size_exact)
 {
     rocke_gemm_universal_spec_t u;
     if(spec == NULL)
@@ -194,7 +195,15 @@ bool rocke_batched_gemm_is_valid_spec(const rocke_batched_gemm_spec_t* spec,
         arch = "gfx950";
     }
     u = rocke_batched_gemm_to_universal_spec(spec);
-    return rocke_gemm_universal_is_valid_spec(&u, arch, reason, reason_cap);
+    return rocke_gemm_universal_is_valid_spec_wide(&u, arch, reason, reason_cap, block_size_exact);
+}
+
+bool rocke_batched_gemm_is_valid_spec(const rocke_batched_gemm_spec_t* spec,
+                                      const char* arch,
+                                      char* reason,
+                                      size_t reason_cap)
+{
+    return rocke_batched_gemm_is_valid_spec_wide(spec, arch, reason, reason_cap, NULL);
 }
 
 /* ===================================================================== *

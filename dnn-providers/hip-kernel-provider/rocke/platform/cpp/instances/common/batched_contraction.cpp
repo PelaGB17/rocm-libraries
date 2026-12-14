@@ -3,6 +3,7 @@
 // first draft from platform/python/rocke/instances/common/batched_contraction.py:bcf87da5d6c2 by tr/translate.py; hand-maintained from here.
 
 #include "rocke/checked_arith.h"
+#include "rocke/exact_int.h"
 #include "rocke/instance_batched_contraction.h"
 
 #include <limits.h>
@@ -32,8 +33,28 @@ int64_t py__flatten_batch(const std::vector<int64_t>& shape);
 /* py: __post_init__ (batched_contraction.py:128) */
 void py_BatchedContractionSpec___post_init__(rocke_batched_contraction_spec_t* self)
 {
+    const bool derive = self->block_size == 0;
     self->block_size = rocke_warp_tile_init_block_size(
         self->block_size, self->tile.warp_m, self->tile.warp_n, self->tile.warp_k, self->wave_size);
+    if(derive)
+    {
+        /* The derived product is an unbounded Python int; block_size holds its
+         * clamp and block_size_exact its exact text when it leaves a C int. */
+        bool in_range = true;
+        (void)rocke_product4_clamped_i32(
+            self->tile.warp_m, self->tile.warp_n, self->tile.warp_k, self->wave_size, &in_range);
+        self->block_size_exact = nullptr;
+        if(!in_range)
+        {
+            char text[48];
+            rocke_exact::I128 p
+                = rocke_exact::mul(rocke_exact::mul(rocke_exact::from_i64((int64_t)self->tile.warp_m
+                                                                          * self->tile.warp_n),
+                                                    self->tile.warp_k),
+                                   self->wave_size);
+            self->block_size_exact = py::keep(std::string(rocke_exact::to_str(p, text)));
+        }
+    }
 }
 
 /* py: batch_count (batched_contraction.py:132) */
@@ -126,8 +147,8 @@ std::tuple<bool, const char*> py_is_valid_spec(const rocke_batched_contraction_s
     for(;;)
     {
         reason_5.assign(reason_5.size(), '\0');
-        ok_6 = rocke_batched_gemm_is_valid_spec(
-            &to_batched_spec_4, arch, reason_5.data(), reason_5.size());
+        ok_6 = rocke_batched_gemm_is_valid_spec_wide(
+            &to_batched_spec_4, arch, reason_5.data(), reason_5.size(), spec->block_size_exact);
         if(strlen(reason_5.data()) + 1 < reason_5.size() || reason_5.size() > ((size_t)1 << 28))
             break;
         reason_5.assign(reason_5.size() * 2, '\0');

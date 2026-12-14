@@ -38,6 +38,11 @@ typedef struct rocke_batched_contraction_spec
     int wave_size;
     int block_size;
     const char* name;
+    /* Hand-added (not a Python field): NULL, or the exact decimal text of a
+     * block_size no C int holds (an explicit Python int, or the product
+     * __post_init__ derives), in which case `block_size` is its clamp. The
+     * validity gate prints and compares the exact value. */
+    const char* block_size_exact;
 } rocke_batched_contraction_spec_t;
 
 /* py: BatchedContractionSpec.__post_init__. Returns the zeroed value for a NULL `spec` and where Python raises. */

@@ -111,6 +111,30 @@ inline int cmp(const I128& a, const I128& b)
     return (less != a.neg) ? -1 : 1;
 }
 
+/* Parses an optionally signed decimal (at most 38 digits: it must fit 127
+ * bits); false for anything else. */
+inline bool from_decimal(const char* text, I128* out)
+{
+    if(text == nullptr)
+        return false;
+    bool neg = false;
+    if(*text == '-' || *text == '+')
+        neg = *text++ == '-';
+    if(*text == '\0')
+        return false;
+    I128 v = from_i64(0);
+    int digits = 0;
+    for(; *text != '\0'; ++text)
+    {
+        if(*text < '0' || *text > '9' || ++digits > 38)
+            return false;
+        v = add(mul(v, 10), from_i64(*text - '0'));
+    }
+    v.neg = neg && (v.hi != 0 || v.lo != 0);
+    *out = v;
+    return true;
+}
+
 /* The decimal text of `v` in buf (at least 41 bytes). */
 inline const char* to_str(I128 v, char* buf)
 {

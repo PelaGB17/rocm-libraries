@@ -778,10 +778,11 @@ static const char* rocke_gemm_arches_with(rocke_gemm_cap_flag_t flag, char* out,
  *  same single-line reason. `arch` NULL => "gfx950". On accept writes "ok".
  * ===================================================================== */
 
-bool rocke_gemm_universal_is_valid_spec(const rocke_gemm_universal_spec_t* spec,
-                                        const char* arch,
-                                        char* reason,
-                                        size_t reason_cap)
+static bool ck_gemm_validate(const rocke_gemm_universal_spec_t* spec,
+                             const char* arch,
+                             char* reason,
+                             size_t reason_cap,
+                             const char* block_size_exact)
 {
     const rocke_archtarget_t* target;
     const rocke_gemm_tile_spec_t* t;
@@ -795,7 +796,8 @@ bool rocke_gemm_universal_is_valid_spec(const rocke_gemm_universal_spec_t* spec,
     rocke_exact::I128 ab_bytes;
     rocke_exact::I128 c_bytes;
     rocke_exact::I128 bytes_lds;
-    int threads;
+    rocke_exact::I128 threads;
+    rocke_exact::I128 block_size; /* exact: spec->block_size, or the wide value */
     int64_t a_total; /* two C ints: fits 64 bits */
     int64_t b_total;
 
@@ -816,6 +818,14 @@ bool rocke_gemm_universal_is_valid_spec(const rocke_gemm_universal_spec_t* spec,
     if(arch == NULL)
     {
         arch = "gfx950";
+    }
+    /* A block_size no C int holds arrives as exact decimal text (spec->block_size
+     * then holds its clamp): every comparison and every printed block_size below
+     * uses the exact value. */
+    block_size = rocke_exact::from_i64(spec->block_size);
+    if(block_size_exact != NULL && !rocke_exact::from_decimal(block_size_exact, &block_size))
+    {
+        CK_GEMM_REJECT("block_size is past what the C++ engine can hold");
     }
 
     /* try: target = ArchTarget.from_gfx(arch) except KeyError as e: return False, str(e) */
@@ -1087,7 +1097,18 @@ bool rocke_gemm_universal_is_valid_spec(const rocke_gemm_universal_spec_t* spec,
         {
             CK_GEMM_REJECT("tdm_alternate_issuers needs tdm=True with tdm_depth == 2");
         }
-        if(spec->block_size / spec->wave_size < 4)
+        /* floor(block_size / wave_size) < 4, exact. */
+        const bool few_waves
+            = block_size_exact != NULL
+                  ? (spec->wave_size > 0
+                         ? rocke_exact::cmp(block_size,
+                                            rocke_exact::from_i64(4LL * spec->wave_size))
+                               < 0
+                         : rocke_exact::cmp(block_size,
+                                            rocke_exact::from_i64(4LL * spec->wave_size))
+                               > 0)
+                  : (spec->block_size / spec->wave_size < 4);
+        if(few_waves)
         {
             CK_GEMM_REJECT("tdm_alternate_issuers needs at least four waves");
         }
@@ -1207,11 +1228,11 @@ bool rocke_gemm_universal_is_valid_spec(const rocke_gemm_universal_spec_t* spec,
     /* block_size = warp_m * warp_n * wave_size (exact: three C ints fit 127 bits). */
     expected_bs
         = rocke_exact::mul(rocke_exact::from_i64((int64_t)t->warp_m * t->warp_n), spec->wave_size);
-    if(rocke_exact::cmp(expected_bs, rocke_exact::from_i64(spec->block_size)) != 0)
+    if(rocke_exact::cmp(expected_bs, block_size) != 0)
     {
-        char s_exp[48];
-        CK_GEMM_REJECT("block_size %d != warp_m*warp_n*wave_size = %s",
-                       spec->block_size,
+        char s_exp[48], s_bs[48];
+        CK_GEMM_REJECT("block_size %s != warp_m*warp_n*wave_size = %s",
+                       rocke_exact::to_str(block_size, s_bs),
                        rocke_exact::to_str(expected_bs, s_exp));
     }
 
@@ -1257,19 +1278,23 @@ bool rocke_gemm_universal_is_valid_spec(const rocke_gemm_universal_spec_t* spec,
     }
 
     /* Per-WG thread cap. */
-    if(spec->block_size > rocke_archtarget_max_threads_per_block(target))
+    if(rocke_exact::cmp(block_size,
+                        rocke_exact::from_i64(rocke_archtarget_max_threads_per_block(target)))
+       > 0)
     {
-        CK_GEMM_REJECT("block_size %d > %d (hardware cap) on %s",
-                       spec->block_size,
+        char s_bs[48];
+        CK_GEMM_REJECT("block_size %s > %d (hardware cap) on %s",
+                       rocke_exact::to_str(block_size, s_bs),
                        rocke_archtarget_max_threads_per_block(target),
                        arch);
     }
 
     /* Global -> LDS vectorised load divisibility: >= 1 element/thread/phase. */
-    threads = spec->block_size;
+    threads = block_size;
     a_total = (int64_t)t->tile_m * t->tile_k;
     b_total = (int64_t)t->tile_n * t->tile_k;
-    if(a_total < threads || b_total < threads)
+    if(rocke_exact::cmp(rocke_exact::from_i64(a_total), threads) < 0
+       || rocke_exact::cmp(rocke_exact::from_i64(b_total), threads) < 0)
     {
         CK_GEMM_REJECT("block too small for one element/thread/phase");
     }
@@ -1297,6 +1322,23 @@ bool rocke_gemm_universal_is_valid_spec(const rocke_gemm_universal_spec_t* spec,
     return true;
 
 #undef CK_GEMM_REJECT
+}
+
+bool rocke_gemm_universal_is_valid_spec(const rocke_gemm_universal_spec_t* spec,
+                                        const char* arch,
+                                        char* reason,
+                                        size_t reason_cap)
+{
+    return ck_gemm_validate(spec, arch, reason, reason_cap, NULL);
+}
+
+bool rocke_gemm_universal_is_valid_spec_wide(const rocke_gemm_universal_spec_t* spec,
+                                             const char* arch,
+                                             char* reason,
+                                             size_t reason_cap,
+                                             const char* block_size_exact)
+{
+    return ck_gemm_validate(spec, arch, reason, reason_cap, block_size_exact);
 }
 
 /* ck_gemm_resolve_mma_op / ck_gemm_mfma_atom_widths mirror the Python module's

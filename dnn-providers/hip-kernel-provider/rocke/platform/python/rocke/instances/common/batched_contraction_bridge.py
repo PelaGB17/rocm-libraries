@@ -182,6 +182,12 @@ def _core_int(v: object, rng: Tuple[int, int]) -> bool:
     return is_c_int(v) and rng[0] <= v <= rng[1]
 
 
+def _wide_block(v: object) -> bool:
+    """A plain int block_size of at most 38 digits: the engine carries one past a
+    C int as its clamp plus its exact text and judges it exactly."""
+    return type(v) is int and -(10**38) < v < 10**38
+
+
 def _tile_is_strict(tile: object) -> bool:
     return type(tile) is TileSpec and all(
         _core_int(getattr(tile, k), _DIM) for k in _TILE_INT_FIELDS
@@ -216,7 +222,7 @@ def _strict(spec: object, arch: object) -> bool:
         return False
     if not (_tile_is_strict(spec.tile) and _trait_is_strict(spec.trait)):
         return False
-    if not (_core_int(spec.wave_size, _DIM) and _core_int(spec.block_size, _BLOCK)):
+    if not (_core_int(spec.wave_size, _DIM) and _wide_block(spec.block_size)):
         return False
     if not _plain_str(spec.name):
         return False
@@ -242,9 +248,12 @@ def batched_contraction_spec_to_dict(spec: BatchedContractionSpec) -> dict:
         "batch_shape": list(spec.batch_shape),
         "trait": trait,
         "wave_size": spec.wave_size,
-        # A derived block_size no C int holds is sent as 0 (derive): the
-        # engine entries that read it refuse it, the name and grid never do.
-        "block_size": spec.block_size if is_c_int(spec.block_size) else 0,
+        # An int block_size past a C int (explicit, or the derived product) is
+        # sent as it is: the engine carries it as its clamp plus its exact text
+        # (up to 38 digits) and its validity gate prints and compares the exact
+        # value. Anything that is no int keeps the "derive" 0 (the spec's own
+        # __post_init__ already made it an int for every spec Python builds).
+        "block_size": spec.block_size if _wide_block(spec.block_size) else 0,
         "name": spec.name,
     }
 
@@ -383,7 +392,11 @@ def _carried_spec(
         ),
         block_size=carry(
             "block_size",
-            lambda: _to_c_int("block_size", spec.block_size, _BLOCK),
+            lambda: (
+                spec.block_size
+                if _wide_block(spec.block_size)
+                else _to_c_int("block_size", spec.block_size, _BLOCK)
+            ),
             _default(BatchedContractionSpec, "block_size"),
         ),
         name=carry(
