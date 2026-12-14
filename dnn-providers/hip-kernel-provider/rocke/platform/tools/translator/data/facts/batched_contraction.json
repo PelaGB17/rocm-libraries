@@ -1,0 +1,170 @@
+{
+ "attrs": {
+  "BatchedContractionSpec": {
+   "batch_shape": [
+    "tuple[,...]",
+    "tuple[int,int,int,int]",
+    "tuple[int,int,int]",
+    "tuple[int,int]",
+    "tuple[int]"
+   ],
+   "block_size": [
+    "int"
+   ],
+   "name": [
+    "str"
+   ],
+   "tile": [
+    "TileSpec"
+   ],
+   "trait": [
+    "TraitSpec"
+   ],
+   "wave_size": [
+    "int"
+   ]
+  }
+ },
+ "built": 17,
+ "configs": 17,
+ "driver": {},
+ "emit": "batched_contraction_emit",
+ "funcs": {
+  "BatchedContractionSpec.__post_init__": {
+   "args": [
+    "self"
+   ],
+   "calls": 18,
+   "params": {
+    "self": [
+     "BatchedContractionSpec"
+    ]
+   },
+   "return": [
+    "None"
+   ],
+   "src": "1e9c56016c49"
+  },
+  "BatchedContractionSpec.batch_count": {
+   "args": [
+    "self"
+   ],
+   "calls": 52,
+   "params": {
+    "self": [
+     "BatchedContractionSpec"
+    ]
+   },
+   "return": [
+    "int"
+   ],
+   "src": "9c6bb8790a78"
+  },
+  "BatchedContractionSpec.to_batched_spec": {
+   "args": [
+    "self"
+   ],
+   "calls": 52,
+   "params": {
+    "self": [
+     "BatchedContractionSpec"
+    ]
+   },
+   "return": [
+    "BatchedGemmSpec"
+   ],
+   "src": "728fe16897fd"
+  },
+  "BatchedContractionSpec.to_batched_spec.<locals>.<genexpr>#1": {
+   "args": [
+    ".0"
+   ],
+   "calls": 156,
+   "params": {
+    ".0": [
+     "tuple_iterator"
+    ]
+   },
+   "return": [
+    "None",
+    "str"
+   ],
+   "src": "fd63861aff75"
+  },
+  "_flatten_batch": {
+   "args": [
+    "shape"
+   ],
+   "calls": 52,
+   "params": {
+    "shape": [
+     "tuple[,...]",
+     "tuple[int,int,int,int]",
+     "tuple[int,int,int]",
+     "tuple[int,int]",
+     "tuple[int]"
+    ]
+   },
+   "return": [
+    "int"
+   ],
+   "src": "ff7306a16bad"
+  },
+  "build_batched_contraction": {
+   "args": [
+    "spec",
+    "arch"
+   ],
+   "calls": 17,
+   "params": {
+    "arch": [
+     "str"
+    ],
+    "spec": [
+     "BatchedContractionSpec"
+    ]
+   },
+   "return": [
+    "KernelDef"
+   ],
+   "src": "2384c21c2c5e"
+  },
+  "is_valid_spec": {
+   "args": [
+    "spec",
+    "arch"
+   ],
+   "calls": 35,
+   "params": {
+    "arch": [
+     "str"
+    ],
+    "spec": [
+     "BatchedContractionSpec"
+    ]
+   },
+   "return": [
+    "tuple[bool,str]"
+   ],
+   "src": "ba426b70f0c8"
+  },
+  "is_valid_spec.<locals>.<genexpr>#1": {
+   "args": [
+    ".0"
+   ],
+   "calls": 105,
+   "params": {
+    ".0": [
+     "tuple_iterator"
+    ]
+   },
+   "return": [
+    "None",
+    "bool"
+   ],
+   "src": "3f72b109d375"
+  }
+ },
+ "rejected": 0,
+ "seconds": 0.12
+}
