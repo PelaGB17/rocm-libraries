@@ -262,6 +262,113 @@ static int run_one(int idx)
     return rc;
 }
 
+/* The kernel name's textual form (spec 1.1): a name the reader reads back as it
+ * is stays bare (so every existing kernel's text is unchanged); one with a
+ * newline or carriage return, a leading quote or whitespace at an end is a
+ * quoted, escaped string. Expected lines are what Python writes for the same
+ * names (tests/core/test_ir_serialize_kernel_name.py checks the same table). */
+typedef struct
+{
+    const char* name;
+    const char* kernel_line;
+} kernel_name_case_t;
+
+static int check_kernel_name(const char* name, const char* want_line)
+{
+    rocke_ir_builder_t b0;
+    rocke_ir_builder_t b1;
+    char* s0 = NULL;
+    char* s1 = NULL;
+    rocke_kernel_def_t* k1 = NULL;
+    int rc = 1;
+    if(rocke_ir_builder_init(&b0, name) != ROCKE_OK)
+    {
+        return 1;
+    }
+    rocke_b_ret(&b0);
+    if(rocke_ir_serialize(rocke_ir_builder_kernel(&b0), &s0) == ROCKE_OK && s0)
+    {
+        const char* nl = strchr(s0, '\n'); /* the "ckdsl.ir v1" header ends here */
+        const char* line = nl ? nl + 1 : "";
+        const char* end = strstr(line, "\n  ");
+        size_t n = end ? (size_t)(end - line) : strlen(line);
+        /* with a quoted name the kernel line holds no raw newline, so the body
+         * (indented two spaces) starts on the next line */
+        if(n != strlen(want_line) || strncmp(line, want_line, n) != 0)
+        {
+            fprintf(stderr,
+                    "FAIL kernel line for %.40s...: want [%s] got [%.*s]\n",
+                    name,
+                    want_line,
+                    (int)n,
+                    line);
+        }
+        else if(rocke_ir_builder_init(&b1, "x") == ROCKE_OK)
+        {
+            if(rocke_ir_parse(s0, &b1, &k1) == ROCKE_OK && k1 && k1->name
+               && strcmp(k1->name, name) == 0 && rocke_ir_serialize(k1, &s1) == ROCKE_OK && s1
+               && strcmp(s0, s1) == 0)
+            {
+                rc = 0;
+            }
+            else
+            {
+                fprintf(stderr, "FAIL name does not round-trip: %.40s...\n", name);
+            }
+            rocke_ir_builder_free(&b1);
+        }
+    }
+    free(s0);
+    free(s1);
+    rocke_ir_builder_free(&b0);
+    return rc;
+}
+
+static int run_kernel_names(void)
+{
+    static char long_name[5001];
+    static char long_line[5100];
+    memset(long_name, 'x', 5000);
+    snprintf(long_line, sizeof long_line, "kernel @%s {", long_name);
+    const kernel_name_case_t cases[] = {
+        {"k", "kernel @k {"},
+        {"a\nb", "kernel @\"a\\nb\" {"},
+        {"a\r\nb", "kernel @\"a\\r\\nb\" {"},
+        {"a\tb", "kernel @a\tb {"},
+        {"q\"x", "kernel @q\"x {"},
+        {"\"lead", "kernel @\"\\\"lead\" {"},
+        {"\\x", "kernel @\\x {"},
+        {"max_workgroup_size = i:1", "kernel @max_workgroup_size = i:1 {"},
+        {"x\nattrs { max_workgroup_size = i:1 }\n",
+         "kernel @\"x\\nattrs { max_workgroup_size = i:1 }\\n\" {"},
+        {" sp ", "kernel @\" sp \" {"},
+        {"a\x0b"
+         "b",
+         "kernel @a\x0b"
+         "b {"},
+        {"a\xe2\x80\xa8"
+         "b",
+         "kernel @a\xe2\x80\xa8"
+         "b {"},
+        {"\xc2\xa0nb", "kernel @\"\xc2\xa0nb\" {"},
+        {"nb\xe3\x80\x80", "kernel @\"nb\xe3\x80\x80\" {"},
+        {"\xc3\xa9\xe2\x98\x83x", "kernel @\xc3\xa9\xe2\x98\x83x {"},
+        {"a{ b }", "kernel @a{ b } {"},
+        {long_name, long_line},
+    };
+    int rc = 0;
+    for(size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i)
+    {
+        rc |= check_kernel_name(cases[i].name, cases[i].kernel_line);
+    }
+    if(rc == 0)
+    {
+        printf(">> KERNEL NAME ROUND-TRIP CHECKS PASSED (%zu names)\n",
+               sizeof cases / sizeof cases[0]);
+    }
+    return rc;
+}
+
 int main(void)
 {
     int rc = 0;
@@ -276,6 +383,7 @@ int main(void)
         ran++;
         rc |= run_one(i);
     }
+    rc |= run_kernel_names();
     if(rc == 0)
     {
         printf(">> ALL ROUND-TRIP / VERIFY CHECKS PASSED (%d configs)\n", ran);

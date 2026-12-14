@@ -50,10 +50,22 @@ contract. Readability is a courtesy, not a requirement.
 
 Strings (op names appear bare; *string-valued attrs*, `loc`, and the kernel
 name's textual form) are encoded with a minimal, unambiguous escape:
-`\\` → backslash, `\"` → quote, `\n` → newline, `\t` → tab. Every other byte is
-literal. This matters because attrs like `tile.inline_asm`'s `template` carry
+`\\` → backslash, `\"` → quote, `\n` → newline, `\t` → tab, `\r` → carriage
+return. Every other byte is literal. This matters because attrs like `tile.inline_asm`'s `template` carry
 embedded newlines and quotes (e.g. MFMA asm). The escape set is closed under
 round-trip and is the same on both backends.
+
+**Kernel name.** The kernel line writes the name bare (`kernel @vgemm {`) unless
+the reader would not read it back as written. A name that contains a newline or
+a carriage return (lines end there), starts with `"` (the quote marks the quoted
+form), or starts or ends with whitespace (the parser strips it; Python's
+`str.isspace`, so the Unicode spaces too) is written as a quoted, escaped
+string: `kernel @"a\nb" {`. Every other name is written as before, so no
+existing kernel's text changes. The parser reads a name that starts with `"` as
+a quoted string that ends at the first unescaped quote and has only the
+closing ` {` after it. Lines end at `\n` alone, so a name's other separators
+(form feed, U+2028, ...) stay inside the line. A NUL cannot be in a C++ name;
+Python writes it as is.
 
 ---
 

@@ -72,11 +72,83 @@ static void ser_escape(rocke_strbuf_t* out, const char* s)
         {
             rocke_strbuf_append(out, "\\t");
         }
+        else if(ch == '\r')
+        {
+            rocke_strbuf_append(out, "\\r");
+        }
         else
         {
             rocke_strbuf_append_char(out, ch);
         }
     }
+}
+
+/* Whether code point `cp` is whitespace to Python's str.isspace(), which is the
+ * set the Python parser's strip() removes from a kernel name's ends. */
+static bool ser_is_py_space(uint32_t cp)
+{
+    return (cp >= 0x09 && cp <= 0x0d) || (cp >= 0x1c && cp <= 0x20) || cp == 0x85 || cp == 0xa0
+           || cp == 0x1680 || (cp >= 0x2000 && cp <= 0x200a) || cp == 0x2028 || cp == 0x2029
+           || cp == 0x202f || cp == 0x205f || cp == 0x3000;
+}
+
+/* The UTF-8 code point that starts at s[i] (or ends at s[i - 1] when `back`),
+ * 0xffffffff for bytes that are not valid UTF-8. */
+static uint32_t ser_utf8_edge(const char* s, size_t n, bool back)
+{
+    size_t i = 0;
+    if(back)
+    {
+        i = n - 1;
+        while(i > 0 && ((unsigned char)s[i] & 0xc0) == 0x80 && n - i < 4)
+        {
+            --i;
+        }
+    }
+    const unsigned char c = (unsigned char)s[i];
+    size_t len = c < 0x80           ? 1
+                 : (c >> 5) == 0x6  ? 2
+                 : (c >> 4) == 0xe  ? 3
+                 : (c >> 3) == 0x1e ? 4
+                                    : 0;
+    if(len == 0 || i + len > n)
+    {
+        return 0xffffffffu;
+    }
+    if(back && i + len != n)
+    {
+        return 0xffffffffu;
+    }
+    uint32_t cp = len == 1 ? c : c & (0xffu >> (len + 1));
+    for(size_t k = 1; k < len; ++k)
+    {
+        const unsigned char cc = (unsigned char)s[i + k];
+        if((cc & 0xc0) != 0x80)
+        {
+            return 0xffffffffu;
+        }
+        cp = (cp << 6) | (cc & 0x3f);
+    }
+    return cp;
+}
+
+/* The kernel line writes `name` as a quoted string (§1.1) exactly when the
+ * reader would not read the bare name back: a newline or carriage return (lines
+ * end there), a leading quote (it marks the quoted form), whitespace at either
+ * end (the parser strips it). Every other name is written bare, as before. */
+static bool ser_kernel_name_needs_quote(const char* name)
+{
+    const size_t n = strlen(name);
+    if(n == 0)
+    {
+        return false;
+    }
+    if(strchr(name, '\n') != NULL || strchr(name, '\r') != NULL || name[0] == '"')
+    {
+        return true;
+    }
+    return ser_is_py_space(ser_utf8_edge(name, n, false))
+           || ser_is_py_space(ser_utf8_edge(name, n, true));
 }
 
 /* Python _unescape: the closed escape set. Writes into an arena-owned buffer
@@ -111,6 +183,10 @@ static char* ser_unescape(rocke_arena_t* arena, const char* s, size_t n)
             else if(nxt == 't')
             {
                 buf[o++] = '\t';
+            }
+            else if(nxt == 'r')
+            {
+                buf[o++] = '\r';
             }
             else
             {
@@ -342,7 +418,19 @@ rocke_status_t rocke_ir_serialize(const rocke_kernel_def_t* k, char** out_text)
 
     rocke_strbuf_append(&sb, SER_FORMAT_NAME " " SER_FORMAT_VERSION "\n");
     rocke_strbuf_append(&sb, "kernel @");
-    rocke_strbuf_append(&sb, k->name ? k->name : "");
+    {
+        const char* kn = k->name ? k->name : "";
+        if(ser_kernel_name_needs_quote(kn))
+        {
+            rocke_strbuf_append(&sb, "\"");
+            ser_escape(&sb, kn);
+            rocke_strbuf_append(&sb, "\"");
+        }
+        else
+        {
+            rocke_strbuf_append(&sb, kn);
+        }
+    }
     rocke_strbuf_append(&sb, " {\n");
 
     if(k->attrs.count > 0)
@@ -2251,14 +2339,42 @@ static rocke_status_t
         rocke_i_set_err(b, ROCKE_ERR_OOM, "kernel OOM");
         return b->status;
     }
-    char* kname = (char*)rocke_arena_alloc(&b->arena, nn + 1);
+    char* kname = NULL;
+    if(nn > 0 && ns[0] == '"')
+    {
+        /* The quoted form (§1.1): `@"<escaped>"`, closed by an unescaped quote
+         * that ends the name. */
+        size_t q = 1;
+        while(q < nn && ns[q] != '"')
+        {
+            q += ns[q] == '\\' ? 2 : 1;
+        }
+        if(q >= nn)
+        {
+            rocke_i_set_err(b, ROCKE_ERR_VALUE, "unterminated kernel name");
+            return b->status;
+        }
+        if(q + 1 != nn)
+        {
+            rocke_i_set_err(b, ROCKE_ERR_VALUE, "bad kernel line");
+            return b->status;
+        }
+        kname = ser_unescape(&b->arena, ns + 1, q - 1);
+    }
+    else
+    {
+        kname = (char*)rocke_arena_alloc(&b->arena, nn + 1);
+        if(kname)
+        {
+            memcpy(kname, ns, nn);
+            kname[nn] = '\0';
+        }
+    }
     if(!kname)
     {
         rocke_i_set_err(b, ROCKE_ERR_OOM, "kernel name OOM");
         return b->status;
     }
-    memcpy(kname, ns, nn);
-    kname[nn] = '\0';
     k->name = kname;
     rocke_attr_map_init(&k->attrs);
 

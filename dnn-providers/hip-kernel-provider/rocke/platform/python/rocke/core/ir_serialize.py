@@ -65,6 +65,8 @@ def _escape(s: str) -> str:
             out.append("\\n")
         elif ch == "\t":
             out.append("\\t")
+        elif ch == "\r":
+            out.append("\\r")
         else:
             out.append(ch)
     return "".join(out)
@@ -86,6 +88,8 @@ def _unescape(s: str) -> str:
                 out.append("\n")
             elif nxt == "t":
                 out.append("\t")
+            elif nxt == "r":
+                out.append("\r")
             else:
                 out.append(nxt)
             i += 2
@@ -93,6 +97,43 @@ def _unescape(s: str) -> str:
         out.append(ch)
         i += 1
     return "".join(out)
+
+
+def _kernel_name_needs_quote(name: str) -> bool:
+    """Whether the kernel line must carry ``name`` as a quoted string.
+
+    A name the line reader and the header strip would read back unchanged is
+    written bare (every kernel name before this rule is one, so their text is
+    byte-identical). The others -- a name with a newline or a carriage return
+    (the reader splits lines on them), one that starts with ``"`` (the quote
+    marks the quoted form) and one that starts or ends with whitespace (the
+    parser strips it) -- are written as ``@"<escaped>"`` (§1.1)."""
+    return (
+        "\n" in name
+        or "\r" in name
+        or name.startswith('"')
+        or (name != "" and (name[0].isspace() or name[-1].isspace()))
+    )
+
+
+def _split_kernel_name(kline: str) -> str:
+    """The kernel name of a stripped ``kernel @<name> {`` line (bare or quoted)."""
+    body = kline[len("kernel @") : -1]
+    if not body.startswith('"'):
+        return body.strip()
+    i = 1
+    while i < len(body):
+        if body[i] == "\\":
+            i += 2
+            continue
+        if body[i] == '"':
+            break
+        i += 1
+    else:
+        raise ValueError(f"unterminated kernel name in {kline!r}")
+    if body[i + 1 :].strip() != "":
+        raise ValueError(f"bad kernel line {kline!r}")
+    return _unescape(body[1:i])
 
 
 # --------------------------------------------------------------------------
@@ -317,7 +358,10 @@ def _read_quoted(sc: _Scanner) -> str:
 def serialize(kernel: KernelDef) -> str:
     """Render ``kernel`` as ``ck.dsl.ir/v1`` text. Deterministic."""
     lines: List[str] = [f"{FORMAT_NAME} {FORMAT_VERSION}"]
-    lines.append(f"kernel @{kernel.name} {{")
+    if _kernel_name_needs_quote(kernel.name):
+        lines.append(f'kernel @"{_escape(kernel.name)}" {{')
+    else:
+        lines.append(f"kernel @{kernel.name} {{")
     if kernel.attrs:
         lines.append(f"{_INDENT}attrs {_encode_attr_map(kernel.attrs)}")
     # params block (always emitted)
@@ -402,7 +446,7 @@ def parse(text: str) -> KernelDef:
     kline = src.next()
     if not (kline.startswith("kernel @") and kline.endswith("{")):
         raise ValueError(f"bad kernel line {kline!r}")
-    name = kline[len("kernel @") : -1].strip()
+    name = _split_kernel_name(kline)
 
     # value table: name -> Value (parsed-in order; defining-first)
     values: Dict[str, Value] = {}
