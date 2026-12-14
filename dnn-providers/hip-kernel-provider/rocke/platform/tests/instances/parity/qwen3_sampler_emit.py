@@ -88,8 +88,10 @@ def _spec(idx: int) -> Qwen3GreedySamplerSpec:
         # reject here (if C init runs the same check) or name the kernel with.
         return Qwen3GreedySamplerSpec(logits_dtype="fp16\n")
     if idx == 19:
-        # Control character in the kernel name.
-        return Qwen3GreedySamplerSpec(name="rocke_sampler\nx")
+        # Control character (a tab) in the kernel name. (A newline serializes to
+        # IR text the Python parser cannot read back, which the golden's
+        # canonical-IR lane cannot hash; the bridge test's name matrix covers it.)
+        return Qwen3GreedySamplerSpec(name="rocke_sampler\tx")
     if idx == 20:
         # A name past 1000 characters: kernel_name_join takes any length.
         return Qwen3GreedySamplerSpec(name="k" * 1001)

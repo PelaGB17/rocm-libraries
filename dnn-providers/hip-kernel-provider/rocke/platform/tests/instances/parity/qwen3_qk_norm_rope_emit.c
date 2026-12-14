@@ -94,7 +94,7 @@ static int make_spec(long idx, rocke_qwen3_qk_norm_rope_spec_t* spec, const char
         break;
     /* A control character in the name builds fine in Python. */
     case 17:
-        spec->name = "rocke_qk\nx";
+        spec->name = "rocke_qk\tx";
         break;
     case 18:
         spec->num_heads = 4;

@@ -114,7 +114,7 @@ static int make_spec(int idx, rocke_qwen3_sampler_spec_t* spec, const char** arc
         spec->logits_dtype = "fp16\n";
         break;
     case 19:
-        spec->name = "rocke_sampler\nx";
+        spec->name = "rocke_sampler\tx";
         break;
     case 20:
         spec->name = repeat_name("k", 1001);

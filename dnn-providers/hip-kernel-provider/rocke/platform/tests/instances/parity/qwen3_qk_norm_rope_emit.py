@@ -77,9 +77,11 @@ def _spec(idx: int):
     if idx == 16:
         return Qwen3QkNormRopeSpec(num_heads=32, name="rocke_qwen3_custom_qk")
     if idx == 17:
-        # A control character in the name builds fine (no name validator):
-        # the kernel name just carries it.
-        return Qwen3QkNormRopeSpec(num_heads=32, name="rocke_qk\nx")
+        # A control character (a tab) in the name builds fine (no name
+        # validator): the kernel name just carries it. (A newline serializes to
+        # IR text the Python parser cannot read back, which the golden's
+        # canonical-IR lane cannot hash; the bridge test's name matrix covers it.)
+        return Qwen3QkNormRopeSpec(num_heads=32, name="rocke_qk\tx")
     if idx == 18:
         # Qwen3 K: 4 heads, head_dim 128, fp16, interleaved, custom eps/block.
         return Qwen3QkNormRopeSpec(
