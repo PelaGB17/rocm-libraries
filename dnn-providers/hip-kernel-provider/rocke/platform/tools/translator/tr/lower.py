@@ -5490,6 +5490,13 @@ class Fn:
                     return CE(
                         f"std::{f.attr}(static_cast<double>({a_.code}))", rt, a_.pure
                     )
+            if f.attr == "prod":
+                # math.prod of an int sequence: an int64 product, 1 when empty
+                seq_ = self.bind(self.expr(node.args[0]), "xs")
+                el_ = T.seq_elem(seq_.t)
+                if el_ is not None and T.is_int(el_):
+                    return CE(f"py::prod({seq_.code})", T.I64, seq_.pure)
+                raise Refuse(node, f"math.prod over {seq_.t}")
         # builder methods
         if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name):
             recv = self.lookup(f.value.id)
