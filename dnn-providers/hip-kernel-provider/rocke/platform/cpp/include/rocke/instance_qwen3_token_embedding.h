@@ -46,7 +46,7 @@ bool rocke_qwen3_token_embedding_spec_validate(const rocke_qwen3_token_embedding
 
 /* py: Qwen3TokenEmbeddingSpec.kernel_name. ROCKE_OK, or ROCKE_ERR_VALUE for a
  * NULL spec or dtype, a NULL `out`, a buffer too small (`out` is then ""; never
- * cut) and a name past the internal 1024-byte buffer; ROCKE_ERR_OOM when an
+ * cut; a name of any length builds, so size `out` from it); ROCKE_ERR_OOM when an
  * allocation fails. A NULL `name` drops the prefix, as Python's None does. */
 rocke_status_t rocke_qwen3_token_embedding_spec_kernel_name(
     const rocke_qwen3_token_embedding_spec_t* self, char* out, size_t out_cap);

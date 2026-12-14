@@ -51,10 +51,9 @@ dtype (str)
 name (str or None)
   * ``str`` / ``str`` subclass, including non-ASCII, empty and control
     characters: identical IR (a control character stays in the kernel name).
-    None and "" drop the prefix, as in Python. Up to a combined name of about
-    1000 characters; a longer one overflows the twin's 1024-byte name buffer
-    and the twin refuses with ValueError "string result does not fit" where
-    Python builds (documented limit, pinned below).
+    None and "" drop the prefix, as in Python. Any length builds (the twin
+    sizes its name buffer from the name; 100000 characters, ASCII and
+    multi-byte UTF-8, give identical IR and LLVM text).
   * a NUL inside the name: Python builds; a C string cannot carry it, so native
     and router raise ``ValueError``.
   * truthy non-str (5): Python's join raises TypeError; router replays it.
@@ -101,8 +100,8 @@ _REQUIRED_SYMBOLS = (
     "qwen3_token_embedding_verify",
 )
 
-# Parity configs that build (0..22, 30) and the refusals the driver pins.
-_VALID_INDICES = [*range(0, 23), 30]
+# Parity configs that build (0..22, 30..32) and the refusals the driver pins.
+_VALID_INDICES = [*range(0, 23), 30, 31, 32]
 # config -> (spec kwargs, arch) of the refusals the driver pins; 24 and 26..29
 # are refused by __post_init__ (no spec exists), 23 and 25 by the builder.
 _REFUSED = {
@@ -263,7 +262,18 @@ def test_unknown_arch_reason_is_carried_whole():
     assert str(got).endswith('Add a row to arch_specs.json."')
 
 
-@pytest.mark.parametrize("arch", ["", "gfx0", "GFX1250", "gfx1250 "])
+@pytest.mark.parametrize(
+    "arch",
+    [
+        "",
+        "gfx0",
+        "GFX1250",
+        "gfx1250 ",
+        "gfx" + "9" * 2000,
+        "gfx" + "9" * 100000,
+        "gfx\u00e9\u2603'\"\x01" * 500,
+    ],
+)
 def test_unknown_arch_spellings_refused_identically(arch):
     spec = Qwen3TokenEmbeddingSpec()
     expected = _python_error(lambda: build_qwen3_token_embedding(spec, arch=arch))
@@ -596,16 +606,23 @@ def test_name_with_nul_is_refused_natively():
         lower_qwen3_token_embedding(spec, backend="cpp")
 
 
-@pytest.mark.parametrize("length", [1015, 3000])
-def test_name_beyond_the_kernel_name_buffer_is_refused(length):
-    """Python builds any name; the twin's kernel_name buffer is 1024 bytes, and
-    a longer name is refused rather than cut (a documented limit)."""
-    spec = Qwen3TokenEmbeddingSpec(name="n" * length)
-    build_qwen3_token_embedding(spec)
-    with pytest.raises(ValueError, match="string result does not fit"):
-        native.qwen3_token_embedding_serialize_ir(
-            qwen3_token_embedding_spec_to_dict(spec), "gfx1250"
-        )
+@pytest.mark.parametrize(
+    "name",
+    [
+        "n" * 1001,
+        "n" * 1015,
+        "n" * 1024,
+        "n" * 5000,
+        "n" * 100000,
+        "\u00e9\u2603\U0001f600" * 400,
+        "\u00e9\u2603\U0001f600" * 20000,
+    ],
+    ids=["a1001", "a1015", "a1024", "a5000", "a100000", "utf8_1200", "utf8_60000"],
+)
+def test_long_names_build_identically(name):
+    """A name of any length builds in Python, so it builds through the twin,
+    the binding and the router with identical IR and LLVM text."""
+    _both_directions(Qwen3TokenEmbeddingSpec(name=name))
 
 
 def test_dict_with_non_dict_spec_is_a_type_error():

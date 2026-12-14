@@ -141,6 +141,12 @@ def _spec(idx: int) -> "Qwen3TokenEmbeddingSpec | tuple":
         # the emitted symbol truncates at the newline; the twin must build
         # the same kernel.
         return Qwen3TokenEmbeddingSpec(name="rocke_qwen3_embed\nx")
+    if idx == 31:
+        # Valid in Python at any length: a name past 1024 characters.
+        return Qwen3TokenEmbeddingSpec(name="n" * 5000)
+    if idx == 32:
+        # Multi-byte UTF-8 (2, 3 and 4 bytes per character), 3600 bytes.
+        return Qwen3TokenEmbeddingSpec(name="\u00e9\u2603\U0001f600" * 400)
     raise SystemExit(f"unknown config index {idx}")
 
 
@@ -169,7 +175,7 @@ def main() -> int:
         _spec,
         _build,
         arch="gfx1250",
-        usage="usage: qwen3_token_embedding_emit.py <config_index 0..30> [mode]\n",
+        usage="usage: qwen3_token_embedding_emit.py <config_index 0..32> [mode]\n",
     )
 
 

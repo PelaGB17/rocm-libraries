@@ -23,6 +23,7 @@
 #include <new>
 #include <string>
 #include <string_view>
+#include <vector>
 
 // ---- allocation failure injection ------------------------------------------
 
@@ -310,6 +311,14 @@ bool test_refusals_and_limits()
     ok &= check(!rocke_qwen3_token_embedding_arch_supported("gfx000", reason, sizeof(reason))
                     && std::strlen(reason) > 255 && reason[std::strlen(reason) - 1] == '"',
                 "unknown arch reason carried whole");
+    // A long arch string is embedded in the reason whole, not cut.
+    const std::string long_arch = "gfx" + std::string(100000, '9');
+    std::vector<char> long_reason(long_arch.size() * 4 + 8192);
+    ok &= check(!rocke_qwen3_token_embedding_arch_supported(
+                    long_arch.c_str(), long_reason.data(), long_reason.size())
+                    && std::strlen(long_reason.data()) > long_arch.size() + 255
+                    && contains(long_reason.data(), long_arch.c_str()),
+                "long unknown arch reason carried whole");
 
     // The largest grid and a block of 0 (Python's ZeroDivisionError).
     int out[3] = {0, 0, 0};
@@ -346,22 +355,26 @@ bool test_refusals_and_limits()
     ok &= check(rocke_qwen3_token_embedding_spec_kernel_name(&spec, exact, n) == ROCKE_ERR_VALUE,
                 "kernel_name one byte short");
 
-    // A prefix past the internal 1024-byte name buffer is refused (kernel_name
-    // and build), never cut.
-    const std::string huge(2000, 'n');
-    s = spec;
-    s.name = huge.c_str();
-    char big[4096];
-    ok &= check(rocke_qwen3_token_embedding_spec_kernel_name(&s, big, sizeof(big)) != ROCKE_OK,
-                "kernel_name oversized prefix refused");
-    ok &= check_builder_refusal(
-        b, rocke_build_qwen3_token_embedding_new(&b, &s, "gfx1250"), "oversized name build");
-    // A long name that still fits builds, name intact.
-    const std::string long_name(900, 'n');
-    s.name = long_name.c_str();
-    ok &= check(rocke_qwen3_token_embedding_spec_kernel_name(&s, big, sizeof(big)) == ROCKE_OK
-                    && std::strlen(big) == 900 + std::strlen("_h2048_bf16_v8"),
-                "kernel_name long prefix");
+    // A name of any length builds (the buffer is sized from the name), the
+    // text intact; an undersized caller buffer still fails, never cuts.
+    const char* const suffix = "_h2048_bf16_v8";
+    for(size_t len : {1001, 1024, 5000, 100000})
+    {
+        const std::string long_name(len, 'n');
+        s = spec;
+        s.name = long_name.c_str();
+        std::string big(len + 64, 'x');
+        ok &= check(rocke_qwen3_token_embedding_spec_kernel_name(&s, &big[0], big.size())
+                            == ROCKE_OK
+                        && std::strlen(big.c_str()) == len + std::strlen(suffix)
+                        && big.compare(0, len, long_name) == 0,
+                    "kernel_name long prefix");
+        ok &= check(rocke_qwen3_token_embedding_spec_kernel_name(&s, &big[0], len)
+                        == ROCKE_ERR_VALUE,
+                    "kernel_name long prefix, short buffer");
+        ok &= build_ok(
+            b, rocke_build_qwen3_token_embedding_new(&b, &s, "gfx1250"), "long name build");
+    }
 
     // The valid builds, every dtype spelling and vec.
     for(const char* dtype : {"bf16", "fp16", "f16"})
@@ -480,6 +493,40 @@ bool test_allocation_failures()
             return check(st == ROCKE_OK, "kernel_name without a failed allocation");
         });
 
+    // The same over the name storage sized from a 5000-character name.
+    static const std::string long_name(5000, 'n');
+    auto long_spec = spec;
+    long_spec.name = long_name.c_str();
+    static char long_out[6000];
+    ok &= sweep_allocation_failures(
+        "kernel_name long name",
+        true,
+        [&]() {
+            std::memset(long_out, 'x', sizeof(long_out));
+            const rocke_status_t st = rocke_qwen3_token_embedding_spec_kernel_name(
+                &long_spec, long_out, sizeof(long_out));
+            disarm();
+            return st;
+        },
+        [&](rocke_status_t st) { return st != ROCKE_OK && long_out[0] == '\0'; },
+        [&](rocke_status_t st) {
+            return check(st == ROCKE_OK && std::strlen(long_out) == 5014,
+                         "long kernel_name without a failed allocation");
+        });
+    ok &= sweep_allocation_failures(
+        "build long name",
+        true,
+        [&]() { return build_for_sweep(long_spec, "gfx1250"); },
+        [&](rocke_kernel_def_t* k) {
+            const bool reported = k == nullptr && !rocke_ir_builder_ok(&g_builder);
+            rocke_ir_builder_free(&g_builder);
+            return reported;
+        },
+        [&](rocke_kernel_def_t* k) {
+            const bool whole = k != nullptr && rocke_ir_builder_ok(&g_builder);
+            rocke_ir_builder_free(&g_builder);
+            return check(whole, "long-name build without a failed allocation succeeds");
+        });
     // spec_validate on a refusal and arch_supported on an unknown arch: false
     // with a non-empty reason (the text or "out of memory").
     auto bad = spec;

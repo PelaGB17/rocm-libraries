@@ -3,7 +3,7 @@
  *
  * tests/parity/qwen3_token_embedding_emit.c -- C-side emitter for the gfx1250
  * token-embedding gather instance parity harness. Mirrors
- * qwen3_token_embedding_emit.py index for index (0..30): builds the
+ * qwen3_token_embedding_emit.py index for index (0..32): builds the
  * rocke_qwen3_token_embedding_spec_t of the config, then follows the Python's
  * own order of checks:
  *
@@ -151,6 +151,24 @@ static int make_spec(long idx, rocke_qwen3_token_embedding_spec_t* spec, const c
     case 30:
         spec->name = "rocke_qwen3_embed\nx";
         break;
+    /* ---- Valid in Python at any length ---- */
+    case 31:
+    {
+        static char name[5001];
+        memset(name, 'n', 5000);
+        name[5000] = '\0';
+        spec->name = name;
+        break;
+    }
+    case 32:
+    {
+        static char name[3601];
+        for(int i = 0; i < 400; ++i)
+            memcpy(name + 9 * i, "\xc3\xa9\xe2\x98\x83\xf0\x9f\x98\x80", 9);
+        name[3600] = '\0';
+        spec->name = name;
+        break;
+    }
     default:
         return -1;
     }
@@ -168,7 +186,7 @@ int main(int argc, char** argv)
     rocke_parity_stdio_binary();
     if(argc < 2 || argc > 3)
     {
-        fprintf(stderr, "usage: %s <config_index 0..30> [mode]\n", argv[0]);
+        fprintf(stderr, "usage: %s <config_index 0..32> [mode]\n", argv[0]);
         return 2;
     }
     const char* mode = argc == 3 ? argv[2] : "ll";

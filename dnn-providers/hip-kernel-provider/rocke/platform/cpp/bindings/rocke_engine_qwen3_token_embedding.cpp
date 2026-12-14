@@ -149,8 +149,12 @@ auto with_kernel(const py::dict& d, const std::string& arch, const char* fn, Con
     reason[0] = '\0';
     if(!rocke_qwen3_token_embedding_spec_validate(&s.spec, reason, sizeof reason))
         throw py::value_error(reason);
-    if(!rocke_qwen3_token_embedding_arch_supported(arch.c_str(), reason, sizeof reason))
-        rocke_bind::refuse_not_implemented(reason);
+    /* The unknown-arch reason embeds the arch string (repr-escaped, at most 4x
+     * its length): the buffer is sized from it. */
+    std::vector<char> arch_reason(arch.size() * 4 + 8192, '\0');
+    if(!rocke_qwen3_token_embedding_arch_supported(
+           arch.c_str(), arch_reason.data(), arch_reason.size()))
+        rocke_bind::refuse_not_implemented(arch_reason.data());
     rocke_ir_builder_t b;
     rocke_kernel_def_t* k = rocke_build_qwen3_token_embedding_new(&b, &s.spec, arch.c_str());
     auto guard = rocke_bindings::own_builder(&b, rocke_ir_builder_free);

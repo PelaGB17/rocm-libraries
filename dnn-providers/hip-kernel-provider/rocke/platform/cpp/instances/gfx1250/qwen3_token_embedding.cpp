@@ -53,19 +53,25 @@ std::string py_Qwen3TokenEmbeddingSpec_kernel_name(const rocke_qwen3_token_embed
     std::vector<const char*> cstrs_4;
     for(const auto& s_ : parts_1)
         cstrs_4.push_back(s_.c_str());
-    char buf_5[1024] = "";
+    /* Hand-edited: the generated fixed 1024-byte buffer refused a name Python
+     * builds (any length). The buffer is sized from its inputs (the name, the
+     * parts and a separator each). */
+    size_t cap_5 = (self->name != nullptr ? strlen(self->name) : 0) + 8;
+    for(const auto& s_ : parts_1)
+        cap_5 += s_.size() + 1;
+    std::vector<char> buf_5(cap_5, '\0');
     [[maybe_unused]] const rocke_status_t ok_6 = rocke_kernel_name_join(self->name,
                                                                         cstrs_4.data(),
                                                                         (int)py::len(parts_1),
                                                                         nullptr,
                                                                         nullptr,
                                                                         0,
-                                                                        buf_5,
-                                                                        sizeof(buf_5),
+                                                                        buf_5.data(),
+                                                                        buf_5.size(),
                                                                         nullptr);
     if(ok_6 != ROCKE_OK)
         throw ckc::ValueError("string result does not fit");
-    return std::string(buf_5);
+    return std::string(buf_5.data());
 }
 
 /* py: qwen3_token_embedding_grid (qwen3_token_embedding.py:74) */
@@ -219,10 +225,16 @@ void require_spec(const rocke_qwen3_token_embedding_spec_t* spec)
 bool rocke_qwen3_token_embedding_arch_supported(const char* arch, char* reason, size_t reason_cap)
 {
     return py_adapt::with_reason<bool>(reason, reason_cap, false, [&]() -> bool {
-        const std::tuple<bool, const char*> r
-            = py__require_supported(arch != nullptr ? arch : "gfx1250");
-        if(!std::get<0>(r))
-            throw ckc::NotImplError(py::str(std::get<1>(r)));
+        const char* gfx = arch != nullptr ? arch : "gfx1250";
+        if(rocke_arch_target_from_gfx(gfx) == nullptr)
+        {
+            /* The message embeds the arch string (repr-escaped, at most 4x its
+             * length), so it is formatted into storage sized from it; the
+             * shared adapter's fixed 4096-byte scratch would cut a long one. */
+            std::vector<char> why(strlen(gfx) * 4 + 4096, '\0');
+            rocke_set_unknown_arch_reason(why.data(), why.size(), gfx);
+            throw ckc::NotImplError(std::string(why.data()));
+        }
         return true;
     });
 }
