@@ -629,7 +629,8 @@ if(ROCKE_BUILD_PYBIND AND BUILD_TESTING AND NOT WIN32
   set(_rocke_bc_bridge_tests
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/instances/test_batched_contraction_cpp_bridge.py"
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/instances/test_batched_contraction_cpp_matrix.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/tests/instances/test_batched_contraction_cpp_bounds.py")
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/instances/test_batched_contraction_cpp_bounds.py"
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/instances/test_batched_contraction_cpp_multifield.py")
   add_test(
     NAME rocke_batched_contraction_bridge_pytest
     COMMAND sh -c
@@ -1362,7 +1363,8 @@ if(ROCKE_INSTALL_TESTS)
            instances/test_qwen3_kv_cache_cpp_bridge.py
            instances/test_batched_contraction_cpp_bridge.py
            instances/test_batched_contraction_cpp_matrix.py
-           instances/test_batched_contraction_cpp_bounds.py)
+           instances/test_batched_contraction_cpp_bounds.py
+           instances/test_batched_contraction_cpp_multifield.py)
       if(ROCKE_BUILD_PYBIND AND NOT WIN32)
         rocke_installed_pytest_entry(_rocke_pytest_entry rocke_batched_transpose_bridge_pytest
           TESTS "${ROCKE_TEST_CTEST_REL}tests/instances/test_batched_transpose_cpp_bridge.py"
@@ -1411,6 +1413,7 @@ if(ROCKE_INSTALL_TESTS)
           TESTS "${ROCKE_TEST_CTEST_REL}tests/instances/test_batched_contraction_cpp_bridge.py"
                 "${ROCKE_TEST_CTEST_REL}tests/instances/test_batched_contraction_cpp_matrix.py"
                 "${ROCKE_TEST_CTEST_REL}tests/instances/test_batched_contraction_cpp_bounds.py"
+                "${ROCKE_TEST_CTEST_REL}tests/instances/test_batched_contraction_cpp_multifield.py"
           ARGUMENTS -m "${_ROCKE_PLATFORM_PYTEST_MARKERS}" -v -rs ${_ROCKE_PLATFORM_PYTEST_ITEM_TIMEOUT}
           LABELS ckc python host standard
           ENVIRONMENT "\${_rocke_platform_pytest_environment}"

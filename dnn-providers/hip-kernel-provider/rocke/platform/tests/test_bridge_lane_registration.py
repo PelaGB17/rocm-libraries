@@ -77,6 +77,20 @@ def test_bridge_tests_are_registered_like_their_neighbours(
     assert "$<TARGET_FILE_DIR:rocke_engine>" in block.group(2)
     assert "/python" in block.group(2)
     # the installed-tree entry
-    assert re.search(
-        rf"rocke_installed_pytest_entry\(_rocke_pytest_entry {name}\b", cmake_text
-    ), f"no installed-tree entry {name}"
+    entry = re.search(
+        rf"rocke_installed_pytest_entry\(_rocke_pytest_entry {name}\b(.*?)TIMEOUT",
+        cmake_text,
+        re.S,
+    )
+    assert entry, f"no installed-tree entry {name}"
+    # every bridge file of the kernel runs in BOTH entries (a file in the
+    # ignore list and pending_lanes but in no entry would never run)
+    guard = re.search(
+        rf"if\(ROCKE_BUILD_PYBIND AND BUILD_TESTING(?:(?!endif\(\)).)*?NAME {name}\b.*?endif\(\)",
+        cmake_text,
+        re.S,
+    )
+    assert guard, f"no guarded build-tree block for {name}"
+    for file in files:
+        assert file in guard.group(0), f"{file} is not in the build-tree {name}"
+        assert file in entry.group(1), f"{file} is not in the installed {name}"
