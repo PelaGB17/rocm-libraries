@@ -293,7 +293,9 @@ rocBLAS-backed FP32 forward profile when its helper is installed in an
 overlay. The option is OFF by default and adds no objects to the shipped
 catalog. The profile is limited to the qualified single-batch BSHD shapes
 and uses caller workspace for scores, pointer tables when needed, and
-rocBLAS scratch. Set `global.workspace_size_limit` to cap this workspace.
+rocBLAS scratch. Direct backend `EngineConfig` callers can pass `global.workspace_size_limit`
+to cap this workspace (frontend `Graph` knob advertisement for ingestor engines is tracked in
+`ALMIOPEN-3562`).
 For the qualified Q257/KV1025 and Q513/KV513 causal shapes, split-query
 profiles reuse score scratch when the full materialized plan exceeds the
 limit. A zero limit retains the zero-workspace FlyDSL candidate.
