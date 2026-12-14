@@ -1149,6 +1149,7 @@ PENDING: tuple[PendingTest, ...] = (
         "platform/tools/translator/tests/test_regen_scaffold.py",
         "platform/tools/translator/tests/test_reports.py",
         "platform/tools/translator/tests/test_rocke_methods.py",
+        "platform/tools/translator/tests/test_sized_string_rules.py",
         "platform/tools/translator/tests/test_translate_golden.py",
         "platform/tools/translator/tests/test_unused_internal.py",
         whole_file=True,

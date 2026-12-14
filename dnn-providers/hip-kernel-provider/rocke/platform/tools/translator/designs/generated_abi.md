@@ -71,6 +71,16 @@ Owned lists replace every count companion: the callee knows the length
 after running once, so nothing runs twice (running an IR-emitting function
 twice would emit its ops twice).
 
+### What an entry does at the C boundary
+
+Every generated entry is safe to call with anything a C caller can pass, and
+its header comment says so (`/* py: f. ... */`):
+
+- **String results** (gap G8): the storage of a string a C twin writes is sized
+  from the call's string inputs (each string and each string of an array, plus a
+  separator), grown and retried on `ROCKE_ERR_VALUE` when the inputs do not show
+  its length. A name of 100000 characters builds.
+
 ### Tagged values
 
 Class families with overridden methods and declared duck-typed peers

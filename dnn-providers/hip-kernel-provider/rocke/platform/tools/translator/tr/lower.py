@@ -8145,6 +8145,7 @@ class Fn:
             outs = {**fixed, **(outs or {})}
         self._err = None
         self._gen = {}  # generated-ABI outputs of this call (gen_call reads them)
+        self._gen_cf = (cf, extra)  # the call's C declaration (str_out sizing)
         has_of = {sl.get("has"): sl for sl in slots.values() if sl.get("has")}
         args = []
         last_seq = None
@@ -8315,13 +8316,48 @@ class Fn:
             args.append(f"sizeof({g['reason_buf']})")
             return True
         if role == "str_out":
+            # A string result is written into storage sized from the call's own
+            # inputs, never a fixed scratch: Python's str has no length limit.
+            # Every string argument (and every string of an array argument)
+            # adds its length and a separator.
+            cf, extra = self._gen_cf
+            cap = self.tmp("cap")
+            terms, loops = [], []
+            for k, ((cty, _cn), a) in enumerate(zip(cf.params, args)):
+                if a == "nullptr":
+                    continue
+                if cty == T.STR:
+                    terms.append(f"({a} != nullptr ? strlen({a}) : 0) + 1")
+                elif cty == "const char* const*":
+                    cnt = next(
+                        (
+                            args[j]
+                            for j in range(k + 1, len(args))
+                            if extra.get(cf.params[j][1]) == "count"
+                        ),
+                        None,
+                    )
+                    if cnt is not None and cnt != "0":
+                        i_ = self.tmp("i")
+                        loops.append(
+                            f"for(size_t {i_} = 0; {i_} < (size_t)({cnt}); ++{i_}) "
+                            f"{cap} += ({a}[{i_}] != nullptr ? strlen({a}[{i_}]) : 0) + 1;"
+                        )
+            base = 8 if terms or loops else 1024  # no string input to size from
+            self.emit(
+                f"size_t {cap} = {base}" + "".join(f" + {t}" for t in terms) + ";"
+            )
+            for ln in loops:
+                self.emit(ln)
             b_ = self.tmp("buf")
-            self.emit(f'char {b_}[1024] = "";')
-            g["str"] = b_
-            args.append(b_)
+            self.emit(f"std::vector<char> {b_}({cap}, '\\0');")
+            g["str"] = f"{b_}.data()"
+            g["str_buf"] = b_
+            g["str_cap"] = f"{b_}.size()"
+            args.append(f"{b_}.data()")
             return True
         if role == "str_cap":
-            args.append(f"sizeof({g['str']})")
+            args.append(g["str_cap"])
             return True
         if role == "arena":
             # the helper's string results live in it until the end of this scope
@@ -8355,7 +8391,19 @@ class Fn:
         ok = None
         if cf.ret != "void":
             ok = self.tmp("ok")
-            self.emit(f"[[maybe_unused]] const {decl_type(cf.ret)} {ok} = {call};")
+            if "str_buf" in g and cf.ret == "rocke_status_t":
+                # a string whose length the arguments do not show (a name built
+                # from a struct): ROCKE_ERR_VALUE is "does not fit", so grow and
+                # call again (Python's str has no length limit)
+                buf = g["str_buf"]
+                self.emit(f"[[maybe_unused]] rocke_status_t {ok};")
+                self.emit(
+                    f"for(;;) {{ {ok} = {call}; if({ok} != ROCKE_ERR_VALUE"
+                    f" || {buf}.size() > ((size_t)1 << 26)) break;"
+                    f" {buf}.assign({buf}.size() * 2, '\\0'); }}"
+                )
+            else:
+                self.emit(f"[[maybe_unused]] const {decl_type(cf.ret)} {ok} = {call};")
         else:
             self.emit(f"{call};")
         takes_b = any(t == T.B for t, _ in cf.params)
