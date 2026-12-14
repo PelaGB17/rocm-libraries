@@ -20,15 +20,11 @@ from what this script writes.
 
 from __future__ import annotations
 
-import os
 import re
 import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-
-os.environ.setdefault("ROCKE_BACKEND", "python")
-os.environ["ROCKE_LLVM_FLAVOR"] = "llvm22"
 
 from rocke.core.ir import F32, I32, IRBuilder, PtrType  # noqa: E402
 from rocke.core.lower_llvm import lower_kernel_to_llvm  # noqa: E402

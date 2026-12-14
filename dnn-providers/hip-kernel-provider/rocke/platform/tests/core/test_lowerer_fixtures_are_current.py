@@ -12,7 +12,6 @@ as a C++ test that keeps checking yesterday's text.
 from __future__ import annotations
 
 import importlib.util
-import os
 from pathlib import Path
 
 import pytest
@@ -25,16 +24,8 @@ def _generator():
         "gen_lowerer_fixtures", _HERE / "gen_lowerer_fixtures.py"
     )
     module = importlib.util.module_from_spec(spec)
-    saved = {k: os.environ.get(k) for k in ("ROCKE_BACKEND", "ROCKE_LLVM_FLAVOR")}
-    try:
-        spec.loader.exec_module(module)
-        return module.files()
-    finally:
-        for key, value in saved.items():
-            if value is None:
-                os.environ.pop(key, None)
-            else:
-                os.environ[key] = value
+    spec.loader.exec_module(module)
+    return module.files()
 
 
 _FILES = _generator()
