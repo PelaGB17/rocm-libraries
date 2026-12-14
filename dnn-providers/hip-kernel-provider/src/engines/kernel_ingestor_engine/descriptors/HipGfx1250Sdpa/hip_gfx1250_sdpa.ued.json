@@ -1,0 +1,13 @@
+{
+  "version": "1.0",
+  "id": "52978ff5-6fd3-5737-ae1e-5c892fc45515",
+  "name": "hipkernel:HipGfx1250Sdpa",
+  "sdk_version": "1.2.0",
+  "graph_match": {
+    "native": "hipkernel.hip_gfx1250_sdpa.graph_match"
+  },
+  "sort_kernel_catalog": {
+    "default": "78d9b755-1263-50c1-aca2-bddef384f555"
+  },
+  "metadata": "8c56677f-9585-5fd5-a6d5-c91a48b9d1a0"
+}

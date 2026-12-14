@@ -1,0 +1,185 @@
+{
+  "version": "1.0",
+  "id": "ad3de4bc-7dec-5618-be53-db0273f40cbf",
+  "name": "hipkernel:hip_gfx1250_sdpa",
+  "arch": [
+    "gfx1250"
+  ],
+  "matchers": [
+    "678be10b-6e03-5fa3-94b8-4bd46b58928c"
+  ],
+  "engine": "52978ff5-6fd3-5737-ae1e-5c892fc45515",
+  "dispatch": "d761f8aa-7b9f-5f7a-be96-96f43be2e0c5",
+  "provenance": {
+    "specialization_contract": {
+      "schema_version": 1,
+      "consumers": [
+        {
+          "engine_id": "52978ff5-6fd3-5737-ae1e-5c892fc45515",
+          "kmd_id": "8c56677f-9585-5fd5-a6d5-c91a48b9d1a0",
+          "metadata_fields": [],
+          "matcher_only_fields": [
+            "module"
+          ],
+          "bindings": {},
+          "vocabulary": {}
+        }
+      ]
+    }
+  },
+  "kernelDescriptors": [
+    {
+      "version": "1.0",
+      "id": "639f2826-de11-57ab-ade6-cbba6e3000bd",
+      "name": "hip_gfx1250_sdpa.bwd_pitch_copy",
+      "arch": [
+        "gfx1250"
+      ],
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/FlydslSdpaBwdPitchCopy.hip",
+        "entry": "hkp_bwd_pitch_pack_59",
+        "build": {
+          "flags": [
+            "-O3",
+            "-std=c++17",
+            "-fno-strict-aliasing"
+          ]
+        }
+      },
+      "metadata": {
+        "module": "FlydslSdpaBwdPitchCopy"
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "733eff9b-4bbc-558a-b8c7-a5644652be98",
+      "name": "hip_gfx1250_sdpa.split_kv",
+      "arch": [
+        "gfx1250"
+      ],
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/Gfx1250SplitKv.hip",
+        "entry": "hkp_splitkv_merge_bf16_128",
+        "build": {
+          "flags": [
+            "-O3",
+            "-std=c++17",
+            "-fno-strict-aliasing"
+          ]
+        }
+      },
+      "metadata": {
+        "module": "Gfx1250SplitKv"
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "40a2cb2a-95c3-5013-b74b-b27cb968abba",
+      "name": "hip_gfx1250_sdpa.single_visible_backward",
+      "arch": [
+        "gfx1250"
+      ],
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/Gfx1250SingleVisibleBackward.hip",
+        "entry": "hkp_single_visible_key",
+        "build": {
+          "flags": [
+            "-O3",
+            "-std=c++17",
+            "-fno-strict-aliasing",
+            "-fno-fast-math",
+            "-ffp-contract=off",
+            "-fdenormal-fp-math=ieee"
+          ]
+        }
+      },
+      "metadata": {
+        "module": "Gfx1250SingleVisibleBackward"
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "97b47de3-5613-5f5a-867c-8f679c0ae200",
+      "name": "hip_gfx1250_sdpa.short_mha_backward",
+      "arch": [
+        "gfx1250"
+      ],
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/Gfx1250ShortMhaBackward.hip",
+        "entry": "hkp_short_mha_bwd_4",
+        "build": {
+          "flags": [
+            "-O3",
+            "-std=c++17",
+            "-fno-strict-aliasing",
+            "-fno-fast-math",
+            "-ffp-contract=off",
+            "-fdenormal-fp-math=ieee"
+          ]
+        }
+      },
+      "metadata": {
+        "module": "Gfx1250ShortMhaBackward"
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "dd16b23a-f9cd-540b-be0a-de07c7b53204",
+      "name": "hip_gfx1250_sdpa.fp32_backward",
+      "arch": [
+        "gfx1250"
+      ],
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/Gfx1250Fp32Backward.hip",
+        "entry": "hkp_fp32_bwd_key",
+        "build": {
+          "flags": [
+            "-O3",
+            "-std=c++17",
+            "-fno-strict-aliasing"
+          ]
+        }
+      },
+      "metadata": {
+        "module": "Gfx1250Fp32Backward"
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "15bd8a08-828d-574c-8dd2-34a914fd9964",
+      "name": "hip_gfx1250_sdpa.fp32_prefix",
+      "arch": [
+        "gfx1250"
+      ],
+      "kernel_source": {
+        "kind": "hip",
+        "source": "kernels/Gfx1250Fp32Prefix.hip",
+        "entry": "hkp_fp32_prefix_slice",
+        "build": {
+          "flags": [
+            "-O3",
+            "-std=c++17",
+            "-fno-strict-aliasing",
+            "-fno-fast-math",
+            "-ffp-contract=off",
+            "-fdenormal-fp-math=ieee"
+          ]
+        }
+      },
+      "metadata": {
+        "module": "Gfx1250Fp32Prefix"
+      },
+      "priority": 0
+    }
+  ]
+}

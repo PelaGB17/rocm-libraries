@@ -1,25 +1,309 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
+#include "AlgorithmEngine.hpp"
 #include "Fp32BackwardLaunch.hpp"
 #include "Fp32PrefixLaunch.hpp"
-#include "Gfx1250SdpaModuleLoader.hpp"
 #include "ShortMhaBackwardLaunch.hpp"
 #include "SingleVisibleBackwardLaunch.hpp"
 #include "SplitKvLaunch.hpp"
+#include "compilation/KpackKernelLoader.hpp"
+#include "compilation/KpackModuleCache.hpp"
+#include "compilation/KpackProgram.hpp"
+#ifdef HIPDNN_ENGINE_ASM_SDPA
+#include "engines/asm_sdpa_engine/asm/PluginModuleDir.hpp"
+#endif
+#include "engines/kernel_ingestor_engine/KernelIngestorEngine.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdPitchCopy.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <exception>
+#include <filesystem>
+#include <fstream>
 #include <limits>
+#include <memory>
+#include <mutex>
+#include <stdexcept>
 #include <string>
+#include <system_error>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
+#include <hipdnn_plugin_sdk/ArchMatch.hpp>
+#include <hipdnn_plugin_sdk/DeviceQuery.hpp>
+#include <hipdnn_plugin_sdk/PluginLogging.hpp>
+#include <nlohmann/json.hpp>
 
 namespace
 {
-using hip_kernel_provider::gfx1250_sdpa_engine::HsacoModuleCache;
 
-hipError_t launchKernel(const char* hsacoName,
+struct PackedModuleSpec
+{
+    std::filesystem::path archive;
+    std::string tocKey;
+    std::string sha256;
+    std::string label;
+};
+
+std::filesystem::path findPackedKdp(const std::string& arch)
+{
+    static constexpr const char* BUNDLE_DIR = "HipGfx1250Sdpa";
+    static constexpr const char* KDP_FILE = "hip_gfx1250_sdpa.kdp.json";
+
+    std::vector<std::filesystem::path> candidates;
+    for(const auto& root :
+        hip_kernel_provider::kernel_ingestor_engine::descriptorSearchDirectories())
+    {
+        candidates.push_back(root / arch / BUNDLE_DIR / KDP_FILE);
+        candidates.push_back(root / BUNDLE_DIR / KDP_FILE);
+    }
+    try
+    {
+#ifdef HIPDNN_ENGINE_ASM_SDPA
+        const auto pluginDir = asm_sdpa_engine::asm_kernels::currentPluginDirectory();
+#else
+        const auto pluginDir = hipdnn_data_sdk::utilities::getLoadedLibraryDirectoryForAddress(
+            reinterpret_cast<const void*>(&findPackedKdp));
+#endif
+        candidates.push_back(pluginDir / "arch_content" / "hip-kernel-provider" / arch / BUNDLE_DIR
+                             / KDP_FILE);
+    }
+    catch(const std::runtime_error&)
+    {
+        // Static test binary without a shared library path; earlier roots still cover it.
+    }
+
+    std::error_code ec;
+    for(const auto& candidate : candidates)
+    {
+        if(std::filesystem::is_regular_file(candidate, ec))
+        {
+            return candidate;
+        }
+        ec.clear();
+    }
+    return {};
+}
+
+std::unordered_map<std::string, PackedModuleSpec>
+    parsePackedKdp(const std::filesystem::path& kdpPath)
+{
+    std::unordered_map<std::string, PackedModuleSpec> specs;
+    std::ifstream in(kdpPath);
+    if(!in)
+    {
+        return specs;
+    }
+    const auto document = nlohmann::json::parse(in, nullptr, false);
+    if(document.is_discarded() || !document.is_object() || !document.contains("kernelDescriptors")
+       || !document.at("kernelDescriptors").is_array())
+    {
+        return specs;
+    }
+    for(const auto& entry : document.at("kernelDescriptors"))
+    {
+        if(!entry.is_object() || !entry.contains("kernel_source") || !entry.contains("metadata"))
+        {
+            continue;
+        }
+        const auto& metadata = entry.at("metadata");
+        const auto& source = entry.at("kernel_source");
+        if(!metadata.is_object() || !source.is_object() || !metadata.contains("module")
+           || !metadata.at("module").is_string())
+        {
+            continue;
+        }
+        if(source.value("kind", std::string{}) != "kpack")
+        {
+            continue;
+        }
+        const auto library = source.value("library", std::string{});
+        const auto tocKey = source.value("toc_key", std::string{});
+        const auto sha256 = source.value("sha256", std::string{});
+        if(library.empty() || tocKey.empty() || sha256.empty())
+        {
+            continue;
+        }
+        const auto moduleName = metadata.at("module").get<std::string>();
+        PackedModuleSpec spec;
+        spec.archive = (kdpPath.parent_path() / library).lexically_normal();
+        spec.tocKey = tocKey;
+        spec.sha256 = sha256;
+        spec.label = entry.value("name", moduleName);
+        specs.emplace(moduleName, std::move(spec));
+    }
+    return specs;
+}
+
+hipError_t resolveDeviceOrdinal(hipStream_t stream, int* ordinalOut)
+{
+    int ordinal = -1;
+    if(!hipdnn_plugin_sdk::isDefaultStream(stream)
+       && hipdnn_plugin_sdk::getDeviceFromStream(stream, &ordinal) == hipSuccess && ordinal >= 0)
+    {
+        *ordinalOut = ordinal;
+        return hipSuccess;
+    }
+    ordinal = -1;
+    const hipError_t status = hipGetDevice(&ordinal);
+    if(status != hipSuccess || ordinal < 0)
+    {
+        return status != hipSuccess ? status : hipErrorInvalidDevice;
+    }
+    *ordinalOut = ordinal;
+    return hipSuccess;
+}
+
+class KpackSdpaLoader
+{
+public:
+    static KpackSdpaLoader& instance()
+    {
+        static KpackSdpaLoader s_instance;
+        return s_instance;
+    }
+
+    hipError_t
+        getFunction(int ordinal, const char* moduleName, const char* symbolName, hipFunction_t* out)
+    {
+        if(out == nullptr || moduleName == nullptr || symbolName == nullptr || ordinal < 0)
+        {
+            return hipErrorInvalidValue;
+        }
+
+        const std::string fnKey = std::to_string(ordinal) + ":" + moduleName + ":" + symbolName;
+        {
+            const std::lock_guard<std::mutex> lock(_mutex);
+            if(const auto it = _functions.find(fnKey); it != _functions.end())
+            {
+                *out = it->second.func;
+                return hipSuccess;
+            }
+        }
+
+        hipDeviceProp_t props{};
+        if(const hipError_t status = hipGetDeviceProperties(&props, ordinal); status != hipSuccess)
+        {
+            return status;
+        }
+        const std::string arch(hipdnn_plugin_sdk::stripArchFeatures(props.gcnArchName));
+
+        PackedModuleSpec spec;
+        if(!lookupModuleSpec(arch, moduleName, spec))
+        {
+            HIPDNN_PLUGIN_LOG_ERROR("gfx1250_sdpa: kpack descriptor for module '"
+                                    << moduleName << "' not found for arch '" << arch << "'");
+            return hipErrorNoBinaryForGpu;
+        }
+
+        try
+        {
+            const hip_kernel_provider::compilation::KpackKernelLoader loader(_moduleCache);
+            auto program = loader.load(spec.archive,
+                                       spec.tocKey,
+                                       props.gcnArchName,
+                                       ordinal,
+                                       symbolName,
+                                       spec.sha256,
+                                       spec.label);
+            const auto* kpackProgram
+                = dynamic_cast<const hip_kernel_provider::compilation::KpackProgram*>(program.get());
+            if(kpackProgram == nullptr)
+            {
+                return hipErrorInvalidImage;
+            }
+
+            hipFunction_t func = nullptr;
+            if(const hipError_t fnStatus
+               = hipModuleGetFunction(&func, kpackProgram->module(), symbolName);
+               fnStatus != hipSuccess)
+            {
+                return fnStatus;
+            }
+
+            const std::lock_guard<std::mutex> lock(_mutex);
+            const auto it
+                = _functions.try_emplace(fnKey, FunctionEntry{func, std::move(program)}).first;
+            *out = it->second.func;
+            return hipSuccess;
+        }
+        catch(const std::exception& error)
+        {
+            HIPDNN_PLUGIN_LOG_ERROR("gfx1250_sdpa: failed to load '"
+                                    << symbolName << "' from module '" << moduleName
+                                    << "': " << error.what());
+            return hipErrorNoBinaryForGpu;
+        }
+    }
+
+    void reset()
+    {
+        {
+            const std::lock_guard<std::mutex> lock(_mutex);
+            _functions.clear();
+            _specsByArch.clear();
+        }
+        _moduleCache.clear();
+    }
+
+private:
+    struct FunctionEntry
+    {
+        hipFunction_t func = nullptr;
+        std::unique_ptr<hip_kernel_provider::compilation::ICompiledProgram> program;
+    };
+
+    bool lookupModuleSpec(const std::string& arch,
+                          const char* moduleName,
+                          PackedModuleSpec& outSpec)
+    {
+        {
+            const std::lock_guard<std::mutex> lock(_mutex);
+            if(const auto archIt = _specsByArch.find(arch); archIt != _specsByArch.end())
+            {
+                const auto modIt = archIt->second.find(moduleName);
+                if(modIt != archIt->second.end())
+                {
+                    outSpec = modIt->second;
+                    return true;
+                }
+                return false;
+            }
+        }
+
+        const auto kdpPath = findPackedKdp(arch);
+        if(kdpPath.empty())
+        {
+            return false;
+        }
+        auto specs = parsePackedKdp(kdpPath);
+        if(specs.empty())
+        {
+            return false;
+        }
+
+        const std::lock_guard<std::mutex> lock(_mutex);
+        const auto it = _specsByArch.try_emplace(arch, std::move(specs)).first;
+        const auto modIt = it->second.find(moduleName);
+        if(modIt == it->second.end())
+        {
+            return false;
+        }
+        outSpec = modIt->second;
+        return true;
+    }
+
+    hip_kernel_provider::compilation::KpackModuleCache _moduleCache;
+    std::mutex _mutex;
+    std::unordered_map<std::string, std::unordered_map<std::string, PackedModuleSpec>> _specsByArch;
+    std::unordered_map<std::string, FunctionEntry> _functions;
+};
+
+hipError_t launchKernel(const char* moduleName,
                         const char* symbolName,
                         unsigned int gridX,
                         unsigned int gridY,
@@ -30,8 +314,14 @@ hipError_t launchKernel(const char* hsacoName,
                         hipStream_t stream,
                         void** params)
 {
+    int ordinal = -1;
+    if(const auto status = resolveDeviceOrdinal(stream, &ordinal); status != hipSuccess)
+    {
+        return status;
+    }
     hipFunction_t func = nullptr;
-    if(const auto status = HsacoModuleCache::instance().getFunction(hsacoName, symbolName, &func);
+    if(const auto status
+       = KpackSdpaLoader::instance().getFunction(ordinal, moduleName, symbolName, &func);
        status != hipSuccess)
     {
         return status;
@@ -40,12 +330,25 @@ hipError_t launchKernel(const char* hsacoName,
         func, gridX, gridY, gridZ, blockX, blockY, blockZ, 0, stream, params, nullptr);
 }
 
-hipError_t resolveSymbol(const char* hsacoName, const char* symbolName)
+hipError_t resolveSymbol(const char* moduleName, const char* symbolName)
 {
+    int ordinal = -1;
+    if(const auto status = hipGetDevice(&ordinal); status != hipSuccess || ordinal < 0)
+    {
+        return status != hipSuccess ? status : hipErrorInvalidDevice;
+    }
     hipFunction_t func = nullptr;
-    return HsacoModuleCache::instance().getFunction(hsacoName, symbolName, &func);
+    return KpackSdpaLoader::instance().getFunction(ordinal, moduleName, symbolName, &func);
 }
 } // namespace
+
+namespace hip_kernel_provider::gfx1250_sdpa_engine
+{
+void resetKpackModuleCache()
+{
+    KpackSdpaLoader::instance().reset();
+}
+} // namespace hip_kernel_provider::gfx1250_sdpa_engine
 
 namespace hip_kernel_provider::kernel_ingestor_engine
 {
@@ -94,7 +397,7 @@ hipError_t
     }
     BwdPitchCopyArgs argsCopy = args;
     void* params[] = {&argsCopy};
-    return launchKernel("FlydslSdpaBwdPitchCopy.hsaco",
+    return launchKernel("FlydslSdpaBwdPitchCopy",
                         symbol,
                         static_cast<unsigned int>(gridX),
                         static_cast<unsigned int>(roles),
@@ -111,7 +414,7 @@ namespace hip_kernel_provider::gfx1250_sdpa_engine::single_visible_backward
 {
 namespace
 {
-constexpr const char* HSACO = "Gfx1250SingleVisibleBackward.hsaco";
+constexpr const char* HSACO = "Gfx1250SingleVisibleBackward";
 constexpr unsigned int THREADS = 256;
 constexpr unsigned int PADDED_THREADS = 128;
 constexpr int KEYS_PER_TILE = 16;
@@ -194,7 +497,7 @@ namespace hip_kernel_provider::gfx1250_sdpa_engine::short_mha_backward
 {
 namespace
 {
-constexpr const char* HSACO = "Gfx1250ShortMhaBackward.hsaco";
+constexpr const char* HSACO = "Gfx1250ShortMhaBackward";
 constexpr int DELTA_WAVES = 4;
 
 const char* shortMhaSymbol(int heads)
@@ -315,7 +618,7 @@ namespace hip_kernel_provider::gfx1250_sdpa_engine::fp32_backward
 {
 namespace
 {
-constexpr const char* HSACO = "Gfx1250Fp32Backward.hsaco";
+constexpr const char* HSACO = "Gfx1250Fp32Backward";
 constexpr unsigned int THREADS = 128;
 constexpr uint64_t WAVES = 4;
 
@@ -415,7 +718,7 @@ namespace hip_kernel_provider::gfx1250_sdpa_engine::fp32_prefix
 {
 namespace
 {
-constexpr const char* HSACO = "Gfx1250Fp32Prefix.hsaco";
+constexpr const char* HSACO = "Gfx1250Fp32Prefix";
 constexpr int D = 128;
 constexpr int Chunk = 128;
 constexpr int TileQ = 8;
@@ -566,7 +869,7 @@ namespace hip_kernel_provider::gfx1250_sdpa_engine::splitkv
 {
 namespace
 {
-constexpr const char* HSACO = "Gfx1250SplitKv.hsaco";
+constexpr const char* HSACO = "Gfx1250SplitKv";
 constexpr int R = QUERY_TILE;
 constexpr int N = 32;
 

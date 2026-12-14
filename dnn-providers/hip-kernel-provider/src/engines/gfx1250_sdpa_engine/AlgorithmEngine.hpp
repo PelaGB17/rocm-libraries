@@ -24,5 +24,6 @@ enum class Direction
 
 std::unique_ptr<hipdnn_plugin_sdk::IEngine<Handle, Settings, Context>>
     makeEngine(Direction direction, const device::IDevicePropertyProvider& properties);
+void resetKpackModuleCache();
 
 } // namespace hip_kernel_provider::gfx1250_sdpa_engine

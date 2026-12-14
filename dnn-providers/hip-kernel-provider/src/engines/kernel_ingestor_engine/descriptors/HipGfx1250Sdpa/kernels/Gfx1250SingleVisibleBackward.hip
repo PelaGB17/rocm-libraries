@@ -1,6 +1,6 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
-#include "SingleVisibleBackwardLaunch.hpp"
+#include "SingleVisibleBackwardContract.hpp"
 
 #include <cmath>
 #include <cstdint>

@@ -1,7 +1,7 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-#include "Fp32PrefixLaunch.hpp"
+#include "Fp32PrefixContract.hpp"
 #include <cmath>
 #include <hip/hip_runtime.h>
 

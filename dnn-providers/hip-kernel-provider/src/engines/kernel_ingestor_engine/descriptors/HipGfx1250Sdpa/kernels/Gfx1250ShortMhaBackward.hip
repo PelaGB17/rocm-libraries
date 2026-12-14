@@ -1,7 +1,8 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-#include "ShortMhaBackwardLaunch.hpp"
+#include "ShortMhaBackwardContract.hpp"
+#include <hip/hip_runtime.h>
 
 namespace hip_kernel_provider::gfx1250_sdpa_engine::short_mha_backward
 {

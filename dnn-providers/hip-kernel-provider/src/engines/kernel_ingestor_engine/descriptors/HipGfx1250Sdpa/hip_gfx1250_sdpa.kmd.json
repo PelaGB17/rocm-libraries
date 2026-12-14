@@ -1,0 +1,12 @@
+{
+  "version": "1.0",
+  "id": "8c56677f-9585-5fd5-a6d5-c91a48b9d1a0",
+  "name": "hip gfx1250 sdpa module fields",
+  "fields": [
+    {
+      "name": "module",
+      "type": "string",
+      "default_value": ""
+    }
+  ]
+}

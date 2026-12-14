@@ -5,7 +5,7 @@
 // Link the object into the provider with the matching HIP runtime. No fast math.
 #include <hip/hip_runtime.h>
 
-#include "SplitKvLaunch.hpp"
+#include "SplitKvContract.hpp"
 
 namespace hip_kernel_provider::gfx1250_sdpa_engine::splitkv
 {
