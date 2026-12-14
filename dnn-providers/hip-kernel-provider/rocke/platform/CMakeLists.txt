@@ -490,6 +490,28 @@ if(ROCKE_BUILD_PYBIND)
   add_subdirectory(cpp/bindings)
 endif()
 
+# The qk-norm-rope bridge test, in the build tree against the engine this tree
+# builds: once under ROCKE_BACKEND=cpp and once under both. It imports
+# rocke_engine at module level, so a missing engine fails it (never a skip).
+# The installed-tree entry of the same name is registered further down.
+if(ROCKE_BUILD_PYBIND AND BUILD_TESTING AND NOT WIN32
+   AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/instances/test_qwen3_qk_norm_rope_cpp_bridge.py")
+  set(_rocke_qk_bridge_test
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/instances/test_qwen3_qk_norm_rope_cpp_bridge.py")
+  add_test(
+    NAME rocke_qwen3_qk_norm_rope_bridge_pytest
+    COMMAND sh -c
+            "ROCKE_BACKEND=cpp \"$1\" -m pytest \"$2\" -q -p no:cacheprovider && ROCKE_BACKEND=both \"$1\" -m pytest \"$2\" -q -p no:cacheprovider"
+            sh "${Python3_EXECUTABLE}" "${_rocke_qk_bridge_test}")
+  set_tests_properties(
+    rocke_qwen3_qk_norm_rope_bridge_pytest
+    PROPERTIES
+      LABELS "ckc;python;host"
+      TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU}
+      ENVIRONMENT
+        "PYTHONPATH=$<TARGET_FILE_DIR:rocke_engine>:${CMAKE_CURRENT_SOURCE_DIR}/python")
+endif()
+
 # --- Library-owned C++ mirrors ------------------------------------------------
 # A kernel family whose Python lives in ../library keeps its C++ byte-identity
 # mirror there too, in library/cpp, so one team owns both halves of the
@@ -1194,6 +1216,22 @@ if(ROCKE_INSTALL_TESTS)
         ENVIRONMENT "\${_rocke_platform_pytest_environment}"
         TIMEOUT ${ROCKE_TEST_TIMEOUT_TOOLCHAIN})
       string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES "${_rocke_pytest_entry}")
+      # The qk-norm-rope bridge test imports rocke_engine at module level (a
+      # missing engine fails it; it never skips), so it runs in an entry of its
+      # own, registered only where the build makes the engine, and no part
+      # collects it. (The build-tree test of the same name, above, runs it under
+      # ROCKE_BACKEND=cpp and both.)
+      list(APPEND _ROCKE_PLATFORM_PYTEST_IGNORE_instances_dispatch
+           instances/test_qwen3_qk_norm_rope_cpp_bridge.py)
+      if(ROCKE_BUILD_PYBIND AND NOT WIN32)
+        rocke_installed_pytest_entry(_rocke_pytest_entry rocke_qwen3_qk_norm_rope_bridge_pytest
+          TESTS "${ROCKE_TEST_CTEST_REL}tests/instances/test_qwen3_qk_norm_rope_cpp_bridge.py"
+          ARGUMENTS -m "${_ROCKE_PLATFORM_PYTEST_MARKERS}" -v -rs ${_ROCKE_PLATFORM_PYTEST_ITEM_TIMEOUT}
+          LABELS ckc python host standard
+          ENVIRONMENT "\${_rocke_platform_pytest_environment}"
+          TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
+        string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES "${_rocke_pytest_entry}")
+      endif()
       set(_rocke_pytest_other_arguments
           "${ROCKE_TEST_CTEST_REL}tests" --ignore "${ROCKE_TEST_CTEST_REL}tests/library")
       foreach(_rocke_pytest_group IN LISTS _ROCKE_PLATFORM_PYTEST_GROUPS)
