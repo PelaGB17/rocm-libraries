@@ -37,12 +37,10 @@
 # character. Python refuses each one (NotImplementedError/ValueError from the
 # builder and __post_init__); the C twin must refuse the same condition.
 #
-# Config 30 (a kernel name carrying a control character, a tab) is NOT a
-# refusal: it is valid in Python -- the validator admits it and kernel_name_join
-# joins the tab into the name -- so the twin must build the same kernel, not
-# refuse it. (A newline in the name serializes to IR text the Python parser
-# cannot read back, so the golden's canonical-IR lane has no form for it; the
-# newline-name parity is carried by the bridge test's name matrix.)
+# Config 30 (a kernel name carrying a control character) is NOT a refusal: it
+# is valid in Python -- the validator admits it, kernel_name_join joins the
+# newline into the name and the emitted symbol truncates at the newline -- so
+# the twin must build the same kernel, not refuse it.
 from rocke.instances.gfx1250.qwen3_token_embedding import (
     Qwen3TokenEmbeddingSpec,
     build_qwen3_token_embedding,
@@ -138,10 +136,11 @@ def _spec(idx: int) -> "Qwen3TokenEmbeddingSpec | tuple":
         # value before anything else looks at it.
         return Qwen3TokenEmbeddingSpec(dtype="fp16\n")
     if idx == 30:
-        # Valid in Python: a name carrying a control character (a tab) passes
-        # __post_init__ and kernel_name_join, and the kernel carries it; the
-        # twin must build the same kernel.
-        return Qwen3TokenEmbeddingSpec(name="rocke_qwen3_embed\tx")
+        # Valid in Python: builds with a truncated symbol. A name carrying a
+        # control character passes __post_init__ and kernel_name_join, and
+        # the emitted symbol truncates at the newline; the twin must build
+        # the same kernel.
+        return Qwen3TokenEmbeddingSpec(name="rocke_qwen3_embed\nx")
     if idx == 31:
         # Valid in Python at any length: a name past 1024 characters.
         return Qwen3TokenEmbeddingSpec(name="n" * 5000)

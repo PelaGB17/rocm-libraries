@@ -149,7 +149,7 @@ static int make_spec(long idx, rocke_qwen3_token_embedding_spec_t* spec, const c
         break;
     /* ---- Valid in Python: a control character in the name ---- */
     case 30:
-        spec->name = "rocke_qwen3_embed\tx";
+        spec->name = "rocke_qwen3_embed\nx";
         break;
     /* ---- Valid in Python at any length ---- */
     case 31:
