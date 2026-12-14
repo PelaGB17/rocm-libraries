@@ -105,6 +105,8 @@ its header comment says so (`/* py: f. ... */`):
   (the builder's error record is a fixed `ROCKE_ERR_MSG_CAP` field and cuts it;
   size `reason` from `arch`: 8 times its length plus 8192 bytes holds any text).
   NULL `arch` is the builder's default arch.
+- **Int width** (gap G9): arithmetic of a C `int` struct field with a literal
+  (`block_size - 1`) is formed in 64 bits, as Python's ints do not wrap.
 
 ### Tagged values
 

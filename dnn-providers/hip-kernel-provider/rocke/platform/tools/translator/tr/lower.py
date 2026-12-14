@@ -4222,7 +4222,23 @@ class Fn:
                     f"((int64_t){paren(a.code)} {sym} {paren(b.code)})", T.I64, pure
                 )
             if sym:
-                if a.t != T.I64 and b.t != T.I64:
+                # Python ints do not wrap. Two operands that are not 64-bit are
+                # combined in 64 bits. So is a C int struct field with a literal
+                # (an int literal is a C `int` in the emitted code, whatever its
+                # Python type): `block_size - 1` of the field overflows at INT_MIN,
+                # a value any C caller can pass in. (A plain int local or parameter
+                # with a literal keeps C `int` arithmetic.)
+                def narrow_field(x):
+                    return (
+                        x.t != T.I64
+                        and x.lit is None
+                        and re.fullmatch(r"\w+(?:->|\.)\w+", x.code) is not None
+                    )
+
+                if (a.t != T.I64 and b.t != T.I64) or (
+                    (narrow_field(a) and b.lit is not None)
+                    or (narrow_field(b) and a.lit is not None)
+                ):
                     return CE(
                         f"((int64_t){paren(a.code)} {sym} {paren(b.code)})", T.I64, pure
                     )

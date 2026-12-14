@@ -1140,6 +1140,7 @@ PENDING: tuple[PendingTest, ...] = (
         "platform/tools/translator/tests/test_hand_abi_shims.py",
         "platform/tools/translator/tests/test_include_conflicts.py",
         "platform/tools/translator/tests/test_includes_once.py",
+        "platform/tools/translator/tests/test_int_width_rules.py",
         "platform/tools/translator/tests/test_kda_rules.py",
         "platform/tools/translator/tests/test_library_arch_routing.py",
         "platform/tools/translator/tests/test_mfma_atom.py",
