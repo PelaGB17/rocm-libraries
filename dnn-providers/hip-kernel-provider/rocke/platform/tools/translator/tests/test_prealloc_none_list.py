@@ -22,6 +22,13 @@ PROBE = """\
 from rocke.core.ir import IRBuilder, Value
 
 
+_PROBE_ARCH = "gfx1250"
+
+
+def probe_str_default_const(n: int, *, arch: str = _PROBE_ARCH) -> int:
+    return n if arch == "gfx1250" else 0
+
+
 def probe_prealloc_value(b: IRBuilder, x: Value, n: int) -> Value:
     out = [None] * n
     for i in range(n):
@@ -130,6 +137,12 @@ def test_int_fill_is_refused_clearly(probe):
     assert re.search(
         r"^hole +probe_prealloc_int .*int64_t into a list of None", probe[0], re.M
     ), probe[0]
+
+
+def test_string_default_naming_a_module_constant(probe):
+    # the C entry falls back to the constant's value when the argument is NULL
+    assert re.search(r"^translated +probe_str_default_const$", probe[0], re.M), probe[0]
+    assert re.search(r'arch != nullptr \? arch : "gfx1250"', probe[1]), probe[1]
 
 
 def test_untyped_list_of_none_still_a_hole(probe):
