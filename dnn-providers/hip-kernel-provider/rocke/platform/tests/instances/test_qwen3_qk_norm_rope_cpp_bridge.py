@@ -769,20 +769,40 @@ def _kwargs_for(key, value):
     return kwargs, arch
 
 
+def _attr_limit(spec):
+    """Why a typed attribute cannot carry how Python serializes block_size, or
+    None (an exact int, a bool, a float or str whose encoding is the plain
+    one, and an object Python cannot serialize at all, which is its error)."""
+    v = spec.block_size
+    if type(v) is int or isinstance(v, bool):
+        return None
+    if isinstance(v, int):
+        return None if format(v, "") == str(int(v)) else "block_size attr"
+    if isinstance(v, float):
+        return None if repr(v) == repr(float(v)) else "block_size attr"
+    if isinstance(v, str):
+        try:
+            v.encode("utf-8")
+        except UnicodeEncodeError:
+            return "block_size attr"
+    return None
+
+
 def _carry_limit(spec):
-    """Why a C struct cannot carry a spec Python builds, or None."""
+    """Why a C struct cannot carry a spec Python builds, as (for every entry,
+    for the serializing ones), each None when it can."""
     for key in ("num_heads", "block_size"):
         v = int(getattr(spec, key))
         if not -(2**31) <= v < 2**31:
-            return key
+            return key, key
     name = spec.kernel_name()
     if "\0" in name:
-        return "kernel name NUL"
+        return "kernel name NUL", "kernel name NUL"
     try:
         name.encode("utf-8")
     except UnicodeEncodeError:
-        return "kernel name not UTF-8"
-    return None
+        return "kernel name not UTF-8", "kernel name not UTF-8"
+    return None, _attr_limit(spec)
 
 
 def _python_entry(entry, kwargs, arch):
@@ -822,12 +842,11 @@ def _compare(python, got, limit):
     return "same"
 
 
-@pytest.mark.parametrize("case", _MATRIX, ids=[_case_id(c) for c in _MATRIX])
-def test_matrix_native_outcome_equals_python_outcome(case):
-    key, value = case
-    kwargs, arch = _kwargs_for(*case)
+def _check_outcomes_equal(kwargs, arch):
+    """Native outcome against Python's for one spec: the three direct-binding
+    entries on a dict, and the routed cpp and both paths."""
     built = _python_builds(kwargs, arch)
-    limit = built[1] if built[0] == "ok" else None
+    limits = built[1] if built[0] == "ok" else (None, None)
     outcomes = []
 
     # The direct binding, one entry at a time, from a dict of the raw values.
@@ -836,7 +855,8 @@ def test_matrix_native_outcome_equals_python_outcome(case):
         got = _outcome(
             lambda: getattr(native, f"qwen3_qk_norm_rope_{entry}")({**kwargs}, arch)
         )
-        outcomes.append(_compare(python, got, limit if built[0] == "ok" else None))
+        limit = limits[1] if entry == "serialize_ir" else limits[0]
+        outcomes.append(_compare(python, got, limit))
 
     # The routed paths, from a constructed spec: what the Python route does is
     # the build, the lowering and the serialization.
@@ -851,11 +871,54 @@ def test_matrix_native_outcome_equals_python_outcome(case):
         python = _outcome(lambda: routed("python"))
         for mode in ("cpp", "both"):
             got = _outcome(lambda: routed(mode))
-            outcomes.append(_compare(python, got, limit if built[0] == "ok" else None))
+            outcomes.append(_compare(python, got, limits[1]))
     else:
         # The constructor raised in Python before any route: the direct binding
         # (above) had to raise the same error.
         assert all(o == "same" for o in outcomes)
+    return outcomes
+
+
+@pytest.mark.parametrize("case", _MATRIX, ids=[_case_id(c) for c in _MATRIX])
+def test_matrix_native_outcome_equals_python_outcome(case):
+    kwargs, arch = _kwargs_for(*case)
+    _check_outcomes_equal(kwargs, arch)
+
+
+# Text the IR serializer is sensitive to, as a kernel name, against every type
+# block_size can have: the attribute must be set on the kernel, not found in
+# the printed text.
+_SIGNIFICANT_NAMES = [
+    "max_workgroup_size = i:1",
+    "max_workgroup_size = i:64",
+    "max_workgroup_size = b:true",
+    "max_workgroup_size = f:4.0",
+    "max_workgroup_size",
+    "attrs",
+    "attrs { max_workgroup_size = i:1 }",
+    "q\nattrs {\n  max_workgroup_size = i:1 }",
+    "kernel @x {",
+    's:"64"',
+    "b:true",
+    "i:1\nmax_workgroup_size = i:1",
+    'a"b',
+    "back\\slash",
+    "\t",
+    "}\n",
+]
+_BLOCK_TYPES = [True, False, 1, 64, 4.0, 0.5, "64", " 64 ", _Int(64), _Str("64")]
+
+
+@pytest.mark.parametrize(
+    "block_size", _BLOCK_TYPES, ids=[repr(b) for b in _BLOCK_TYPES]
+)
+@pytest.mark.parametrize(
+    "name", _SIGNIFICANT_NAMES, ids=[repr(n)[:30] for n in _SIGNIFICANT_NAMES]
+)
+def test_serializer_significant_names_with_typed_block_sizes(name, block_size):
+    _check_outcomes_equal(
+        dict(num_heads=4, head_dim=8, name=name, block_size=block_size), "gfx1250"
+    )
 
 
 def test_the_documented_carry_limits():
@@ -865,10 +928,11 @@ def test_the_documented_carry_limits():
     for key, value in _MATRIX:
         kwargs, arch = _kwargs_for(key, value)
         built = _python_builds(kwargs, arch)
-        if built[0] == "ok" and built[1] is not None:
-            carried.append((key, built[1]))
+        if built[0] == "ok":
+            carried.extend((key, lim) for lim in built[1] if lim is not None)
     assert sorted(set(carried)) == [
         ("block_size", "block_size"),
+        ("block_size", "block_size attr"),
         ("name", "kernel name NUL"),
         ("name", "kernel name not UTF-8"),
         ("num_heads", "num_heads"),

@@ -39,6 +39,13 @@
  * The kernel name Python builds from the values' str() is handed to the twin
  * (rocke_build_qwen3_qk_norm_rope_named_new) unless every field is an exact
  * int / str, where the twin's own naming is used and compared with Python's.
+ * block_size is also what Python stores, unchanged, as the kernel attribute
+ * max_workgroup_size, and Python's serializer encodes it by type (b:true, f:4.0,
+ * s:"4", i:64). serialize_ir sets that attribute on the twin's kernel as a typed
+ * attribute before it is serialized (no text is edited); an object the
+ * serializer cannot encode is its own ValueError; one it encodes in a way a
+ * typed attribute does not print (an int subclass whose format() is not its
+ * value, a float whose repr is not the plain one) is a NotImplementedError.
  *
  * A str that is the arch but holds a NUL, and a non-str arch, go through
  * ArchTarget.from_gfx itself for Python's own error.
@@ -249,7 +256,73 @@ struct Prepared
     bool faithful = false;
     bool eps_overflows = false;
     py::object block_size; /* the object Python stores as the kernel attribute */
+    /* How Python's serializer encodes that object: a typed attribute for the
+     * twin (attr_typed), a refusal when the encoding is not one a typed
+     * attribute prints (attr_refusal), or an object it cannot encode at all
+     * (attr_unencodable: its ValueError, raised when serializing). */
+    bool attr_typed = false;
+    bool attr_unencodable = false;
+    std::string attr_refusal;
+    std::string attr_s;
+    rocke_qwen3_qk_norm_rope_block_attr_t attr{};
 };
+
+/* Python's `_encode_attr_value` of block_size, as a typed attribute. */
+void describe_block_attr(const py::object& v, Prepared& p)
+{
+    PyObject* o = v.ptr();
+    p.block_size = v;
+    if(PyLong_CheckExact(o))
+        return; /* an int attribute, the default */
+    py::str empty("");
+    if(PyBool_Check(o))
+    {
+        p.attr_typed = true;
+        p.attr.kind = ROCKE_QWEN3_QK_NORM_ROPE_ATTR_BOOL;
+        p.attr.i = (o == Py_True) ? 1 : 0;
+    }
+    else if(PyLong_Check(o))
+    {
+        /* f"i:{v}" prints format(v): an int that formats as itself is an int. */
+        const std::string shown = steal(PyObject_Format(o, empty.ptr())).cast<std::string>();
+        const std::string plain = std::to_string(p.spec.block_size);
+        if(shown != plain)
+            p.attr_refusal = "block_size is serialized as i:" + shown + ", not as an int";
+        p.attr_typed = true;
+        p.attr.kind = ROCKE_QWEN3_QK_NORM_ROPE_ATTR_INT;
+        p.attr.i = p.spec.block_size;
+    }
+    else if(PyFloat_Check(o))
+    {
+        /* f:{repr(v)}: a float whose repr is the plain float's repr. */
+        const double x = PyFloat_AsDouble(o);
+        const std::string shown = steal(PyObject_Repr(o)).cast<std::string>();
+        const std::string plain = steal(PyObject_Repr(py::float_(x).ptr())).cast<std::string>();
+        if(shown != plain)
+            p.attr_refusal = "block_size is serialized as f:" + shown + ", not as a float";
+        p.attr_typed = true;
+        p.attr.kind = ROCKE_QWEN3_QK_NORM_ROPE_ATTR_FLOAT;
+        p.attr.f = x;
+    }
+    else if(PyUnicode_Check(o))
+    {
+        Py_ssize_t n = 0;
+        const char* u = PyUnicode_AsUTF8AndSize(o, &n);
+        if(!u)
+        {
+            PyErr_Clear();
+            p.attr_refusal = "block_size is not UTF-8 encodable; a C string cannot carry it";
+        }
+        else if(std::strlen(u) != static_cast<size_t>(n))
+            p.attr_refusal = "block_size holds a NUL; a C string cannot carry it";
+        else
+            p.attr_s.assign(u, static_cast<size_t>(n));
+        p.attr_typed = true;
+        p.attr.kind = ROCKE_QWEN3_QK_NORM_ROPE_ATTR_STR;
+    }
+    else
+        p.attr_unencodable = true;
+}
 
 Prepared prepare(const py::dict& d, const py::object& arch)
 {
@@ -284,7 +357,6 @@ Prepared prepare(const py::dict& d, const py::object& arch)
     py::object hd_idx = steal(PyNumber_Index(f.head_dim.ptr())); /* range(head_dim) */
 
     Prepared p;
-    p.block_size = f.block_size;
     int n = 0;
     if(!fits_c_int(nh, n))
         not_implemented("num_heads " + py::str(nh).cast<std::string>() + " does not fit a C int");
@@ -296,6 +368,8 @@ Prepared prepare(const py::dict& d, const py::object& arch)
     if(!fits_c_int(bs, n))
         not_implemented("block_size " + py::str(bs).cast<std::string>() + " does not fit a C int");
     p.spec.block_size = n;
+    describe_block_attr(f.block_size, p);
+    p.attr.s = p.attr_s.c_str();
     p.spec.eps = PyFloat_AsDouble(eps.ptr());
     {
         const double x = p.spec.eps;
@@ -344,9 +418,23 @@ Prepared prepare(const py::dict& d, const py::object& arch)
 
 /* Build the kernel and hand it to `consume`. */
 template <typename Consume>
-auto with_kernel(const py::dict& d, const py::object& arch_obj, const char* fn, Consume consume)
+auto with_kernel(const py::dict& d,
+                 const py::object& arch_obj,
+                 const char* fn,
+                 bool serializing,
+                 Consume consume)
 {
     Prepared p = prepare(d, arch_obj);
+    /* Only Python's serializer reads the attribute's type: it raises ValueError
+     * for an object it cannot encode, after the build succeeded. */
+    if(serializing && p.attr_unencodable)
+    {
+        py::module_::import("rocke.core.ir_serialize").attr("_encode_attr_value")(p.block_size);
+        not_implemented("block_size is an object the serializer encodes");
+    }
+    if(serializing && !p.attr_refusal.empty())
+        not_implemented(p.attr_refusal);
+    const bool typed = serializing && p.attr_typed;
     std::string arch = py::str(arch_obj).cast<std::string>();
     if(p.faithful)
     {
@@ -357,10 +445,11 @@ auto with_kernel(const py::dict& d, const py::object& arch_obj, const char* fn, 
                                      + ": the twin's kernel name differs from Python's");
     }
     rocke_ir_builder_t b;
-    rocke_kernel_def_t* k = p.faithful
-                                ? rocke_build_qwen3_qk_norm_rope_new(&b, &p.spec, arch.c_str())
-                                : rocke_build_qwen3_qk_norm_rope_named_new(
-                                      &b, &p.spec, arch.c_str(), p.kernel_name.c_str());
+    rocke_kernel_def_t* k
+        = (p.faithful && !typed)
+              ? rocke_build_qwen3_qk_norm_rope_new(&b, &p.spec, arch.c_str())
+              : rocke_build_qwen3_qk_norm_rope_named_new(
+                    &b, &p.spec, arch.c_str(), p.kernel_name.c_str(), typed ? &p.attr : nullptr);
     auto guard = rocke_bindings::own_builder(&b, rocke_ir_builder_free);
     if(!k || !rocke_ir_builder_ok(&b))
     {
@@ -376,7 +465,7 @@ std::string lower_llvm(const py::dict& d, const py::object& arch)
 {
     const char* fn = "rocke_engine.qwen3_qk_norm_rope_lower_llvm";
     return with_kernel(
-        d, arch, fn, [&](rocke_kernel_def_t* k, const Prepared& p, const std::string& a) {
+        d, arch, fn, false, [&](rocke_kernel_def_t* k, const Prepared& p, const std::string& a) {
             if(p.eps_overflows)
             {
                 /* Python lowers the f32 constant with struct.pack("f", eps). */
@@ -395,24 +484,9 @@ std::string serialize_ir(const py::dict& d, const py::object& arch)
 {
     const char* fn = "rocke_engine.qwen3_qk_norm_rope_serialize_ir";
     return with_kernel(
-        d, arch, fn, [&](rocke_kernel_def_t* k, const Prepared& p, const std::string&) {
-            std::string text = rocke_bind::serialize_kernel(k, fn);
-            /* Python stores block_size itself as max_workgroup_size, and its
-             * serializer encodes that object by type (b:true, f:4.0, s:"4"; an
-             * object it cannot encode is its ValueError). The twin stores the
-             * converted int: patch the encoding of anything but an exact int. */
-            if(!PyLong_CheckExact(p.block_size.ptr()))
-            {
-                py::object enc = py::module_::import("rocke.core.ir_serialize")
-                                     .attr("_encode_attr_value")(p.block_size);
-                const std::string needle
-                    = "max_workgroup_size = i:" + std::to_string(p.spec.block_size);
-                const size_t at = text.find(needle);
-                if(at == std::string::npos)
-                    throw std::runtime_error(std::string(fn) + ": max_workgroup_size not found");
-                text.replace(at, needle.size(), "max_workgroup_size = " + enc.cast<std::string>());
-            }
-            return text;
+        d, arch, fn, true, [&](rocke_kernel_def_t* k, const Prepared&, const std::string&) {
+            /* The typed block_size attribute was set at the build. */
+            return rocke_bind::serialize_kernel(k, fn);
         });
 }
 
@@ -421,6 +495,7 @@ std::vector<std::string> verify(const py::dict& d, const py::object& arch)
     return with_kernel(d,
                        arch,
                        "rocke_engine.qwen3_qk_norm_rope_verify",
+                       false,
                        [](rocke_kernel_def_t* k, const Prepared&, const std::string&) {
                            return rocke_bind::verify_kernel(k);
                        });

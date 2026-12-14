@@ -66,15 +66,38 @@ bool rocke_qwen3_qk_norm_rope_grid(int num_tokens,
  * the whole text, which the builder's 256-byte error record would cut. */
 bool rocke_qwen3_qk_norm_rope_arch_supported(const char* arch, char* reason, size_t reason_cap);
 
+/* The kernel attribute max_workgroup_size as Python stores it: block_size
+ * itself, whatever type it has, which the IR serializer encodes by type
+ * (b:true, i:64, f:4.0, s:"4"). `kind` selects the field read. */
+typedef enum
+{
+    ROCKE_QWEN3_QK_NORM_ROPE_ATTR_INT = 0, /* i */
+    ROCKE_QWEN3_QK_NORM_ROPE_ATTR_BOOL, /* i != 0 */
+    ROCKE_QWEN3_QK_NORM_ROPE_ATTR_FLOAT, /* f */
+    ROCKE_QWEN3_QK_NORM_ROPE_ATTR_STR /* s (NUL-terminated) */
+} rocke_qwen3_qk_norm_rope_attr_kind_t;
+
+typedef struct rocke_qwen3_qk_norm_rope_block_attr
+{
+    rocke_qwen3_qk_norm_rope_attr_kind_t kind;
+    int64_t i;
+    double f;
+    const char* s;
+} rocke_qwen3_qk_norm_rope_block_attr_t;
+
 /* py: build_qwen3_qk_norm_rope for a caller that already ran the validator and
  * the arch check with Python's own conversions and names the kernel itself
  * (hand-added entry). Runs neither the validator nor the generated name;
- * `kernel_name` NULL uses the generated name. Errors are recorded on `b`. */
-rocke_kernel_def_t*
-    rocke_build_qwen3_qk_norm_rope_named_new(rocke_ir_builder_t* b,
-                                             const rocke_qwen3_qk_norm_rope_spec_t* spec,
-                                             const char* arch,
-                                             const char* kernel_name);
+ * `kernel_name` NULL uses the generated name. `block_attr` NULL stores the
+ * spec's block_size as an int attribute; otherwise the typed attribute (the
+ * lowering reads only an int attribute, so a typed one is for serializing).
+ * Errors are recorded on `b`. */
+rocke_kernel_def_t* rocke_build_qwen3_qk_norm_rope_named_new(
+    rocke_ir_builder_t* b,
+    const rocke_qwen3_qk_norm_rope_spec_t* spec,
+    const char* arch,
+    const char* kernel_name,
+    const rocke_qwen3_qk_norm_rope_block_attr_t* block_attr);
 #ifdef __cplusplus
 }
 #endif
