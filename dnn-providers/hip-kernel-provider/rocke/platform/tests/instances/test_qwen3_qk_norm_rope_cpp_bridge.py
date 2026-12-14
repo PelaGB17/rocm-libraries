@@ -86,6 +86,9 @@ from rocke.instances.gfx1250.qwen3_qk_norm_rope_bridge import (
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "parity"))
 from qwen3_qk_norm_rope_emit import _spec as _parity_spec  # noqa: E402
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from unknown_arch_values import UNKNOWN_ARCH_SPELLINGS  # noqa: E402
+
 _REQUIRED_SYMBOLS = (
     "qwen3_qk_norm_rope_lower_llvm",
     "qwen3_qk_norm_rope_serialize_ir",
@@ -723,6 +726,7 @@ def _arches():
         ["gfx1250"],
         ("gfx1250",),
         object(),
+        *UNKNOWN_ARCH_SPELLINGS,
     ]
 
 

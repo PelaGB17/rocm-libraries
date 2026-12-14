@@ -81,6 +81,9 @@ from rocke.instances.gfx1250.qwen3_token_embedding_bridge import (
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "parity"))
 from qwen3_token_embedding_emit import _spec as _parity_spec  # noqa: E402
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from unknown_arch_values import UNKNOWN_ARCH_SPELLINGS  # noqa: E402
+
 _REQUIRED_SYMBOLS = (
     "qwen3_token_embedding_lower_llvm",
     "qwen3_token_embedding_serialize_ir",
@@ -277,7 +280,9 @@ def test_unknown_arch_reason_is_carried_whole():
         "gfx\u00e9\u2603\U0001f600x",
         "gfx\u00e9\u2603'\"\x01" * 500,
         "\n" * 3000,
+        *UNKNOWN_ARCH_SPELLINGS,
     ],
+    ids=lambda a: repr(a)[:40],
 )
 def test_unknown_arch_spellings_refused_identically(arch):
     spec = Qwen3TokenEmbeddingSpec()

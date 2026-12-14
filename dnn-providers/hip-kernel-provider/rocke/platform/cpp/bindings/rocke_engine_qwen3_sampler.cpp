@@ -319,9 +319,9 @@ std::string read_arch(py::handle arch)
         refuse_arch_like_python(arch);
     if(rocke_arch_target_from_gfx(a.c_str()) == nullptr)
     {
-        char reason[kReasonCap];
-        rocke_set_unknown_arch_reason(reason, sizeof reason, a.c_str());
-        refuse_not_implemented(reason);
+        std::vector<char> reason(rocke_unknown_arch_reason_cap(a.c_str()), '\0');
+        rocke_set_unknown_arch_reason(reason.data(), reason.size(), a.c_str());
+        refuse_not_implemented(reason.data());
     }
     return a;
 }

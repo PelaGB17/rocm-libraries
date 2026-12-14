@@ -66,6 +66,7 @@
 #include "transpose_binding_glue.hpp"
 
 extern "C" {
+#include "rocke/arch_target.h"
 #include "rocke/instance_batched_transpose.h"
 #include "rocke/ir.h"
 #include "rocke/ir_serialize.h"
@@ -157,7 +158,10 @@ auto with_kernel(const py::dict& d, const py::object& arch_arg, const char* fn, 
 {
     const ArchArg arch(arch_arg);
     Spec s(d);
-    std::string reason(1024 + arch.text.size() + s.dtype.size(), '\0');
+    /* Sized from the inputs: the unknown-arch text repr-escapes the arch twice
+     * (up to 8x), the dtype text once more. */
+    std::string reason(rocke_unknown_arch_reason_cap(arch.text.c_str()) + s.dtype.size() * 8 + 1024,
+                       '\0');
     if(!rocke_batched_transpose2d_is_valid_spec(
            &s.spec, arch.text.c_str(), &reason[0], reason.size()))
     {

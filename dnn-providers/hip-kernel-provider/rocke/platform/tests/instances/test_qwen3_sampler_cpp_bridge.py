@@ -95,6 +95,9 @@ from rocke.instances.gfx1250.qwen3_sampler import (
 sys.path.insert(0, str(Path(__file__).resolve().parent / "parity"))
 from qwen3_sampler_emit import _spec as _driver_spec  # noqa: E402
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from unknown_arch_values import UNKNOWN_ARCH_SPELLINGS  # noqa: E402
+
 _REQUIRED_SYMBOLS = (
     "qwen3_greedy_sampler_lower_llvm",
     "qwen3_greedy_sampler_serialize_ir",
@@ -507,8 +510,9 @@ def test_known_arches_give_identical_output(arch):
         None,
         b"gfx1250",
         Str("gfx000"),
+        *UNKNOWN_ARCH_SPELLINGS,
     ],
-    ids=repr,
+    ids=lambda a: repr(a)[:40],
 )
 def test_unknown_arch_refusals_are_identical_and_untruncated(arch, engine_calls):
     kwargs = {}

@@ -45,6 +45,7 @@
 #include "llvm_flavor.hpp"
 
 extern "C" {
+#include "rocke/arch_target.h"
 #include "rocke/instance_qwen3_token_embedding.h"
 #include "rocke/ir.h"
 #include "rocke/ir_serialize.h"
@@ -140,7 +141,7 @@ auto with_kernel(
      * most 5x its length: a control byte is \xNN in repr(arch) and its
      * backslash doubles again in the message's repr): the buffer is sized from
      * it. */
-    std::vector<char> arch_reason(in.arch.size() * 8 + 8192, '\0');
+    std::vector<char> arch_reason(rocke_unknown_arch_reason_cap(in.arch.c_str()), '\0');
     if(!rocke_qwen3_token_embedding_arch_supported(
            in.arch.c_str(), arch_reason.data(), arch_reason.size()))
         rocke_bind::refuse_not_implemented(arch_reason.data());

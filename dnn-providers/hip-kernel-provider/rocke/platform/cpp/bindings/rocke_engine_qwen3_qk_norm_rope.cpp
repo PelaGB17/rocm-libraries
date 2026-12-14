@@ -68,6 +68,7 @@
 #include "llvm_flavor.hpp"
 
 extern "C" {
+#include "rocke/arch_target.h"
 #include "rocke/instance_qwen3_qk_norm_rope.h"
 #include "rocke/ir.h"
 #include "rocke/ir_serialize.h"
@@ -203,10 +204,10 @@ void require_arch(const py::object& arch)
         const char* p = PyUnicode_AsUTF8AndSize(arch.ptr(), &n);
         if(p && std::strlen(p) == static_cast<size_t>(n))
         {
-            char reason[1024];
-            reason[0] = '\0';
-            if(!rocke_qwen3_qk_norm_rope_arch_supported(p, reason, sizeof reason))
-                not_implemented(reason);
+            /* sized from the arch: the unknown-arch text repr-escapes it twice */
+            std::vector<char> reason(rocke_unknown_arch_reason_cap(p), '\0');
+            if(!rocke_qwen3_qk_norm_rope_arch_supported(p, reason.data(), reason.size()))
+                not_implemented(reason.data());
             return;
         }
         PyErr_Clear();

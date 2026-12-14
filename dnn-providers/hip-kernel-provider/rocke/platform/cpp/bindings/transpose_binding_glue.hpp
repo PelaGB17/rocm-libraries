@@ -86,12 +86,17 @@ struct ArchArg
 {
     py::object object;
     std::string text;
+    bool carried; /* false: the arch is not a C string; `text` is "?" */
 
     explicit ArchArg(py::handle h)
         : object(py::reinterpret_borrow<py::object>(h))
+        , carried(true)
     {
         if(!read_str("arch", h, "a str", text))
+        {
             text = "?";
+            carried = false;
+        }
     }
 };
 
@@ -110,8 +115,11 @@ struct ArchArg
 
 /* `reason`, a C validator reason, as Python's text for the same refusal:
  *   unsupported dtype '<raw>'      -> unsupported dtype {dtype!r}
- *   "unknown gfx target '<raw>'; known: [...]. Add a row to arch_specs.json."
- *                                  -> the KeyError text for the arch's repr
+ *   unknown-arch KeyError text     -> as it is when the arch is a C string (the C
+ *                                     text is Python's exactly); for a str a C
+ *                                     string cannot carry (a NUL, a lone
+ *                                     surrogate), the text of the "?" stand-in is
+ *                                     rebuilt around the arch's real repr
  * Any other reason is returned as it is. `dtype` is the Python object of the
  * dtype field, or null when the reason cannot quote it. */
 inline std::string exact_reason(const std::string& reason, py::handle dtype, const ArchArg& arch)
@@ -120,6 +128,8 @@ inline std::string exact_reason(const std::string& reason, py::handle dtype, con
     if(dtype && reason.compare(0, dtype_prefix.size(), dtype_prefix) == 0)
         return "unsupported dtype " + py_repr(dtype);
 
+    if(arch.carried)
+        return reason;
     const std::string head = "\"unknown gfx target '" + arch.text + "'; known: ";
     static const std::string tail = ". Add a row to arch_specs.json.\"";
     if(reason.size() >= head.size() + tail.size() && reason.compare(0, head.size(), head) == 0

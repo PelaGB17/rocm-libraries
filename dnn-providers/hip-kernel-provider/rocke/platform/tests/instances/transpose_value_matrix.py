@@ -20,6 +20,8 @@ from __future__ import annotations
 from decimal import Decimal
 from fractions import Fraction
 
+from unknown_arch_values import UNKNOWN_ARCH_SPELLINGS
+
 
 class IntSub(int):
     pass
@@ -191,6 +193,7 @@ ARCH_VALUES = [
     1.5,
     "gfx942",
     "gfx1151",
+    *UNKNOWN_ARCH_SPELLINGS,
 ]
 
 
