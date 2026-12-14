@@ -282,15 +282,6 @@ serialization::IngestorSavedPlan
         = !slots.empty() && std::all_of(slots.begin(), slots.end(), supportsGraphCapture);
     const bool needsGraph = graphAware && [&] {
         constexpr auto& SPLIT_SLOTS = RestoredSlotProgram::SLOT_NAMES;
-        if(slots.size() == 1)
-        {
-            return slots.front().slot == SDPA_BWD_DECODE_SLOT;
-        }
-        if(slots.size() == 2)
-        {
-            return program.alignedSharedBytes() == 0 && slots[0].slot == SPLIT_SLOTS[1]
-                   && slots[1].slot == SPLIT_SLOTS[2];
-        }
         if(!std::equal(slots.begin(),
                        slots.end(),
                        SPLIT_SLOTS.begin(),
@@ -301,9 +292,13 @@ serialization::IngestorSavedPlan
         }
         // Use the graph-aware slot-program format when any stage cannot be represented by
         // the standalone multi-kernel launch contract (e.g. gfx1250 C2/direct/repack/
-        // variable-window/policy-mutated stages). Standard split stages stay HKMP (kind 2).
+        // variable-window/policy-mutated stages, or multi-launch stages without
+        // supportsSavingAllLaunches()). Standard split stages stay HKMP (kind 2).
         return std::any_of(slots.begin(), slots.end(), [](const auto& stage) {
-            return !stage.plan->handler().saveLaunchInputs(stage.plan->prepared()).has_value();
+            const auto& handler = stage.plan->handler();
+            return !handler.saveLaunchInputs(stage.plan->prepared()).has_value()
+                   || (!stage.plan->kernel().sources.empty()
+                       && !handler.supportsSavingAllLaunches());
         });
     }();
     if(needsGraph)
