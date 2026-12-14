@@ -24,31 +24,37 @@ pipeline, a name that is any object (it is only formatted), a batch shape that
 is any iterable of numbers. The bridge keeps what Python does:
 
 * a spec whose every field is in the twin's strict domain (an int that is not a
-  bool and fits a C int, a bool for each flag, a str a C string can carry, a
-  list or tuple of such ints for the batch shape) goes to the engine as it is,
-  and the twin's own validator and builder decide;
+  bool and lies in the range the twin is held to parity on, a bool for each
+  flag, a str a C string can carry, a list or tuple of such ints for the batch
+  shape) goes to the engine as it is, and the twin's own validator and builder
+  decide;
 * any other spec first goes through Python's own checks, in Python's order, by
   running the Python builder (or validator, name, grid): whatever it raises is
   raised, unchanged. A spec Python accepts is then carried to the twin as the
-  values the Python objects stand for (``int(v)``, ``bool(v)``, ``str(v)``,
-  ``format(name)``), and that carrying is PROVEN for the very spec at hand: the
-  Python builder is run again on the carried spec and the two serialized IRs
-  (the names, the validity verdicts, the grids) must be equal. If they are not,
-  the value is one the C struct cannot carry without changing what Python
-  emits, and it is a ``NotImplementedError``; never a quiet narrowing;
-* a value outside a C int, a str with a NUL or a lone surrogate, and a type this
-  module does not know how to read are the other ``NotImplementedError``s.
+  values the Python objects stand for (``int(v)``, ``bool(v)``, the text of a
+  str-like), a field that cannot be carried being replaced by its default, and
+  that carrying is PROVEN for the very spec at hand: the Python builder is run
+  again on the carried spec and the two results (the lowered ``.ll`` or the
+  serialized IR, the names, the validity verdicts, the grids) must be equal. A
+  field the builder never reads (``chiplet_wgm`` with the swizzle off) can hold
+  any object this way; a value that decides what Python emits, but that a C int
+  or C string cannot hold (a float dimension that is part of the kernel name, an
+  int outside the twin's range, a NUL in a name), is a ``NotImplementedError``,
+  never a quiet narrowing.
 
 An arch is strict when it is a plain str (its ``repr`` is the string in single
-quotes); any other arch takes its refusal from Python, which raises the
-unknown-target error with the text only Python's ``repr`` gives.
+quotes, with no double quote); any other arch takes its refusal from Python,
+which raises the unknown-target error with the text only Python's ``repr``
+gives.
 """
 
 from __future__ import annotations
 
+import dataclasses
+from collections.abc import Iterator
 from decimal import Decimal
 from numbers import Real
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .batched_contraction import (
     BatchedContractionSpec,
@@ -69,6 +75,17 @@ __all__ = [
 
 INT32_MIN = -(2**31)
 INT32_MAX = 2**31 - 1
+
+# The ranges the twin is held to parity on (the same bounds as in
+# rocke_engine_batched_contraction.cpp): its arithmetic is 32-bit where Python's
+# is unbounded, and it divides by several of these fields (a zero warp count is
+# a SIGFPE there, Python's ZeroDivisionError here).
+_C_INT = (INT32_MIN, INT32_MAX)
+_DIM = (1, 4096)  # tile_*, warp_*, warp_tile_*, wave_size
+_BLOCK = (0, 1 << 20)  # block_size
+_TRAIT_INT = (0, 1 << 16)  # the other TraitSpec ints
+_ELEM = (1, 1024)  # ab_load_elem_bytes
+_MN = (0, 1 << 30)  # the grid's m and n
 
 _TILE_INT_FIELDS = (
     "tile_m",
@@ -113,6 +130,10 @@ _TRAIT_OPT_INT_FIELDS = ("waves_per_eu", "ab_load_elem_bytes")
 _TRAIT_OPT_BOOL_FIELDS = ("emit_sched_hints",)
 
 
+def _trait_range(field: str) -> Tuple[int, int]:
+    return _ELEM if field == "ab_load_elem_bytes" else _TRAIT_INT
+
+
 # ------------------------------------------------------------ strict domain
 
 
@@ -152,16 +173,33 @@ def _plain_str(v: object) -> bool:
 def _plain_arch(v: object) -> bool:
     """A plain str whose ``repr`` is the string in single quotes, so a refusal
     that quotes it needs no escaping."""
-    return _plain_str(v) and repr(v) == "'" + str.__str__(v) + "'"
+    return _plain_str(v) and repr(v) == "'" + str.__str__(v) + "'" and '"' not in v
 
 
 def _is_exact_bool(v: object) -> bool:
     return isinstance(v, bool)
 
 
+def _core_int(v: object, rng: Tuple[int, int]) -> bool:
+    """A plain int (see :func:`is_c_int`) inside the range the twin is held to
+    parity on."""
+    return is_c_int(v) and rng[0] <= v <= rng[1]
+
+
+def _batch_product_ok(shape) -> bool:
+    """The twin multiplies the batch dims in 64 bits; Python's product is
+    unbounded."""
+    mag = 1
+    for d in shape:
+        mag *= abs(d)
+        if mag > 2**62:
+            return False
+    return True
+
+
 def _tile_is_strict(tile: object) -> bool:
     return type(tile) is TileSpec and all(
-        is_c_int(getattr(tile, k)) for k in _TILE_INT_FIELDS
+        _core_int(getattr(tile, k), _DIM) for k in _TILE_INT_FIELDS
     )
 
 
@@ -172,11 +210,11 @@ def _trait_is_strict(trait: object) -> bool:
         return False
     if not all(_is_exact_bool(getattr(trait, k)) for k in _TRAIT_BOOL_FIELDS):
         return False
-    if not all(is_c_int(getattr(trait, k)) for k in _TRAIT_INT_FIELDS):
+    if not all(_core_int(getattr(trait, k), _TRAIT_INT) for k in _TRAIT_INT_FIELDS):
         return False
     for k in _TRAIT_OPT_INT_FIELDS:
         v = getattr(trait, k)
-        if v is not None and not is_c_int(v):
+        if v is not None and not _core_int(v, _trait_range(k)):
             return False
     for k in _TRAIT_OPT_BOOL_FIELDS:
         v = getattr(trait, k)
@@ -193,12 +231,16 @@ def _strict(spec: object, arch: object) -> bool:
         return False
     if not (_tile_is_strict(spec.tile) and _trait_is_strict(spec.trait)):
         return False
-    if not (is_c_int(spec.wave_size) and is_c_int(spec.block_size)):
+    if not (_core_int(spec.wave_size, _DIM) and _core_int(spec.block_size, _BLOCK)):
         return False
     if not _plain_str(spec.name):
         return False
     shape = spec.batch_shape
-    return type(shape) in (tuple, list) and all(is_c_int(d) for d in shape)
+    return (
+        type(shape) in (tuple, list)
+        and all(is_c_int(d) for d in shape)
+        and _batch_product_ok(shape)
+    )
 
 
 def batched_contraction_spec_to_dict(spec: BatchedContractionSpec) -> dict:
@@ -234,103 +276,232 @@ def _not_carried(what: str, value: object, why: str) -> NotImplementedError:
     )
 
 
-def _to_c_int(what: str, v: object) -> int:
+def _to_c_int(what: str, v: object, rng: Tuple[int, int]) -> int:
     if not isinstance(v, (bool, int, Real, Decimal)):
         raise _not_carried(what, v, "the engine reads only a real number there")
     try:
         n = int(v)
     except (OverflowError, ValueError):
         raise _not_carried(what, v, "it has no integer value") from None
-    if not INT32_MIN <= n <= INT32_MAX:
-        raise _not_carried(what, v, "its integer value is outside a C int")
+    if not rng[0] <= n <= rng[1]:
+        raise _not_carried(
+            what,
+            v,
+            f"its integer value {n} is outside [{rng[0]}, {rng[1]}], the range the "
+            "twin's 32-bit arithmetic is held to parity on",
+        )
     return n
-
-
-def _to_c_bool(v: object) -> bool:
-    return bool(v)
 
 
 def _to_c_str(what: str, v: object) -> str:
     text = v if isinstance(v, str) else format(v, "")
     if not isinstance(text, str) or not carriable(text):
-        raise _not_carried(what, v, "its text is not a C string (a NUL or no UTF-8 form)")
-    return str.__str__(text) if isinstance(text, str) else text
+        raise _not_carried(
+            what, v, "its text is not a C string (a NUL or no UTF-8 form)"
+        )
+    return str.__str__(text)
 
 
-def _carried_spec(spec: BatchedContractionSpec) -> BatchedContractionSpec:
-    """The strict spec the Python objects of ``spec`` stand for."""
+_NO_DEFAULT = object()
+
+
+def _default(cls, field: str) -> object:
+    """The dataclass default of ``cls.field`` (``_NO_DEFAULT`` for a required
+    field)."""
+    for f in dataclasses.fields(cls):
+        if f.name == field:
+            if f.default is not dataclasses.MISSING:
+                return f.default
+            if f.default_factory is not dataclasses.MISSING:  # type: ignore[misc]
+                return f.default_factory()  # type: ignore[misc]
+    return _NO_DEFAULT
+
+
+def _carried_spec(spec: BatchedContractionSpec) -> Tuple[BatchedContractionSpec, List[str]]:
+    """``(carried spec, fields replaced by their default)``: the strict spec the
+    Python objects of ``spec`` stand for. A field whose value cannot be carried
+    is replaced by its default when it has one: whether that is harmless (the
+    builder never reads the field) is for the caller's proof to decide, not
+    assumed here."""
+    replaced: List[str] = []
+
+    def carry(what: str, fn: Callable[[], Any], default: object) -> Any:
+        try:
+            return fn()
+        except NotImplementedError:
+            if default is _NO_DEFAULT:
+                raise
+            replaced.append(what)
+            return default
+
     tile = TileSpec(
-        **{k: _to_c_int(f"tile.{k}", getattr(spec.tile, k)) for k in _TILE_INT_FIELDS}
+        **{
+            k: carry(
+                f"tile.{k}",
+                lambda k=k: _to_c_int(f"tile.{k}", getattr(spec.tile, k), _DIM),
+                _default(TileSpec, k),
+            )
+            for k in _TILE_INT_FIELDS
+        }
     )
     t: Dict[str, Any] = {}
     for k in _TRAIT_STR_FIELDS:
-        t[k] = _to_c_str(f"trait.{k}", getattr(spec.trait, k))
+        t[k] = carry(
+            f"trait.{k}",
+            lambda k=k: _to_c_str(f"trait.{k}", getattr(spec.trait, k)),
+            _default(TraitSpec, k),
+        )
     for k in _TRAIT_BOOL_FIELDS:
-        t[k] = _to_c_bool(getattr(spec.trait, k))
+        t[k] = carry(
+            f"trait.{k}", lambda k=k: bool(getattr(spec.trait, k)), _default(TraitSpec, k)
+        )
     for k in _TRAIT_INT_FIELDS:
-        t[k] = _to_c_int(f"trait.{k}", getattr(spec.trait, k))
+        t[k] = carry(
+            f"trait.{k}",
+            lambda k=k: _to_c_int(f"trait.{k}", getattr(spec.trait, k), _TRAIT_INT),
+            _default(TraitSpec, k),
+        )
     for k in _TRAIT_OPT_INT_FIELDS:
         v = getattr(spec.trait, k)
-        t[k] = None if v is None else _to_c_int(f"trait.{k}", v)
+        t[k] = (
+            None
+            if v is None
+            else carry(
+                f"trait.{k}",
+                lambda k=k, v=v: _to_c_int(f"trait.{k}", v, _trait_range(k)),
+                _default(TraitSpec, k),
+            )
+        )
     for k in _TRAIT_OPT_BOOL_FIELDS:
         v = getattr(spec.trait, k)
-        t[k] = None if v is None else _to_c_bool(v)
-    shape = tuple(_to_c_int(f"batch_shape[{i}]", d) for i, d in enumerate(spec.batch_shape))
-    return BatchedContractionSpec(
+        t[k] = None if v is None else bool(v)
+    if isinstance(spec.batch_shape, Iterator):
+        raise _not_carried(
+            "batch_shape",
+            spec.batch_shape,
+            "a single-use iterator has no stable value (Python's own calls consume it)",
+        )
+    shape = tuple(
+        _to_c_int(f"batch_shape[{i}]", d, _C_INT) for i, d in enumerate(spec.batch_shape)
+    )
+    if not _batch_product_ok(shape):
+        raise _not_carried(
+            "batch_shape",
+            spec.batch_shape,
+            "its product is beyond 2**62 (the twin's 64-bit range)",
+        )
+    carried = BatchedContractionSpec(
         tile=tile,
         batch_shape=shape,
         trait=TraitSpec(**t),
-        wave_size=_to_c_int("wave_size", spec.wave_size),
-        block_size=_to_c_int("block_size", spec.block_size),
-        name=_to_c_str("name", spec.name),
+        wave_size=carry(
+            "wave_size",
+            lambda: _to_c_int("wave_size", spec.wave_size, _DIM),
+            _default(BatchedContractionSpec, "wave_size"),
+        ),
+        block_size=carry(
+            "block_size",
+            lambda: _to_c_int("block_size", spec.block_size, _BLOCK),
+            _default(BatchedContractionSpec, "block_size"),
+        ),
+        name=carry(
+            "name",
+            lambda: _to_c_str("name", spec.name),
+            _default(BatchedContractionSpec, "name"),
+        ),
     )
+    return carried, replaced
 
 
 def _carried_arch(arch: object) -> str:
     """The arch Python resolved a known target from, as the plain str the
-    engine reads. A non-plain arch never reaches here: Python refuses it."""
-    if not isinstance(arch, str) or not _plain_arch(arch):
+    engine reads (the text of an object that stands for one; the caller's proof
+    shows Python gives the same result for it). A refused arch never reaches
+    here: Python raises for it."""
+    try:
+        text = arch if isinstance(arch, str) else format(arch, "")
+    except Exception:  # noqa: BLE001
+        text = None
+    if not isinstance(text, str) or not _plain_arch(text):
         raise _not_carried("arch", arch, "the engine reads only a plain str there")
-    return str.__str__(arch)
+    return str.__str__(text)
+
+
+def _no_carry(what: str, replaced: List[str]) -> NotImplementedError:
+    note = (
+        f" (fields without a C form, replaced by their default: {', '.join(replaced)})"
+        if replaced
+        else ""
+    )
+    return NotImplementedError(
+        f"the {what} of this spec differs once its fields are carried as plain "
+        f"ints, bools and strs{note}: it holds values that only Python's own "
+        "objects express (e.g. a float or bool dimension that is part of the "
+        "kernel name, or a field the builder reads that no C value can stand "
+        "for); the C++ engine cannot carry them; use the python backend"
+    )
+
+
+def _carry_proven(
+    spec: BatchedContractionSpec,
+    arch: object,
+    py_value: object,
+    value_of: Callable[[BatchedContractionSpec, str], object],
+    what: str,
+) -> Tuple[dict, str]:
+    """The carried ``(dict, arch)`` of a spec outside the strict domain that
+    Python accepted, with the proof that ``value_of`` (the entry's Python
+    counterpart) is unchanged: ``value_of(carried) == py_value``, where
+    ``py_value`` is its result for ``spec``, already computed."""
+    carried_arch = _carried_arch(arch)
+    carried, replaced = _carried_spec(spec)
+    try:
+        same = repr(value_of(carried, carried_arch)) == repr(py_value)
+    except Exception:  # noqa: BLE001 - the carried spec is not the one Python accepted
+        same = False
+    if not same:
+        raise _no_carry(what, replaced)
+    return batched_contraction_spec_to_dict(carried), carried_arch
 
 
 def batched_contraction_native_args(
     spec: BatchedContractionSpec,
     arch: object,
     *,
-    want_ll: bool = False,
+    entry: str = "serialize_ir",
+    with_ir: bool = False,
 ) -> Tuple[dict, object]:
-    """``(spec dict, arch)`` for the ``rocke_engine.batched_contraction_*``
-    build entries, such that the engine's outcome is Python's.
+    """``(spec dict, arch)`` for the ``rocke_engine.batched_contraction_<entry>``
+    build entries (``lower_llvm``, ``serialize_ir``, ``verify``), such that the
+    engine's outcome is Python's.
 
     A spec outside the strict domain is first run through the Python builder:
-    whatever Python raises for it is raised here, in Python's order (also
-    whatever Python's serializer raises for the kernel it built, and with
-    ``want_ll`` whatever Python's lowerer raises). A spec Python builds is
-    carried as the plain values it stands for, once the Python builder has
-    proven that the carried spec gives the same serialized IR
-    (``NotImplementedError`` otherwise, and for a value a C int / C string
-    cannot carry)."""
+    whatever Python raises for it is raised here, in Python's order (the build,
+    then what the entry's own Python counterpart raises: the lowerer, the
+    serializer or the verifier; with ``with_ir`` the lowerer's caller also
+    serializes). A spec Python builds is carried as the plain values it stands
+    for, once the Python builder has proven that the carried spec gives the same
+    text the entry returns (``NotImplementedError`` otherwise, and for a value a
+    C int / C string cannot carry)."""
     if _strict(spec, arch):
         return batched_contraction_spec_to_dict(spec), arch
     from ...core.backend import BACKEND_PYTHON
     from ...core.ir_serialize import serialize
     from ...core.lower_llvm import lower_kernel_to_llvm
+    from ...core.verify import verify
 
-    kernel = build_batched_contraction(spec, arch)  # Python's own checks
-    ir_of_spec = serialize(kernel)  # raises what Python's serializer raises
-    if want_ll:
-        lower_kernel_to_llvm(kernel, arch=arch, backend=BACKEND_PYTHON)
-    carried_arch = _carried_arch(arch)
-    carried = _carried_spec(spec)
-    if serialize(build_batched_contraction(carried, carried_arch)) != ir_of_spec:
-        raise NotImplementedError(
-            "the kernel of this spec differs once its fields are carried as plain "
-            "ints, bools and strs (it holds values that only Python's own objects "
-            "express, e.g. a float or bool dimension that is part of the kernel "
-            "name); the C++ engine cannot carry them; use the python backend"
-        )
-    return batched_contraction_spec_to_dict(carried), carried_arch
+    def text(s: BatchedContractionSpec, arch_: str):
+        k = build_batched_contraction(s, arch_)
+        if entry == "lower_llvm":
+            out = lower_kernel_to_llvm(k, arch=arch_, backend=BACKEND_PYTHON)
+            return (out, serialize(k)) if with_ir else out
+        if entry == "serialize_ir":
+            return serialize(k)
+        return [str(d) for d in verify(k)]
+
+    py_value = text(spec, arch)  # Python's own checks and the entry's counterpart
+    d, a = _carry_proven(spec, arch, py_value, text, f"{entry} result")
+    return d, a
 
 
 def lower_batched_contraction(
@@ -355,7 +526,7 @@ def lower_batched_contraction(
 
     def cpp(entry: str) -> str:
         args = batched_contraction_native_args(
-            spec, arch, want_ll=entry == "lower_llvm"
+            spec, arch, entry=entry, with_ir=want_ir and entry == "lower_llvm"
         )
         engine = import_engine()
         return getattr(engine, f"batched_contraction_{entry}")(*args)
@@ -406,21 +577,6 @@ def _routed(
     return py
 
 
-def _carry_value(spec, arch, py_value, python_value: Callable[[object], object], what):
-    """The carried (dict, arch) of a spec outside the strict domain, with the
-    proof that ``python_value`` is unchanged (``py_value`` is its result for
-    ``spec``, already computed: Python raised otherwise)."""
-    carried = _carried_spec(spec)
-    carried_arch = _carried_arch(arch)
-    if repr(python_value(carried)) != repr(py_value):
-        raise NotImplementedError(
-            f"the {what} of this spec differs once its fields are carried as plain "
-            "ints, bools and strs (it holds values that only Python's own objects "
-            "express); the C++ engine cannot carry them; use the python backend"
-        )
-    return batched_contraction_spec_to_dict(carried), carried_arch
-
-
 def batched_contraction_is_valid(
     spec: BatchedContractionSpec,
     arch: str = "gfx950",
@@ -438,11 +594,11 @@ def batched_contraction_is_valid(
         if _strict(spec, arch):
             args: Tuple[dict, object] = (batched_contraction_spec_to_dict(spec), arch)
         else:
-            args = _carry_value(
+            args = _carry_proven(
                 spec,
                 arch,
                 is_valid_spec(spec, arch),
-                lambda s: is_valid_spec(s, _carried_arch(arch)),
+                is_valid_spec,
                 "validity verdict",
             )
         ok, why = import_engine().batched_contraction_is_valid(*args)
@@ -465,23 +621,19 @@ def batched_contraction_kernel_name(
     from ...core.backend import import_engine, name_of
 
     def cpp() -> str:
-        if _strict_no_arch(spec):
+        if _strict(spec, "gfx950"):
             d = batched_contraction_spec_to_dict(spec)
         else:
-            d, _ = _carry_value(
+            d, _ = _carry_proven(
                 spec,
                 "gfx950",
                 spec.kernel_name(),
-                lambda s: s.kernel_name(),
+                lambda s, _arch: s.kernel_name(),
                 "kernel name",
             )
         return import_engine().batched_contraction_kernel_name(d)
 
     return _routed("kernel_name", backend, spec.kernel_name, cpp, name_of(spec), "-")
-
-
-def _strict_no_arch(spec: object) -> bool:
-    return _strict(spec, "gfx950")
 
 
 def batched_contraction_grid_routed(
@@ -495,21 +647,30 @@ def batched_contraction_grid_routed(
     from ...core.backend import import_engine, name_of
 
     def cpp():
-        if _strict_no_arch(spec) and is_c_int(m) and is_c_int(n):
+        if _strict(spec, "gfx950") and _core_int(m, _MN) and _core_int(n, _MN):
             d = batched_contraction_spec_to_dict(spec)
             mm, nn = m, n
         else:
             py = batched_contraction_grid(spec, m, n)
-            mm = _to_c_int("m", m)
-            nn = _to_c_int("n", n)
-            d, _ = _carry_value(
+            mm = _to_c_int("m", m, _MN)
+            nn = _to_c_int("n", n, _MN)
+            d, _ = _carry_proven(
                 spec,
                 "gfx950",
                 py,
-                lambda s: batched_contraction_grid(s, mm, nn),
+                lambda s, _arch: batched_contraction_grid(s, mm, nn),
                 "launch grid",
             )
-        return tuple(import_engine().batched_contraction_grid(d, mm, nn))
+        try:
+            return tuple(import_engine().batched_contraction_grid(d, mm, nn))
+        except ValueError as e:
+            if "does not fit in C int" not in str(e):
+                raise
+            raise NotImplementedError(
+                "the launch grid of this spec has a z extent (the flattened batch "
+                f"count) outside a C int, which the engine's int[3] cannot carry: {e}; "
+                "use the python backend"
+            ) from None
 
     return _routed(
         "grid",

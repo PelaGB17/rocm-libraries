@@ -35,6 +35,27 @@
 #include "rocke/helper_rocke.helpers.tensor_view.h"
 #include "rocke/lower_llvm.h"
 
+#include <vector>
+
+/* spec.kernel_name() whole, whatever its length: the C entry fills a caller
+ * buffer and answers ROCKE_ERR_VALUE for one that is too small (it never cuts),
+ * so the buffer grows until the name fits. */
+static rocke_status_t rocke_gemm_kernel_name_whole(const rocke_gemm_universal_spec_t* spec,
+                                                   std::vector<char>& out)
+{
+    size_t cap = 1024;
+    for(;;)
+    {
+        out.assign(cap, '\0');
+        const rocke_status_t st = rocke_gemm_universal_kernel_name(spec, out.data(), out.size());
+        if(st != ROCKE_ERR_VALUE || cap > ((size_t)1 << 28))
+        {
+            return st;
+        }
+        cap *= 2;
+    }
+}
+
 /* File-local integer formatter (used for arena-stable acc names). Defined at
  * the bottom of this TU; forward-declared here so the driver can call it. */
 static int rocke_gemm_itoa(int v, char* out);
@@ -550,13 +571,13 @@ rocke_kernel_def_t* rocke_build_wsp3_gemm(rocke_ir_builder_t* b,
 
     /* IRBuilder(spec.kernel_name()): set the kernel symbol. */
     {
-        char uni_name[1024];
-        if(rocke_gemm_universal_kernel_name(spec, uni_name, sizeof(uni_name)) != ROCKE_OK)
+        std::vector<char> uni_name;
+        if(rocke_gemm_kernel_name_whole(spec, uni_name) != ROCKE_OK)
         {
             rocke_i_set_err(b, ROCKE_ERR_VALUE, "build_wsp3_gemm: kernel_name() overflow");
             return NULL;
         }
-        b->kernel->name = rocke_arena_strdup(&b->arena, uni_name);
+        b->kernel->name = rocke_arena_strdup(&b->arena, uni_name.data());
         if(b->kernel->name == NULL)
         {
             rocke_i_set_err(b, ROCKE_ERR_OOM, "build_wsp3_gemm: kernel name OOM");
@@ -1018,13 +1039,13 @@ rocke_kernel_def_t* rocke_build_universal_gemm(rocke_ir_builder_t* b,
      * renamed to the multi-D/ABD kernel_name(), so re-deriving here appends the
      * universal suffix on top -- reproducing the doubled symbol Python emits. */
     {
-        char uni_name[1024];
-        if(rocke_gemm_universal_kernel_name(spec, uni_name, sizeof(uni_name)) != ROCKE_OK)
+        std::vector<char> uni_name;
+        if(rocke_gemm_kernel_name_whole(spec, uni_name) != ROCKE_OK)
         {
             rocke_i_set_err(b, ROCKE_ERR_VALUE, "build_universal_gemm: kernel_name() overflow");
             return NULL;
         }
-        b->kernel->name = rocke_arena_strdup(&b->arena, uni_name);
+        b->kernel->name = rocke_arena_strdup(&b->arena, uni_name.data());
         if(b->kernel->name == NULL)
         {
             rocke_i_set_err(b, ROCKE_ERR_OOM, "build_universal_gemm: kernel name OOM");
@@ -1272,7 +1293,7 @@ rocke_kernel_def_t* rocke_build_universal_gemm(rocke_ir_builder_t* b,
     ctx.prefetch = spec->trait.dtl_prefetch || rocke_gemm_tdm_pipelined(&spec->trait);
     if(spec->trait.dtl_prefetch && !spec->trait.direct_to_lds)
     {
-        /* "dtl_prefetch requires direct_to_lds=True" -- ValueError path. */
+        rocke_i_set_err(b, ROCKE_ERR_VALUE, "dtl_prefetch requires direct_to_lds=True");
         return NULL;
     }
     {
@@ -1343,12 +1364,18 @@ rocke_kernel_def_t* rocke_build_universal_gemm(rocke_ir_builder_t* b,
                 char* nm;
                 if(idx >= ROCKE_GEMM_MAX_ACCS)
                 {
-                    return NULL; /* config exceeds the bounded acc array */
+                    rocke_i_set_err(b,
+                                    ROCKE_ERR_VALUE,
+                                    "unsupported by the C++ engine: the tile needs more than "
+                                    "%d accumulators",
+                                    (int)ROCKE_GEMM_MAX_ACCS);
+                    return NULL;
                 }
                 /* "acc_m{mi}_n{ni}" -- arena-stable name. */
                 nm = (char*)rocke_arena_alloc(&b->arena, 24);
                 if(nm == NULL)
                 {
+                    rocke_i_set_err(b, ROCKE_ERR_OOM, "build_universal_gemm: accumulator name OOM");
                     return NULL;
                 }
                 /* snprintf-free formatting to keep the dependency surface tiny. */
@@ -1459,7 +1486,11 @@ rocke_kernel_def_t* rocke_build_universal_gemm(rocke_ir_builder_t* b,
         ctx.dtl_halves = ctx.dtl_sub_elem ? 0 : ctx.dtl_bytes_per_lane / ctx.dtl_elem_bytes;
         if(!ctx.dtl_sub_elem && (ctx.block_k % ctx.dtl_halves) != 0)
         {
-            /* "direct_to_lds requires block_k % 8 == 0" -- ValueError path. */
+            rocke_i_set_err(b,
+                            ROCKE_ERR_VALUE,
+                            "direct_to_lds requires block_k %% %d == 0 (got %d)",
+                            ctx.dtl_halves,
+                            ctx.block_k);
             return NULL;
         }
         ctx.dtl_a_chunks
@@ -1556,16 +1587,16 @@ rocke_kernel_def_t* rocke_build_universal_gemm_new(rocke_ir_builder_t* b,
                                                    const char* arch)
 {
     return ckc::guard_builder(b, [&]() -> rocke_kernel_def_t* {
-        char name[256];
+        std::vector<char> name;
         if(b == NULL || spec == NULL)
         {
             return NULL;
         }
-        if(rocke_gemm_universal_kernel_name(spec, name, sizeof(name)) != ROCKE_OK)
+        if(rocke_gemm_kernel_name_whole(spec, name) != ROCKE_OK)
         {
             return NULL;
         }
-        if(rocke_ir_builder_init(b, name) != ROCKE_OK)
+        if(rocke_ir_builder_init(b, name.data()) != ROCKE_OK)
         {
             return NULL;
         }

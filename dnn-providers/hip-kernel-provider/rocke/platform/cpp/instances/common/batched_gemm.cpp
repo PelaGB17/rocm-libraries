@@ -25,6 +25,8 @@
 
 #include <string.h>
 
+#include <vector>
+
 #include "rocke/instance_batched_gemm.h"
 
 #include "rocke/error_boundary.hpp" /* ckc::guard_builder boundary shim */
@@ -241,17 +243,32 @@ rocke_kernel_def_t* rocke_build_batched_gemm_new(rocke_ir_builder_t* b,
                                                  const char* arch)
 {
     return ckc::guard_builder(b, [&]() -> rocke_kernel_def_t* {
-        char name[512];
+        std::vector<char> name;
 
         if(b == NULL || spec == NULL)
         {
             return NULL;
         }
-        if(rocke_batched_gemm_kernel_name(spec, name, sizeof(name)) != ROCKE_OK)
+        /* spec.kernel_name() whole, whatever its length: the entry answers
+         * ROCKE_ERR_VALUE for a buffer that is too small (it never cuts it), so
+         * the buffer grows until the name fits. */
+        size_t cap = 1024;
+        rocke_status_t st;
+        for(;;)
+        {
+            name.assign(cap, '\0');
+            st = rocke_batched_gemm_kernel_name(spec, name.data(), name.size());
+            if(st != ROCKE_ERR_VALUE || cap > ((size_t)1 << 28))
+            {
+                break;
+            }
+            cap *= 2;
+        }
+        if(st != ROCKE_OK)
         {
             return NULL;
         }
-        if(rocke_ir_builder_init(b, name) != ROCKE_OK)
+        if(rocke_ir_builder_init(b, name.data()) != ROCKE_OK)
         {
             return NULL;
         }

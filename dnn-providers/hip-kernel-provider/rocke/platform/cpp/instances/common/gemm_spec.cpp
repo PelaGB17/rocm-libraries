@@ -36,6 +36,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <string>
+
 #include "rocke/arch_target_internal.h" /* rocke_ati_gemm_caps */
 #include "rocke/dtypes.h" /* rocke_dtype_info                   */
 #include "rocke/helper_rocke.core.arch.h" /* rocke_archtarget_*, rocke_mmaop_* */
@@ -271,7 +273,7 @@ rocke_status_t rocke_gemm_universal_kernel_name(const rocke_gemm_universal_spec_
     char part_t[64];
     char part_w[64];
     char part_wt[64];
-    char part_pipe[128];
+    std::string part_pipe;
     char part_spk[32];
     const char* parts[5];
     char part_abeb[32];
@@ -293,14 +295,28 @@ rocke_status_t rocke_gemm_universal_kernel_name(const rocke_gemm_universal_spec_
     snprintf(part_w, sizeof(part_w), "w%dx%dx%d", t->warp_m, t->warp_n, t->warp_k);
     snprintf(
         part_wt, sizeof(part_wt), "wt%dx%dx%d", t->warp_tile_m, t->warp_tile_n, t->warp_tile_k);
-    snprintf(part_pipe, sizeof(part_pipe), "%s_%s_%s", tr->pipeline, tr->scheduler, tr->epilogue);
+    /* The trait strings are caller text of any length (Python joins them whole),
+     * so this part is a std::string, not a fixed buffer. A NULL prints as
+     * "(null)", as snprintf's %s did. An allocation failure is reported, not
+     * thrown across this C entry. */
+    try
+    {
+        const char* pl = tr->pipeline != NULL ? tr->pipeline : "(null)";
+        const char* sc = tr->scheduler != NULL ? tr->scheduler : "(null)";
+        const char* ep = tr->epilogue != NULL ? tr->epilogue : "(null)";
+        part_pipe = std::string(pl) + "_" + sc + "_" + ep;
+    }
+    catch(...)
+    {
+        return ROCKE_ERR_OOM;
+    }
 
     /* parts after the prefix (in Python positional order). */
     parts[0] = spec->data.dtype_a;
     parts[1] = part_t;
     parts[2] = part_w;
     parts[3] = part_wt;
-    parts[4] = part_pipe;
+    parts[4] = part_pipe.c_str();
 
     /* flags map, in Python insertion order. */
     flag_names[0] = "pad";

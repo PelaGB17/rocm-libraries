@@ -76,8 +76,20 @@ namespace
     throw py::error_already_set();
 }
 
-/* A C int from a Python int that is not a bool (a subclass is read by value). */
-int read_int(const std::string& key, py::handle v)
+/* The range the twin is held to parity on. The twin computes in 32-bit C ints
+ * where Python computes in unbounded ints, and it divides by several of these
+ * fields (a zero warp count is a SIGFPE, not Python's ZeroDivisionError), so
+ * a value outside its range is not run natively: the bridge lets Python decide
+ * it (Python's own refusal, or the carried build), and a raw dict that holds one
+ * is a NotImplementedError. The same bounds are in batched_contraction_bridge.py. */
+constexpr int kMaxDim = 4096; // tile_*, warp_*, warp_tile_*, wave_size: 1..kMaxDim
+constexpr int kMaxBlock = 1 << 20; // block_size: 0..kMaxBlock
+constexpr int kMaxTraitInt = 1 << 16; // the other TraitSpec ints: 0..kMaxTraitInt
+constexpr int kMaxElemBytes = 1024; // ab_load_elem_bytes: 1..kMaxElemBytes
+
+/* A C int from a Python int that is not a bool (a subclass is read by value),
+ * in [lo, hi]. */
+int read_int(const std::string& key, py::handle v, int lo, int hi)
 {
     if(!PyLong_Check(v.ptr()) || PyBool_Check(v.ptr()))
         throw py::type_error(key + " must be an int, not " + std::string(Py_TYPE(v.ptr())->tp_name));
@@ -87,6 +99,11 @@ int read_int(const std::string& key, py::handle v)
         throw py::error_already_set();
     if(overflow != 0 || n < INT32_MIN || n > INT32_MAX)
         throw py::type_error(key + " does not fit a C int");
+    if(n < lo || n > hi)
+        raise(PyExc_NotImplementedError,
+              key + "=" + std::to_string(n) + " is outside [" + std::to_string(lo) + ", "
+                  + std::to_string(hi)
+                  + "], the range the C++ engine is held to parity on; use the python backend");
     return static_cast<int>(n);
 }
 
@@ -215,7 +232,7 @@ struct Spec
                                     "warp_tile_k"};
         for(size_t i = 0; i < 9; ++i)
             if(auto x = get(d, keys[i]))
-                *slots[i] = read_int(std::string("tile.") + keys[i], x);
+                *slots[i] = read_int(std::string("tile.") + keys[i], x, 1, kMaxDim);
     }
 
     void read_trait(const py::object& v)
@@ -285,14 +302,14 @@ struct Spec
             if(auto x = get(d, f.key))
             {
                 ++recognized;
-                *f.slot = read_int(std::string("trait.") + f.key, x);
+                *f.slot = read_int(std::string("trait.") + f.key, x, 0, kMaxTraitInt);
             }
         /* Optional fields: absent or None leaves the Python None. */
         if(auto x = get(d, "waves_per_eu"))
         {
             ++recognized;
             t.waves_per_eu_set = !x.is_none();
-            t.waves_per_eu = x.is_none() ? 0 : read_int("trait.waves_per_eu", x);
+            t.waves_per_eu = x.is_none() ? 0 : read_int("trait.waves_per_eu", x, 0, kMaxTraitInt);
         }
         if(auto x = get(d, "emit_sched_hints"))
         {
@@ -304,7 +321,8 @@ struct Spec
         {
             ++recognized;
             t.ab_load_elem_bytes_set = !x.is_none();
-            t.ab_load_elem_bytes = x.is_none() ? 0 : read_int("trait.ab_load_elem_bytes", x);
+            t.ab_load_elem_bytes
+                = x.is_none() ? 0 : read_int("trait.ab_load_elem_bytes", x, 1, kMaxElemBytes);
         }
         if(recognized != d.size())
             throw py::type_error("unexpected field in TraitSpec");
@@ -318,7 +336,18 @@ struct Spec
         std::vector<int> dims;
         dims.reserve(seq.size());
         for(size_t i = 0; i < seq.size(); ++i)
-            dims.push_back(read_int("batch_shape[" + std::to_string(i) + "]", seq[i]));
+            dims.push_back(read_int("batch_shape[" + std::to_string(i) + "]", seq[i], INT32_MIN, INT32_MAX));
+        /* The twin multiplies the dims in 64 bits where Python's product is
+         * unbounded. */
+        __int128 mag = 1;
+        for(int dim : dims)
+        {
+            mag *= dim < 0 ? -static_cast<__int128>(dim) : static_cast<__int128>(dim);
+            if(mag > (static_cast<__int128>(1) << 62))
+                raise(PyExc_NotImplementedError,
+                      "batch_shape's product is beyond 2**62, the range the C++ engine is held "
+                      "to parity on; use the python backend");
+        }
         if(dims.empty())
             return;
         int* p = static_cast<int*>(std::malloc(dims.size() * sizeof(int)));
@@ -341,9 +370,9 @@ struct Spec
         if(auto v = get(d, "trait"))
             read_trait(v);
         if(auto v = get(d, "wave_size"))
-            spec.wave_size = read_int("wave_size", v);
+            spec.wave_size = read_int("wave_size", v, 1, kMaxDim);
         if(auto v = get(d, "block_size"))
-            spec.block_size = read_int("block_size", v);
+            spec.block_size = read_int("block_size", v, 0, kMaxBlock);
         if(auto v = get(d, "name"))
         {
             if(!read_str("name", v, name))
@@ -395,7 +424,14 @@ auto with_kernel(const py::dict& d, const py::object& arch_arg, const char* fn, 
         if(rocke_ir_builder_status(&b) == ROCKE_ERR_OOM)
             throw std::bad_alloc();
         if(rocke_ir_builder_status(&b) == ROCKE_ERR_VALUE)
+        {
+            /* A configuration Python builds that the twin's bounded tables cannot
+             * hold is refused with this prefix: not Python's ValueError. */
+            constexpr char kUnsupported[] = "unsupported by the C++ engine:";
+            if(err != nullptr && std::strncmp(err, kUnsupported, sizeof(kUnsupported) - 1) == 0)
+                raise(PyExc_NotImplementedError, std::string(err) + "; use the python backend");
             throw py::value_error(err ? err : "invalid spec");
+        }
         throw std::runtime_error(std::string(fn) + " build failed: " + (err ? err : "unknown"));
     }
     return consume(k, arch.text.c_str());
@@ -462,8 +498,8 @@ std::string kernel_name(const py::dict& d)
 py::tuple grid(const py::dict& d, const py::object& m, const py::object& n)
 {
     Spec s(d);
-    const int mm = read_int("m", m);
-    const int nn = read_int("n", n);
+    const int mm = read_int("m", m, 0, 1 << 30);
+    const int nn = read_int("n", n, 0, 1 << 30);
     int out[3] = {0, 0, 0};
     std::string reason(1024, '\0');
     if(!rocke_batched_contraction_grid(&s.spec, mm, nn, out, &reason[0], reason.size()))
