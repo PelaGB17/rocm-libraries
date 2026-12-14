@@ -223,6 +223,7 @@ test_categories:
     description: "rocKE Python checks that start at the standard tier, not quick"
     test_patterns:
       - "rocke_ctest_shard_pytest"
+      - "rocke_qwen3_sampler_bridge_pytest"
       - "rocke_pytest_[a-z0-9_]+"
       - "rocke_tiling_pytest"
       - "rocke_library_conv_pytest"

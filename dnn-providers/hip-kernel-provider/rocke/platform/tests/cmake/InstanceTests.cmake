@@ -483,3 +483,17 @@ set_target_properties(rocke_qwen3_sampler_safety
 install(TARGETS rocke_qwen3_sampler_safety RUNTIME DESTINATION ${ROCKE_CXX_TEST_INSTALL_DIR})
 set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
              rocke_qwen3_sampler_safety)
+
+# The sampler's bridge test needs the rocke_engine extension, so it is a
+# build-tree entry that exists only where this build makes it (ROCKE_BUILD_PYBIND).
+# It runs under ROCKE_BACKEND=cpp, where a missing engine is a failure.
+if(ROCKE_BUILD_PYBIND AND Python3_EXECUTABLE)
+  add_test(NAME rocke_qwen3_sampler_bridge_pytest
+           COMMAND "${Python3_EXECUTABLE}" -m pytest
+                   "${CMAKE_CURRENT_SOURCE_DIR}/instances/test_qwen3_sampler_cpp_bridge.py"
+                   -q -p no:cacheprovider)
+  set_tests_properties(rocke_qwen3_sampler_bridge_pytest
+                       PROPERTIES LABELS "ckc;python;host"
+                                  ENVIRONMENT "ROCKE_BACKEND=cpp;PYTHONPATH=${CMAKE_BINARY_DIR}/cpp/bindings"
+                                  TIMEOUT 600)
+endif()
