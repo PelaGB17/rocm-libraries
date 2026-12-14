@@ -119,6 +119,72 @@ static inline size_t
         + " of the block count fits in grid y (max " + std::to_string(max_y) + ")");
 }
 
+// Maximum thread blocks along one grid dimension that fit within both
+// `max_grid_dim` (`deviceProp.maxGridSize[d]`) and the 2^32 - 1 work-items-per-dim
+// dispatch limit.
+static inline size_t max_blocks_per_dim(unsigned int block_threads, int max_grid_dim)
+{
+    if(block_threads == 0 || max_grid_dim <= 0)
+        return 0;
+    constexpr size_t max_items = std::numeric_limits<uint32_t>::max();
+    return std::min<size_t>(static_cast<size_t>(max_grid_dim), max_items / block_threads);
+}
+
+// True iff a 3-D launch grid of `{gridX, gridY, gridZ}` blocks of size `blockDim`
+// fits within `deviceProp.maxGridSize` and the 2^32 - 1 work-items-per-dim limit.
+static inline bool fits_3d_grid(
+    size_t gridX, size_t gridY, size_t gridZ, dim3 blockDim, const hipDeviceProp_t& deviceProp)
+{
+    return gridX <= max_blocks_per_dim(blockDim.x, deviceProp.maxGridSize[0])
+           && gridY <= max_blocks_per_dim(blockDim.y, deviceProp.maxGridSize[1])
+           && gridZ <= max_blocks_per_dim(blockDim.z, deviceProp.maxGridSize[2]);
+}
+
+// Pack `total_blocks` thread blocks of size `blockDim` into a `dim3` launch grid
+// fitting within `deviceProp.maxGridSize` and the 2^32 - 1 work-items-per-dim limit.
+// Uses `{total_blocks, 1, 1}` when it fits, spilling into Y (and Z if needed).  When
+// spilling, the product of the returned dimensions may exceed `total_blocks`; kernels
+// must exit early for flat block indices >= `total_blocks`.
+static inline dim3
+    flat_block_grid(size_t total_blocks, dim3 blockDim, const hipDeviceProp_t& deviceProp)
+{
+    const size_t max_x = max_blocks_per_dim(blockDim.x, deviceProp.maxGridSize[0]);
+    const size_t max_y = max_blocks_per_dim(blockDim.y, deviceProp.maxGridSize[1]);
+    const size_t max_z = max_blocks_per_dim(blockDim.z, deviceProp.maxGridSize[2]);
+    if(total_blocks == 0)
+        return {0, 1, 1};
+    if(max_x == 0 || max_y == 0 || max_z == 0)
+        throw std::runtime_error(ROCFFT_CURRENT_FUNCTION + ": invalid block or device grid limits");
+    if(total_blocks <= max_x)
+        return {static_cast<unsigned int>(total_blocks), 1, 1};
+
+    const size_t grid_yz = DivRoundingUp<size_t>(total_blocks, max_x);
+    if(grid_yz <= max_y)
+    {
+        const size_t grid_x = DivRoundingUp<size_t>(total_blocks, grid_yz);
+        return {static_cast<unsigned int>(grid_x), static_cast<unsigned int>(grid_yz), 1};
+    }
+
+    const size_t grid_z = DivRoundingUp<size_t>(grid_yz, max_y);
+    if(grid_z > max_z)
+        throw std::runtime_error(ROCFFT_CURRENT_FUNCTION + ": " + std::to_string(total_blocks)
+                                 + " blocks exceed maximum 3D launch grid limits");
+    const size_t grid_y = DivRoundingUp<size_t>(grid_yz, grid_z);
+    const size_t grid_x = DivRoundingUp<size_t>(total_blocks, grid_y * grid_z);
+    return {static_cast<unsigned int>(grid_x),
+            static_cast<unsigned int>(grid_y),
+            static_cast<unsigned int>(grid_z)};
+}
+
+// Compute `x * y * z` in `size_t`, throwing if the product would overflow.
+static inline size_t checked_grid_blocks(size_t x, size_t y, size_t z)
+{
+    if((y != 0 && x > std::numeric_limits<size_t>::max() / y)
+       || (z != 0 && x * y > std::numeric_limits<size_t>::max() / z))
+        throw std::runtime_error(ROCFFT_CURRENT_FUNCTION + ": grid block count overflows size_t");
+    return x * y * z;
+}
+
 // get the arch name, as a part of key of solution map
 static std::string get_arch_name(const hipDeviceProp_t& prop)
 {

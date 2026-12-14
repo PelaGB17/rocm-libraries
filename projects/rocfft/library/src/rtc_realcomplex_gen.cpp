@@ -631,8 +631,7 @@ std::string realcomplex_even_transpose_rtc_kernel_name(const RealComplexEvenTran
     kernel_name += rtc_cbtype_name(specs.cbtype);
 
     if(!specs.grid3D)
-        kernel_name += "_grid1D";
-
+        kernel_name += "_gridFlat";
     return kernel_name;
 }
 
@@ -664,8 +663,9 @@ std::string realcomplex_even_transpose_rtc(const std::string&                   
     Variable lengths{"lengths", "integer_type", true, true};
     Variable inStride{"inStride", "integer_type", true, true};
     Variable outStride{"outStride", "integer_type", true, true};
-    Variable gridY{"gridY", "const " + std::string(rtc_kint_type(KIntType::U32))};
-    Variable gridZ{"gridZ", "const " + std::string(rtc_kint_type(KIntType::U32))};
+    Variable gridX{"gridX", "const integer_type"};
+    Variable gridY{"gridY", "const integer_type"};
+    Variable gridZ{"gridZ", "const integer_type"};
 
     // r2c uses a device function helper to work out which dimension
     // we're transposing to
@@ -705,23 +705,32 @@ std::string realcomplex_even_transpose_rtc(const std::string&                   
     for(const auto& arg : get_callback_args().arguments)
         func.arguments.append(arg);
 
+    func.arguments.append(gridX);
     func.arguments.append(gridY);
     func.arguments.append(gridZ);
 
     Variable old_blockIdx_x{"old_blockIdx_x", "integer_type"};
     Variable old_blockIdx_y{"old_blockIdx_y", "integer_type"};
     Variable old_blockIdx_z{"old_blockIdx_z", "integer_type"};
-    Variable remaining{"remaining", "integer_type"};
 
-    // if a 1-D grid was provided because creating a natural 3-D grid exceeded allowed limits, then remap it to a 3-D grid.
+    // if a flattened grid was provided because a natural 3-D grid exceeded allowed limits,
+    // recover 3-D block indices in 64 bits and exit early for any trailing padding blocks.
     if(!specs.grid3D)
     {
-        func.body += CommentLines{"since gridDim is passed as {gridX, 1, 1}, use the",
-                                  "following variables to recover block indices in a 3-D fashion:"};
-        func.body += Declaration{old_blockIdx_x, Literal{"blockIdx.x"} / (gridY * gridZ)};
-        func.body += Declaration{remaining, Literal{"blockIdx.x"} % (gridY * gridZ)};
-        func.body += Declaration{old_blockIdx_y, (remaining / gridZ)};
-        func.body += Declaration{old_blockIdx_z, Literal{"blockIdx.x"} % gridZ};
+        Variable flat_block_id{"flat_block_id", "const size_t"};
+        Variable rem_xy{"rem_xy", "const size_t"};
+        func.body += CommentLines{"recover 3-D block indices from flattened launch grid:"};
+        func.body += Declaration{
+            flat_block_id,
+            Literal{"blockIdx.x"}
+                + Literal{"static_cast<size_t>(gridDim.x)"}
+                      * (Literal{"blockIdx.y"}
+                         + Literal{"static_cast<size_t>(gridDim.y)"} * Literal{"blockIdx.z"})};
+        func.body += Declaration{old_blockIdx_z, flat_block_id % gridZ};
+        func.body += Declaration{rem_xy, flat_block_id / gridZ};
+        func.body += Declaration{old_blockIdx_y, rem_xy % gridY};
+        func.body += Declaration{old_blockIdx_x, rem_xy / gridY};
+        func.body += If{old_blockIdx_x >= gridX, {Return{}}};
     }
 
     func.body += LineBreak{};

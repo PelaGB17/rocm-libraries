@@ -18,9 +18,11 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 // THE SOFTWARE.
 
+#include "../../shared/device_properties.h"
+#include "rtc_realcomplex_gen.h"
 #include "rtc_stockham_gen.h"
+#include "rtc_transpose_gen.h"
 #include "tree_node.h"
-
 #include <gtest/gtest.h>
 #include <stdexcept>
 
@@ -115,4 +117,108 @@ TEST(rocfft_internal, stockham_grid_y_kernel_has_its_own_name)
                                         std::nullopt);
     };
     EXPECT_NE(name(specs), name(split_specs));
+}
+
+static hipDeviceProp_t prop_with_grid(int max_x, int max_y, int max_z)
+{
+    hipDeviceProp_t prop{};
+    prop.maxThreadsDim[0]   = 1024;
+    prop.maxThreadsDim[1]   = 1024;
+    prop.maxThreadsDim[2]   = 1024;
+    prop.maxThreadsPerBlock = 1024;
+    prop.maxGridSize[0]     = max_x;
+    prop.maxGridSize[1]     = max_y;
+    prop.maxGridSize[2]     = max_z;
+    return prop;
+}
+
+TEST(rocfft_internal, fits_3d_grid_checks_both_grid_and_work_item_limits)
+{
+    const auto prop = prop_with_grid(2147483647, 65535, 65535);
+    const dim3 blk{32, 16, 1};
+
+    EXPECT_TRUE(fits_3d_grid(2, 1, 65535, blk, prop));
+    EXPECT_FALSE(fits_3d_grid(2, 1, 65536, blk, prop));
+    EXPECT_FALSE(fits_3d_grid(2, 65536, 1, blk, prop));
+    // 134217727 * 32 = 2^32 - 32 <= UINT32_MAX; 134217728 * 32 = 2^32 > UINT32_MAX
+    EXPECT_TRUE(fits_3d_grid(134217727, 1, 1, blk, prop));
+    EXPECT_FALSE(fits_3d_grid(134217728, 1, 1, blk, prop));
+}
+
+TEST(rocfft_internal, flat_block_grid_packs_1d_2d_and_3d_within_limits)
+{
+    const auto prop = prop_with_grid(2147483647, 65535, 65535);
+    const dim3 blk{32, 16, 1}; // max_x = floor((2^32 - 1) / 32) = 134217727
+
+    // AIFFT-637 reported cases fit in 1D once computed in blocks without 32-bit overflow
+    const auto r2c_grid = flat_block_grid(3ull * 5592406ull, {16, 16, 1}, prop);
+    EXPECT_EQ(r2c_grid.x, 16777218u);
+    EXPECT_EQ(r2c_grid.y, 1u);
+    EXPECT_EQ(r2c_grid.z, 1u);
+    EXPECT_NO_THROW(launch_limits_check("r2c", r2c_grid, {16, 16, 1}, prop));
+
+    const auto c2r_grid = flat_block_grid(2ull * 5703808ull, blk, prop);
+    EXPECT_EQ(c2r_grid.x, 11407616u);
+    EXPECT_EQ(c2r_grid.y, 1u);
+    EXPECT_EQ(c2r_grid.z, 1u);
+    EXPECT_NO_THROW(launch_limits_check("c2r", c2r_grid, blk, prop));
+
+    // Exceeds 1D work-item limit (prime block count): spills cleanly into Y
+    const size_t prime_2d = 134217757ull; // > 134217727, prime
+    const auto   g2d      = flat_block_grid(prime_2d, blk, prop);
+    EXPECT_GT(g2d.y, 1u);
+    EXPECT_EQ(g2d.z, 1u);
+    EXPECT_GE(static_cast<size_t>(g2d.x) * g2d.y * g2d.z, prime_2d);
+    EXPECT_NO_THROW(launch_limits_check("spill_2d", g2d, blk, prop));
+
+    // Exceeds 2D capacity (max_x * max_y): spills cleanly into Z
+    const size_t huge_3d = 134217727ull * 65535ull + 17ull;
+    const auto   g3d     = flat_block_grid(huge_3d, blk, prop);
+    EXPECT_GT(g3d.y, 1u);
+    EXPECT_GT(g3d.z, 1u);
+    EXPECT_GE(static_cast<size_t>(g3d.x) * g3d.y * g3d.z, huge_3d);
+    EXPECT_NO_THROW(launch_limits_check("spill_3d", g3d, blk, prop));
+
+    // Exceeds 3D capacity (tiny synthetic limits): throws
+    const auto tiny = prop_with_grid(10, 4, 3);
+    EXPECT_NO_THROW(flat_block_grid(120, {1, 1, 1}, tiny));
+    EXPECT_THROW(flat_block_grid(121, {1, 1, 1}, tiny), std::runtime_error);
+}
+
+TEST(rocfft_internal, flattened_transpose_kernels_have_distinct_names)
+{
+    RealComplexEvenTransposeSpecs rc3d{{KIntType::U32,
+                                        CS_KERNEL_R_TO_CMPLX_TRANSPOSE,
+                                        2,
+                                        2,
+                                        rocfft_precision_single,
+                                        rocfft_array_type_complex_interleaved,
+                                        rocfft_array_type_hermitian_interleaved,
+                                        CallbackType::NONE,
+                                        {},
+                                        {},
+                                        true}};
+    auto                          rcFlat = rc3d;
+    rcFlat.grid3D                        = false;
+    EXPECT_NE(realcomplex_even_transpose_rtc_kernel_name(rc3d),
+              realcomplex_even_transpose_rtc_kernel_name(rcFlat));
+
+    TransposeSpecs tr3d{KIntType::U32,
+                        64,
+                        16,
+                        2,
+                        rocfft_precision_single,
+                        rocfft_array_type_complex_interleaved,
+                        rocfft_array_type_complex_interleaved,
+                        0,
+                        -1,
+                        false,
+                        false,
+                        CallbackType::NONE,
+                        {},
+                        {},
+                        true};
+    auto           trFlat = tr3d;
+    trFlat.grid3D         = false;
+    EXPECT_NE(transpose_rtc_kernel_name(tr3d), transpose_rtc_kernel_name(trFlat));
 }
