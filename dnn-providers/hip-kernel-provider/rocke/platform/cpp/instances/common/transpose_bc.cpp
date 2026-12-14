@@ -20,9 +20,11 @@
 
 #include "rocke/instance_transpose_bc.h"
 
+#include <limits.h>
 #include <stdio.h>
 #include <string.h>
 
+#include <new>
 #include <string>
 #include <vector>
 
@@ -34,10 +36,11 @@
 #include "rocke/helper_rocke.helpers.tensor_view.h"
 #include "rocke/ir_internal.h"
 
-/* Python a // b (floor division) for b != 0. */
-static int tbc_floordiv(int a, int b)
+/* Python a // b (floor division) for b != 0, on 64 bits: Python's ints do not
+ * wrap. */
+static long long tbc_floordiv(long long a, long long b)
 {
-    const int q = a / b;
+    const long long q = a / b;
     return (a % b != 0 && ((a < 0) != (b < 0))) ? q - 1 : q;
 }
 
@@ -59,41 +62,81 @@ int rocke_transpose_bc_block_size(const rocke_transpose_bc_spec_t* spec)
     {
         return 0;
     }
-    /* lanes_per_col * lanes_per_row == (tile_m // vec) * (tile_n // vec) */
-    return tbc_floordiv(spec->tile_m, spec->vec) * tbc_floordiv(spec->tile_n, spec->vec);
+    /* lanes_per_col * lanes_per_row == (tile_m // vec) * (tile_n // vec), exact
+     * on 64 bits (each factor fits 32); a product past a C int has no int to
+     * return, and is 0 here as for vec == 0 (is_valid_spec carries it whole). */
+    const long long bs
+        = tbc_floordiv(spec->tile_m, spec->vec) * tbc_floordiv(spec->tile_n, spec->vec);
+    return (bs < INT_MIN || bs > INT_MAX) ? 0 : (int)bs;
 }
 
 /* TransposeBcSpec.kernel_name():
  *   kernel_name_join(self.name, self.dtype, f"{TM}x{TN}", f"v{vec}", "noLDS",
  *                    "buf" if self.use_buffer_io else "")
- * rocke_kernel_name_join skips the empty part, exactly like the Python. */
-rocke_status_t
-    rocke_transpose_bc_kernel_name(const rocke_transpose_bc_spec_t* spec, char* out, size_t out_cap)
+ * The empty parts are dropped, so are a NULL name (Python's None) and a NULL
+ * dtype, and every "/" becomes "_". The name is built in a std::string, so no
+ * length limit applies to it (Python has none). May throw std::bad_alloc. */
+static std::string tbc_kernel_name(const rocke_transpose_bc_spec_t* spec)
 {
     char tile[32];
     char vec[16];
+    snprintf(tile, sizeof(tile), "%dx%d", spec->tile_m, spec->tile_n);
+    snprintf(vec, sizeof(vec), "v%d", spec->vec);
+    const char* parts[6]
+        = {spec->name, spec->dtype, tile, vec, "noLDS", spec->use_buffer_io ? "buf" : ""};
+    std::string out;
+    for(const char* p : parts)
+    {
+        if(p == nullptr || p[0] == '\0')
+            continue;
+        if(!out.empty())
+            out += '_';
+        out += p;
+    }
+    for(char& c : out)
+    {
+        if(c == '/')
+            c = '_';
+    }
+    return out;
+}
 
+rocke_status_t
+    rocke_transpose_bc_kernel_name(const rocke_transpose_bc_spec_t* spec, char* out, size_t out_cap)
+{
+    if(out != nullptr && out_cap > 0)
+        out[0] = '\0';
     if(spec == nullptr || out == nullptr)
+        return ROCKE_ERR_VALUE;
+    try
+    {
+        const std::string name = tbc_kernel_name(spec);
+        if(name.size() + 1 > out_cap)
+            return ROCKE_ERR_VALUE;
+        memcpy(out, name.c_str(), name.size() + 1);
+        return ROCKE_OK;
+    }
+    catch(const std::bad_alloc&)
+    {
+        return ROCKE_ERR_OOM;
+    }
+    catch(...)
     {
         return ROCKE_ERR_VALUE;
     }
-    snprintf(tile, sizeof(tile), "%dx%d", spec->tile_m, spec->tile_n);
-    snprintf(vec, sizeof(vec), "v%d", spec->vec);
-    const char* parts[5] = {spec->dtype, tile, vec, "noLDS", spec->use_buffer_io ? "buf" : ""};
-    return rocke_kernel_name_join(spec->name, parts, 5, nullptr, nullptr, 0, out, out_cap, nullptr);
 }
 
 /* is_valid_spec(spec, arch). ArchTarget.from_gfx's KeyError is the C lookup
  * returning nullptr, and str(e) is rocke_set_unknown_arch_reason. vec is checked
  * against {2, 4, 8} before any division, and the lane counts are only formed
- * once both tiles are multiples of vec, so C division matches the Python //. */
+ * once both tiles are multiples of vec, so C division matches the Python //.
+ * block_size is a product of two lane counts, on 64 bits (Python's ints do not
+ * wrap). A NULL dtype is Python's None. */
 bool rocke_transpose_bc_is_valid_spec(const rocke_transpose_bc_spec_t* spec,
                                       const char* arch,
                                       char* reason,
                                       size_t reason_cap)
 {
-    char buf[256];
-
     if(spec == nullptr)
     {
         rocke_spec_set_reason(reason, reason_cap, "null spec");
@@ -110,24 +153,19 @@ bool rocke_transpose_bc_is_valid_spec(const rocke_transpose_bc_spec_t* spec,
         return false;
     }
 
-    if(spec->dtype == nullptr
-       || (strcmp(spec->dtype, "f16") != 0 && strcmp(spec->dtype, "bf16") != 0))
+    if(spec->dtype == nullptr)
     {
-        if(spec->dtype == nullptr)
-        {
-            snprintf(buf, sizeof(buf), "unsupported dtype None");
-        }
-        else
-        {
-            snprintf(buf, sizeof(buf), "unsupported dtype '%s'", spec->dtype);
-        }
-        rocke_spec_set_reason(reason, reason_cap, buf);
+        rocke_spec_set_reason(reason, reason_cap, "unsupported dtype None");
+        return false;
+    }
+    if(strcmp(spec->dtype, "f16") != 0 && strcmp(spec->dtype, "bf16") != 0)
+    {
+        rocke_spec_set_reasonf(reason, reason_cap, "unsupported dtype '%s'", spec->dtype);
         return false;
     }
     if(spec->vec != 2 && spec->vec != 4 && spec->vec != 8)
     {
-        snprintf(buf, sizeof(buf), "vec must be in {2, 4, 8} (got %d)", spec->vec);
-        rocke_spec_set_reason(reason, reason_cap, buf);
+        rocke_spec_set_reasonf(reason, reason_cap, "vec must be in {2, 4, 8} (got %d)", spec->vec);
         return false;
     }
     if(spec->tile_m % spec->vec != 0 || spec->tile_n % spec->vec != 0)
@@ -139,46 +177,45 @@ bool rocke_transpose_bc_is_valid_spec(const rocke_transpose_bc_spec_t* spec,
     const int lanes_n = spec->tile_n / spec->vec;
     if(lanes_m != lanes_n)
     {
-        snprintf(buf,
-                 sizeof(buf),
-                 "per-lane sub-tile must be square: tile_m/vec (%d) != tile_n/vec (%d)",
-                 lanes_m,
-                 lanes_n);
-        rocke_spec_set_reason(reason, reason_cap, buf);
+        rocke_spec_set_reasonf(
+            reason,
+            reason_cap,
+            "per-lane sub-tile must be square: tile_m/vec (%d) != tile_n/vec (%d)",
+            lanes_m,
+            lanes_n);
         return false;
     }
-    const int bs = lanes_m * lanes_n;
+    const long long bs = (long long)lanes_m * lanes_n;
     const int max_threads = rocke_arch_max_threads_per_block(target);
     if(bs > max_threads)
     {
-        snprintf(buf, sizeof(buf), "block_size %d > %d hardware cap on %s", bs, max_threads, arch);
-        rocke_spec_set_reason(reason, reason_cap, buf);
+        rocke_spec_set_reasonf(
+            reason, reason_cap, "block_size %lld > %d hardware cap on %s", bs, max_threads, arch);
         return false;
     }
     const int wave = target->wave_size;
     if(bs < wave)
     {
-        snprintf(buf,
-                 sizeof(buf),
-                 "block_size %d < %d; use a larger tile (the kernel is designed for "
-                 "one-wave-per-CTA scheduling)",
-                 bs,
-                 wave);
-        rocke_spec_set_reason(reason, reason_cap, buf);
+        rocke_spec_set_reasonf(
+            reason,
+            reason_cap,
+            "block_size %lld < %d; use a larger tile (the kernel is designed for "
+            "one-wave-per-CTA scheduling)",
+            bs,
+            wave);
         return false;
     }
     if(bs % wave != 0)
     {
-        snprintf(buf,
-                 sizeof(buf),
-                 "block_size %d must be a multiple of wave%d (got tile_m=%d * tile_n=%d "
-                 "/ vec^2 = %d)",
-                 bs,
-                 wave,
-                 spec->tile_m,
-                 spec->tile_n,
-                 bs);
-        rocke_spec_set_reason(reason, reason_cap, buf);
+        rocke_spec_set_reasonf(reason,
+                               reason_cap,
+                               "block_size %lld must be a multiple of wave%d (got tile_m=%d * "
+                               "tile_n=%d / vec^2 = %lld)",
+                               bs,
+                               wave,
+                               spec->tile_m,
+                               spec->tile_n,
+                               bs);
         return false;
     }
     rocke_spec_set_reason(reason, reason_cap, "ok");
@@ -360,22 +397,40 @@ static rocke_kernel_def_t*
     return b->kernel;
 }
 
+/* NULL `b` is refused. Any other refusal initialises `b` (so the caller can
+ * read its error and free it) and returns nullptr with its sticky error set.
+ * The kernel name is not length-limited. */
 rocke_kernel_def_t* rocke_build_transpose_bc_new(rocke_ir_builder_t* b,
                                                  const rocke_transpose_bc_spec_t* spec,
                                                  const char* arch)
 {
-    if(b == nullptr || spec == nullptr)
+    if(b == nullptr)
         return nullptr;
-    /* IRBuilder(spec.kernel_name()); on a name that does not fit, a placeholder
-     * builder carries the error so the caller can read it and free b. */
-    char name[256];
-    if(rocke_transpose_bc_kernel_name(spec, name, sizeof(name)) != ROCKE_OK)
+    std::string name;
+    const char* refusal = nullptr;
+    rocke_status_t refusal_code = ROCKE_ERR_VALUE;
+    if(spec == nullptr)
     {
-        if(rocke_ir_builder_init(b, "rocke_invalid_spec") == ROCKE_OK)
-            rocke_i_set_err_msg(b, ROCKE_ERR_VALUE, "transpose_bc kernel name too long");
+        refusal = "NULL spec";
+    }
+    else
+    {
+        try
+        {
+            name = tbc_kernel_name(spec);
+        }
+        catch(...)
+        {
+            refusal = "out of memory";
+            refusal_code = ROCKE_ERR_OOM;
+        }
+    }
+    if(rocke_ir_builder_init(b, refusal != nullptr ? "" : name.c_str()) != ROCKE_OK)
+        return nullptr;
+    if(refusal != nullptr)
+    {
+        rocke_i_set_err_msg(b, refusal_code, refusal);
         return nullptr;
     }
-    if(rocke_ir_builder_init(b, name) != ROCKE_OK)
-        return nullptr;
     return ckc::guard_builder(b, [&]() -> rocke_kernel_def_t* { return tbc_build(b, spec, arch); });
 }
