@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""Writes cpp/core/arch/unicode_nonprintable.inc: the code points CPython's
+"""Writes include/rocke/unicode_nonprintable.inc: the code points CPython's
 ``str.isprintable()`` is false for (categories Cc, Cf, Cs, Co, Cn, Zl, Zp, Zs
 except the space), as inclusive ranges. ``rocke_set_unknown_arch_reason`` uses
 it to escape ``repr()`` exactly as CPython does.
@@ -25,8 +25,8 @@ from pathlib import Path
 OUT = (
     Path(__file__).resolve().parents[1]
     / "cpp"
-    / "core"
-    / "arch"
+    / "include"
+    / "rocke"
     / "unicode_nonprintable.inc"
 )
 

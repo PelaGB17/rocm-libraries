@@ -128,6 +128,7 @@ test_categories:
       - "rocke_qwen3_sampler_safety"
       - "rocke_qwen3_sampler_safety_asan"
       - "rocke_lds_pool_64bit"
+      - "rocke_py_repr"
       - "rocke_tensor_view_buffer_errors"
       - "rocke_mfma_atom_lane_to_output"
       - "rocke_scf_for_name_reuse"

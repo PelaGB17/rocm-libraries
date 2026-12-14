@@ -321,3 +321,39 @@ def test_concurrent_python_backend_override_does_not_mutate_env(monkeypatch):
         t.join()
     assert not errors, f"concurrent backend override errors: {errors!r}"
     assert os.environ["ROCKE_BACKEND"] == "cpp"
+
+
+# Text whose repr() CPython decides with its Unicode tables: the refusal text
+# carries ``{dtype!r}``, so the native text must escape the same code points.
+_NONPRINTABLE_TEXTS = [
+    "bf16\u00a0",
+    "bf16\u2028",
+    "\u00ad",
+    "bf16\u200b",
+    "\ufeff",
+    "\ue000",
+    "\U0010ffff",
+    "\u0378",
+    "e\u0301",
+    "\U0001f600",
+    "'\u00a0\"",
+]
+
+
+@pytest.mark.parametrize("text", _NONPRINTABLE_TEXTS, ids=ascii)
+def test_dtype_refusal_repr_is_cpythons_for_nonprintable_text(text):
+    """``unsupported dtype {dtype!r}``: the native text equals Python's, escapes and all."""
+    spec = KdaChunkPrepSpec(dtype=text)
+    fields = asdict(spec)
+    with pytest.raises(ValueError) as py_exc:
+        build_kda_chunk_prep(spec, arch="gfx950")
+    assert repr(text) in str(py_exc.value)
+
+    with pytest.raises(ValueError) as cpp_exc:
+        native.gfx950_kda_chunk_prep_serialize_ir(fields, "gfx950")
+    assert str(cpp_exc.value) == str(py_exc.value)
+    assert repr(text) in str(cpp_exc.value)
+
+    with pytest.raises(ValueError) as routed_exc:
+        lower_kda_chunk_prep(spec, arch="gfx950", backend="cpp", want_ir=True)
+    assert str(routed_exc.value) == str(py_exc.value)

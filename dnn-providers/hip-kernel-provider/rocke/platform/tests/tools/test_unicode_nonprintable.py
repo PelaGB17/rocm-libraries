@@ -1,7 +1,7 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 """The C++ engine escapes ``repr()`` with a table of the code points
-``str.isprintable()`` is false for (cpp/core/arch/unicode_nonprintable.inc).
+``str.isprintable()`` is false for (cpp/include/rocke/unicode_nonprintable.inc).
 
 The table is one Unicode version's. When the running Python's database
 differs, the engine's unknown-arch text would differ from Python's for the
@@ -35,7 +35,7 @@ def test_the_table_is_what_this_python_computes():
     table = _table()
     want = gen.ranges()
     assert table == want, (
-        f"cpp/core/arch/unicode_nonprintable.inc differs from this Python's "
+        f"cpp/include/rocke/unicode_nonprintable.inc differs from this Python's "
         f"(Unicode {unicodedata.unidata_version}, CPython {sys.version.split()[0]}) "
         f"isprintable(); regenerate it: python3 platform/tools/"
         f"gen_unicode_nonprintable.py, rebuild, and run the bridge tests"

@@ -111,6 +111,10 @@ const rocke_arch_target_t* rocke_arch_target_from_gfx(const char* gfx)
     return gfx != nullptr && strcmp(gfx, "gfx1250") == 0 ? (const rocke_arch_target_t*)&target
                                                            : nullptr;
 }
+size_t rocke_unknown_arch_reason_cap(const char* gfx)
+{
+    return (gfx != nullptr ? strlen(gfx) : 4) * 8 + 8192;
+}
 void rocke_set_unknown_arch_reason(char* out, size_t cap, const char* gfx)
 {
     if(out == nullptr || cap == 0)

@@ -46,6 +46,7 @@ _FILES = [
     "include/rocke/instance_batched_contraction.h",
     "include/rocke/checked_arith.h",
     "include/rocke/exact_int.h",
+    "include/rocke/unicode_printable.h",
     "include/rocke/lower_llvm_internal.h",
     "core/ir/core_types.cpp",
     "core/ir/serialize.cpp",

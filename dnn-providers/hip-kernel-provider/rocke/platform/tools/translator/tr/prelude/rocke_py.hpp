@@ -16,6 +16,7 @@
 #define ROCKE_ROCKE_PY_HPP
 
 #include "rocke/checked_arith.h"
+#include "rocke/unicode_printable.h"
 #include <optional>
 #include <stdint.h>
 #include <string.h>
@@ -414,41 +415,55 @@ inline std::string repr(const char* s)
     const char q = dq ? '"' : '\'';
     std::string out(1, q);
     /* Python str.__repr__: backslash and the quote char get a backslash; \t \n \r
-     * are spelled; the other ASCII controls and DEL are \xNN (lowercase hex); the
-     * C1 controls U+0080..U+009F (UTF-8 C2 80..C2 9F) are \x80..\x9f. Other
-     * non-ASCII text is kept verbatim. NOT reproduced: Python also escapes the
-     * remaining non-printable unicode (e.g. U+00A0, U+00AD, U+2028, format and
-     * private-use categories, unassigned code points) via its unicode tables. */
+     * are spelled; every other non-printable code point (CPython's
+     * str.isprintable(), the table of rocke/unicode_printable.h: the ASCII
+     * controls and DEL, the C1 controls, U+00A0, U+00AD, U+2028, format,
+     * private-use, surrogate and unassigned code points) is \xNN, \uNNNN or
+     * \UNNNNNNNN in lowercase hex; printable text is kept verbatim. Bytes that
+     * are not valid UTF-8 (Python's str cannot hold them) pass through. */
     static const char hex[] = "0123456789abcdef";
-    auto put_x = [&](unsigned c) {
-        out += "\\x";
-        out += hex[(c >> 4) & 0xF];
-        out += hex[c & 0xF];
+    auto put_hex = [&](uint32_t cp, int digits) {
+        for(int shift = (digits - 1) * 4; shift >= 0; shift -= 4)
+            out += hex[(cp >> shift) & 0xF];
     };
-    for(const char* p = s; *p; ++p)
+    for(const char* p = s; *p;)
     {
         const unsigned char c = static_cast<unsigned char>(*p);
         if(c == '\\' || c == static_cast<unsigned char>(q))
         {
             out += '\\';
-            out += *p;
+            out += *p++;
+            continue;
         }
-        else if(c == '\n')
-            out += "\\n";
-        else if(c == '\r')
-            out += "\\r";
-        else if(c == '\t')
-            out += "\\t";
-        else if(c < 0x20 || c == 0x7f)
-            put_x(c);
-        else if(c == 0xC2 && static_cast<unsigned char>(p[1]) >= 0x80
-                && static_cast<unsigned char>(p[1]) <= 0x9F)
+        if(c == '\n' || c == '\r' || c == '\t')
         {
-            put_x(static_cast<unsigned char>(p[1]));
+            out += c == '\n' ? "\\n" : c == '\r' ? "\\r" : "\\t";
             ++p;
+            continue;
+        }
+        size_t len = 1;
+        const uint32_t cp
+            = rocke_unicode::utf8_decode(reinterpret_cast<const unsigned char*>(p), &len);
+        if(cp == 0xffffffffu || rocke_unicode::is_printable(cp))
+        {
+            out.append(p, len);
+        }
+        else if(cp < 0x100)
+        {
+            out += "\\x";
+            put_hex(cp, 2);
+        }
+        else if(cp < 0x10000)
+        {
+            out += "\\u";
+            put_hex(cp, 4);
         }
         else
-            out += *p;
+        {
+            out += "\\U";
+            put_hex(cp, 8);
+        }
+        p += len;
     }
     out += q;
     return out;
