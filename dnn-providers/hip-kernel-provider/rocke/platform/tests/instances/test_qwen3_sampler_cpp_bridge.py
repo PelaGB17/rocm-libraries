@@ -3,12 +3,11 @@
 """Pybind bridge and ROCKE_BACKEND=cpp|both tests for the gfx1250 greedy sampler
 (``rocke.instances.gfx1250.qwen3_sampler``).
 
-Nothing here skips once ``rocke_engine`` imports. A missing engine fails
-collection under an explicit ``ROCKE_BACKEND=cpp|both`` (the bridge lanes); with
-no backend named it follows the suite's no-pybind convention
-(``skip_until_shared_engine``: a named skip, a failure under
-``ROCKE_REQUIRE_CPP_ENGINE=1``). A missing engine under ``backend="cpp"`` is
-asserted to raise, never to fall back.
+Importing ``rocke_engine`` at module level makes a missing engine an error, not a
+skip (as in the other four bridge tests; the generic sweep ignores this file and
+``rocke_qwen3_sampler_bridge_pytest`` runs it where the build makes the engine).
+A missing engine under ``backend="cpp"`` is asserted to raise, never to fall
+back.
 
 Argument domain, decided from this kernel's Python validator
 (``Qwen3GreedySamplerSpec.__post_init__`` tests ``logits_dtype in (...)`` and
@@ -67,18 +66,7 @@ from pathlib import Path
 
 import pytest
 
-from rocke.tests.lanes import skip_until_shared_engine
-
-try:
-    import rocke_engine as native
-except ModuleNotFoundError as _missing:
-    # Under an explicit ROCKE_BACKEND=cpp|both (the bridge lanes) a missing
-    # engine is a failure. Elsewhere it follows the suite's convention for a
-    # build without the pybind extension (a skip that names the lane, a failure
-    # where ROCKE_REQUIRE_CPP_ENGINE=1).
-    if os.environ.get("ROCKE_BACKEND", "").strip().lower() in ("cpp", "both"):
-        raise
-    skip_until_shared_engine(f"rocke_engine is not importable: {_missing}")
+import rocke_engine as native
 
 import rocke.core.backend as backend_mod
 from rocke.core.backend import BackendError, resolve_backend

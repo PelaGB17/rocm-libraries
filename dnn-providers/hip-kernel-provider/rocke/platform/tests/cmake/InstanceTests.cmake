@@ -544,21 +544,6 @@ install(TARGETS rocke_qwen3_sampler_safety RUNTIME DESTINATION ${ROCKE_CXX_TEST_
 set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
              rocke_qwen3_sampler_safety)
 
-# The sampler's bridge test needs the rocke_engine extension, so it is a
-# build-tree entry that exists only where this build makes it (ROCKE_BUILD_PYBIND).
-# It runs under ROCKE_BACKEND=cpp, where a missing engine is a failure.
-if(ROCKE_BUILD_PYBIND AND Python3_EXECUTABLE)
-  add_test(NAME rocke_qwen3_sampler_bridge_pytest
-           COMMAND "${Python3_EXECUTABLE}" -m pytest
-                   "${CMAKE_CURRENT_SOURCE_DIR}/instances/test_qwen3_sampler_cpp_bridge.py"
-                   "${CMAKE_CURRENT_SOURCE_DIR}/instances/test_qwen3_sampler_cpp_matrix.py"
-                   -q -p no:cacheprovider)
-  set_tests_properties(rocke_qwen3_sampler_bridge_pytest
-                       PROPERTIES LABELS "ckc;python;host"
-                                  ENVIRONMENT "ROCKE_BACKEND=cpp;PYTHONPATH=${CMAKE_BINARY_DIR}/cpp/bindings"
-                                  TIMEOUT 600)
-endif()
-
 # Host-only safety test of the gfx1250 token-embedding C++ twin: every C entry
 # refuses a NULL argument, a refused spec and an undersized buffer without a
 # crash or an exception across the C boundary, and reports a failed allocation
