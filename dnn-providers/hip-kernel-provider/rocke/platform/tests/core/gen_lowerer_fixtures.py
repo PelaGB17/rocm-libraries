@@ -186,7 +186,7 @@ REPR_CASES = [
     "\u3000",  # ideographic space (Zs)
     "\u2000\u200a\u202f\u205f",  # the other spaces (Zs)
     "x\u00a0'\"y",
-    "it's \u2028 \"quoted\"",
+    'it\'s \u2028 "quoted"',
     "a\u0085b",  # NEL (Cc)
     "\u061c\u180e",
     "\u2060\u2061\u2064",
