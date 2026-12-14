@@ -67,7 +67,8 @@ pybind11_add_module(rocke_engine rocke_engine.cpp
                     rocke_engine_qwen3_qk_norm_rope.cpp
                     rocke_engine_qwen3_sampler.cpp
                     rocke_engine_qwen3_token_embedding.cpp
-                    rocke_engine_qwen3_kv_cache.cpp)
+                    rocke_engine_qwen3_kv_cache.cpp
+                    rocke_engine_batched_contraction.cpp)
 target_include_directories(rocke_engine PRIVATE "${ROCKE_INCLUDE_DIR}")
 
 # Link the engine archive whole, plus libm. The engine is C++; its symbols are

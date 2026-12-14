@@ -133,6 +133,8 @@ void register_qwen3_token_embedding(py::module_& m);
 
 /* The gfx1250 KV-cache twin's two builders (rocke_engine_qwen3_kv_cache.cpp). */
 void register_qwen3_kv_cache(py::module_& m);
+/* The batched N-D contraction twin (rocke_engine_batched_contraction.cpp). */
+void register_batched_contraction(py::module_& m);
 
 namespace
 {
@@ -3481,4 +3483,6 @@ PYBIND11_MODULE(rocke_engine, m)
 
     /* ---- gfx1250 KV-cache dequant and append + RoPE (separate TU) ---- */
     register_qwen3_kv_cache(m);
+    /* ---- batched N-D contraction twin (separate TU) ---- */
+    register_batched_contraction(m);
 }

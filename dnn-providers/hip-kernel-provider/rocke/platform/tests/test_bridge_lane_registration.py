@@ -30,6 +30,7 @@ _KERNELS = [
     "qwen3_sampler",
     "qwen3_token_embedding",
     "qwen3_kv_cache",
+    "batched_contraction",
 ]
 
 
@@ -58,7 +59,7 @@ def test_bridge_tests_are_registered_like_their_neighbours(
     for name in files:
         text = (_INSTANCES / name).read_text(encoding="utf-8")
         # a hard module-level import: a missing engine is an error, not a skip
-        assert re.search(r"^import rocke_engine as native$", text, re.M), name
+        assert re.search(r"^import rocke_engine\b", text, re.M), name
         assert "skip_until_shared_engine" not in text, name
         assert f"instances/{name}" in cmake_text, f"{name} is not in the ignore list"
         assert f"platform/tests/instances/{name}" in pending_text, name

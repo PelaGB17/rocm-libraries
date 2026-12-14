@@ -375,7 +375,14 @@ def test_sibling_calls_pair_with_their_c_twins(tmp_path):
     assert mine.returncode == 0, mine.stdout + mine.stderr
     helpers = json.loads((tmp_path / "sigmap.json").read_text())["helpers"]
     got = {k: v["c"]["name"] for k, v in helpers.items()}
-    assert got == {
+    # Once the module's own twin is in the tree (platform/cpp/instances/common/
+    # batched_contraction.cpp) its entries are mined as well: the rest of the
+    # map is that module's, and nothing else.
+    sibling = {k: v for k, v in got.items() if k.startswith("batched_gemm:")}
+    assert all(
+        k.startswith("batched_contraction:") for k in got if k not in sibling
+    ), got
+    assert sibling == {
         "batched_gemm:BatchedGemmSpec._data_spec": "rocke_batched_gemm_data_spec",
         "batched_gemm:BatchedGemmSpec.kernel_name": "rocke_batched_gemm_kernel_name",
         "batched_gemm:BatchedGemmSpec.to_universal_spec": "rocke_batched_gemm_to_universal_spec",

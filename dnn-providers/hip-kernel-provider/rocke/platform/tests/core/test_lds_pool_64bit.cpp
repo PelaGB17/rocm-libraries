@@ -17,6 +17,7 @@
 #include <string.h>
 
 #include "rocke/checked_arith.h"
+#include "rocke/exact_int.h"
 #include "rocke/ir.h"
 #include "rocke/lower_llvm.h"
 
@@ -143,6 +144,83 @@ static void check_checked_arith(void)
     check(rocke_mul_overflow_i64(-4611686018427387904LL, -2, &r), "2**62 pair past MAX");
 }
 
+/* rocke/exact_int.h (the portable replacement of __int128) and the clamped
+ * four-int product: decimal text, sign handling and carries at the extremes,
+ * and, where the compiler has __int128, a random cross-check against it. */
+static void check_exact_int(void)
+{
+    using namespace rocke_exact;
+    char buf[48];
+    check(strcmp(to_str(from_i64(0), buf), "0") == 0, "0 prints");
+    check(strcmp(to_str(from_i64(INT64_MIN), buf), "-9223372036854775808") == 0,
+          "INT64_MIN prints");
+    /* (2**31-1)**4 = 21267647892944572736998860269687930881 (a 124-bit product) */
+    I128 p = from_i64(2147483647LL);
+    for(int i = 0; i < 3; ++i)
+        p = mul(p, 2147483647LL);
+    check(strcmp(to_str(p, buf), "21267647892944572736998860269687930881") == 0, "(2**31-1)**4");
+    I128 n = mul(p, -1);
+    check(strcmp(to_str(n, buf), "-21267647892944572736998860269687930881") == 0, "its negation");
+    check(cmp(n, p) < 0 && cmp(p, n) > 0 && cmp(p, p) == 0, "order");
+    check(cmp(from_i64(0), mul(from_i64(0), -5)) == 0, "negative zero is zero");
+    check(strcmp(to_str(add(p, n), buf), "0") == 0, "p + (-p) is 0");
+    check(strcmp(to_str(add(from_i64(-3), from_i64(5)), buf), "2") == 0, "-3 + 5");
+    check(strcmp(to_str(add(from_i64(3), from_i64(-5)), buf), "-2") == 0, "3 + -5");
+    check(cmp(mul(from_i64(INT64_MAX), 4), from_i64(INT64_MAX)) > 0, "past 64 bits still compares");
+    bool in_range = true;
+    check(rocke_product4_clamped_i32(2, 3, 4, 5, &in_range) == 120 && in_range, "small product");
+    check(rocke_product4_clamped_i32(INT32_MAX, INT32_MAX, INT32_MAX, 2, &in_range) == INT32_MAX
+              && !in_range,
+          "huge positive product clamps");
+    check(rocke_product4_clamped_i32(INT32_MIN, INT32_MAX, INT32_MAX, INT32_MAX, &in_range)
+                  == INT32_MIN
+              && !in_range,
+          "huge negative product clamps by the true sign");
+    check(rocke_product4_clamped_i32(INT32_MIN, INT32_MIN, INT32_MAX, INT32_MIN, &in_range)
+                  == INT32_MIN
+              && !in_range,
+          "three negatives clamp negative");
+    check(rocke_product4_clamped_i32(0, INT32_MAX, INT32_MAX, INT32_MAX, &in_range) == 0
+              && in_range,
+          "a zero factor is 0");
+    check(rocke_product4_clamped_i32(65536, 32768, 1, 1, &in_range) == INT32_MAX && !in_range,
+          "2**31 is past int");
+#ifdef __SIZEOF_INT128__
+    uint64_t x = 88172645463325252ull;
+    for(int i = 0; i < 20000; ++i)
+    {
+        int64_t v[4];
+        for(int k = 0; k < 4; ++k)
+        {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            v[k]
+                = (int32_t)(x >> ((i + k) % 3 == 0 ? 20 : 3)); /* mixes small and full-width ints */
+        }
+        __int128 want = (__int128)v[0] * v[1] * v[2] * v[3] + (__int128)v[0] * v[3];
+        I128 got = add(mul(mul(mul(from_i64(v[0]), v[1]), v[2]), v[3]), mul(from_i64(v[0]), v[3]));
+        char want_s[48];
+        char* w = want_s + 47;
+        *w = '\0';
+        unsigned __int128 u
+            = want < 0 ? (unsigned __int128)0 - (unsigned __int128)want : (unsigned __int128)want;
+        do
+        {
+            *--w = (char)('0' + (int)(u % 10));
+            u /= 10;
+        } while(u != 0);
+        if(want < 0)
+            *--w = '-';
+        if(strcmp(to_str(got, buf), w) != 0)
+        {
+            check(false, "exact_int matches __int128");
+            break;
+        }
+    }
+#endif
+}
+
 /* A shape whose byte size passes 64 bits is refused, not wrapped. */
 static void check_size_overflow_is_refused(void)
 {
@@ -174,6 +252,7 @@ int main(void)
 {
     check_pool_cases();
     check_checked_arith();
+    check_exact_int();
     check_size_overflow_is_refused();
     if(failures != 0)
         return 1;

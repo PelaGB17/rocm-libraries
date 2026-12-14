@@ -33,9 +33,13 @@ _FILES = [
     "bindings/transpose_binding_glue.hpp",
     "instances/common/batched_transpose.cpp",
     "instances/common/transpose_bc.cpp",
+    "instances/common/batched_contraction.cpp",
+    "instances/common/gemm_spec.cpp",
+    "helpers/spec.cpp",
+    "bindings/rocke_engine_batched_contraction.cpp",
 ]
 
-_BUILTIN = re.compile(r"__builtin_\w+")
+_BUILTIN = re.compile(r"__builtin_\w+|__int128|_BitInt")
 
 
 def _code(text: str) -> str:

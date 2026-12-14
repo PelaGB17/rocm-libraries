@@ -45,4 +45,28 @@ static inline bool rocke_mul_overflow_i64(int64_t a, int64_t b, int64_t* out)
     return false;
 }
 
+/* a * b * c * d of four C ints, clamped to INT_MIN..INT_MAX (the sign of the
+ * true product decides the side); *in_range is false when the clamp applied. */
+static inline int rocke_product4_clamped_i32(int a, int b, int c, int d, bool* in_range)
+{
+    const int64_t p1 = (int64_t)a * b; /* two C ints: fits 64 bits */
+    const int64_t p2 = (int64_t)c * d;
+    int64_t p = 0;
+    if(rocke_mul_overflow_i64(p1, p2, &p))
+    {
+        if(in_range != 0)
+            *in_range = false;
+        return ((p1 < 0) != (p2 < 0)) ? INT32_MIN : INT32_MAX;
+    }
+    if(p > INT32_MAX || p < INT32_MIN)
+    {
+        if(in_range != 0)
+            *in_range = false;
+        return p < 0 ? INT32_MIN : INT32_MAX;
+    }
+    if(in_range != 0)
+        *in_range = true;
+    return (int)p;
+}
+
 #endif /* ROCKE_CHECKED_ARITH_H */

@@ -1344,6 +1344,9 @@ PENDING: tuple[PendingTest, ...] = (
         "platform/tests/instances/test_qwen3_sampler_cpp_bridge.py",
         "platform/tests/instances/test_qwen3_sampler_cpp_matrix.py",
         "platform/tests/instances/test_qwen3_kv_cache_cpp_bridge.py",
+        "platform/tests/instances/test_batched_contraction_cpp_bridge.py",
+        "platform/tests/instances/test_batched_contraction_cpp_matrix.py",
+        "platform/tests/instances/test_batched_contraction_cpp_bounds.py",
         whole_file=True,
     ),
     *_waiting(

@@ -619,6 +619,31 @@ if(ROCKE_BUILD_PYBIND AND BUILD_TESTING AND NOT WIN32
         "PYTHONPATH=$<TARGET_FILE_DIR:rocke_engine>:${CMAKE_CURRENT_SOURCE_DIR}/python")
 endif()
 
+# The batched-contraction bridge tests (the bridge test and the Python-vs-native
+# probe matrix), in the build tree against the engine this tree builds: each
+# once under ROCKE_BACKEND=cpp and once under both. They import rocke_engine at
+# module level, so a missing engine fails them (never a skip). The installed-tree
+# entry of the same name is registered further down.
+if(ROCKE_BUILD_PYBIND AND BUILD_TESTING AND NOT WIN32
+   AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/instances/test_batched_contraction_cpp_bridge.py")
+  set(_rocke_bc_bridge_tests
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/instances/test_batched_contraction_cpp_bridge.py"
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/instances/test_batched_contraction_cpp_matrix.py"
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/instances/test_batched_contraction_cpp_bounds.py")
+  add_test(
+    NAME rocke_batched_contraction_bridge_pytest
+    COMMAND sh -c
+            "t=\"$1\"; shift; ROCKE_BACKEND=cpp \"$t\" -m pytest \"$@\" -q -p no:cacheprovider && ROCKE_BACKEND=both \"$t\" -m pytest \"$@\" -q -p no:cacheprovider"
+            sh "${Python3_EXECUTABLE}" ${_rocke_bc_bridge_tests})
+  set_tests_properties(
+    rocke_batched_contraction_bridge_pytest
+    PROPERTIES
+      LABELS "ckc;python;host"
+      TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU}
+      ENVIRONMENT
+        "PYTHONPATH=$<TARGET_FILE_DIR:rocke_engine>:${CMAKE_CURRENT_SOURCE_DIR}/python")
+endif()
+
 # --- Library-owned C++ mirrors ------------------------------------------------
 # A kernel family whose Python lives in ../library keeps its C++ byte-identity
 # mirror there too, in library/cpp, so one team owns both halves of the
@@ -1334,7 +1359,10 @@ if(ROCKE_INSTALL_TESTS)
            instances/test_qwen3_token_embedding_cpp_bridge.py
            instances/test_qwen3_sampler_cpp_bridge.py
            instances/test_qwen3_sampler_cpp_matrix.py
-           instances/test_qwen3_kv_cache_cpp_bridge.py)
+           instances/test_qwen3_kv_cache_cpp_bridge.py
+           instances/test_batched_contraction_cpp_bridge.py
+           instances/test_batched_contraction_cpp_matrix.py
+           instances/test_batched_contraction_cpp_bounds.py)
       if(ROCKE_BUILD_PYBIND AND NOT WIN32)
         rocke_installed_pytest_entry(_rocke_pytest_entry rocke_batched_transpose_bridge_pytest
           TESTS "${ROCKE_TEST_CTEST_REL}tests/instances/test_batched_transpose_cpp_bridge.py"
@@ -1374,6 +1402,15 @@ if(ROCKE_INSTALL_TESTS)
         string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES "${_rocke_pytest_entry}")
         rocke_installed_pytest_entry(_rocke_pytest_entry rocke_qwen3_kv_cache_bridge_pytest
           TESTS "${ROCKE_TEST_CTEST_REL}tests/instances/test_qwen3_kv_cache_cpp_bridge.py"
+          ARGUMENTS -m "${_ROCKE_PLATFORM_PYTEST_MARKERS}" -v -rs ${_ROCKE_PLATFORM_PYTEST_ITEM_TIMEOUT}
+          LABELS ckc python host standard
+          ENVIRONMENT "\${_rocke_platform_pytest_environment}"
+          TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
+        string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES "${_rocke_pytest_entry}")
+        rocke_installed_pytest_entry(_rocke_pytest_entry rocke_batched_contraction_bridge_pytest
+          TESTS "${ROCKE_TEST_CTEST_REL}tests/instances/test_batched_contraction_cpp_bridge.py"
+                "${ROCKE_TEST_CTEST_REL}tests/instances/test_batched_contraction_cpp_matrix.py"
+                "${ROCKE_TEST_CTEST_REL}tests/instances/test_batched_contraction_cpp_bounds.py"
           ARGUMENTS -m "${_ROCKE_PLATFORM_PYTEST_MARKERS}" -v -rs ${_ROCKE_PLATFORM_PYTEST_ITEM_TIMEOUT}
           LABELS ckc python host standard
           ENVIRONMENT "\${_rocke_platform_pytest_environment}"

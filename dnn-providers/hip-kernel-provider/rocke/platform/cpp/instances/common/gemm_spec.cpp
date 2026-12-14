@@ -30,11 +30,14 @@
  * sibling TUs that bind to rocke/instance_gemm_internal.h.
  */
 
+#include "rocke/exact_int.h"
 #include "rocke/instance_gemm_internal.h" /* ROCKE_GEMM_TDM_MAX_DEPTH, helpers */
 #include "rocke/instance_gemm_universal.h"
 
 #include <stdio.h>
 #include <string.h>
+
+#include <string>
 
 #include "rocke/arch_target_internal.h" /* rocke_ati_gemm_caps */
 #include "rocke/dtypes.h" /* rocke_dtype_info                   */
@@ -271,7 +274,7 @@ rocke_status_t rocke_gemm_universal_kernel_name(const rocke_gemm_universal_spec_
     char part_t[64];
     char part_w[64];
     char part_wt[64];
-    char part_pipe[128];
+    std::string part_pipe;
     char part_spk[32];
     const char* parts[5];
     char part_abeb[32];
@@ -293,14 +296,28 @@ rocke_status_t rocke_gemm_universal_kernel_name(const rocke_gemm_universal_spec_
     snprintf(part_w, sizeof(part_w), "w%dx%dx%d", t->warp_m, t->warp_n, t->warp_k);
     snprintf(
         part_wt, sizeof(part_wt), "wt%dx%dx%d", t->warp_tile_m, t->warp_tile_n, t->warp_tile_k);
-    snprintf(part_pipe, sizeof(part_pipe), "%s_%s_%s", tr->pipeline, tr->scheduler, tr->epilogue);
+    /* The trait strings are caller text of any length (Python joins them whole),
+     * so this part is a std::string, not a fixed buffer. A NULL prints as
+     * "(null)", as snprintf's %s did. An allocation failure is reported, not
+     * thrown across this C entry. */
+    try
+    {
+        const char* pl = tr->pipeline != NULL ? tr->pipeline : "(null)";
+        const char* sc = tr->scheduler != NULL ? tr->scheduler : "(null)";
+        const char* ep = tr->epilogue != NULL ? tr->epilogue : "(null)";
+        part_pipe = std::string(pl) + "_" + sc + "_" + ep;
+    }
+    catch(...)
+    {
+        return ROCKE_ERR_OOM;
+    }
 
     /* parts after the prefix (in Python positional order). */
     parts[0] = spec->data.dtype_a;
     parts[1] = part_t;
     parts[2] = part_w;
     parts[3] = part_wt;
-    parts[4] = part_pipe;
+    parts[4] = part_pipe.c_str();
 
     /* flags map, in Python insertion order. */
     flag_names[0] = "pad";
@@ -641,14 +658,14 @@ static const rocke_mmaop_t* ck_gemm_resolve_mma_op(const rocke_gemm_universal_sp
 /* _ab_lds_plan(spec, arch) -> (ab_single, db, two_buf). Pure ints/bools. */
 static void ck_gemm_ab_lds_plan(const rocke_gemm_universal_spec_t* spec,
                                 const rocke_archtarget_t* target,
-                                int* out_ab_single,
+                                rocke_exact::I128* out_ab_single,
                                 bool* out_db,
                                 bool* out_two_buf)
 {
     const rocke_gemm_tile_spec_t* t = &spec->tile;
-    int ab_single;
+    rocke_exact::I128 ab_single;
     int lds_pad;
-    long lds_cap;
+    rocke_exact::I128 lds_cap;
     bool db_fits_2wg;
     bool db;
 
@@ -658,11 +675,16 @@ static void ck_gemm_ab_lds_plan(const rocke_gemm_universal_spec_t* spec,
      * AB region -- invisible at tdm_depth 1-2, but at depth >= 3 it is enough to
      * admit specs that then fail in the backend rather than being rejected
      * here. DirectToLDS allocates no pad. Mirrors _ab_lds_plan in
-     * gemm_universal.py. */
+     * gemm_universal.py. Exact (rocke/exact_int.h, no __int128 so MSVC builds
+     * it): Python's ints do not wrap. */
     lds_pad = spec->trait.direct_to_lds ? 0 : spec->trait.lds_k_pad;
-    ab_single = (t->tile_m + t->tile_n) * (t->tile_k + lds_pad) * rocke_gemm_elem_bytes(spec);
-    lds_cap = (target != NULL) ? (long)target->lds_capacity_bytes : 0;
-    db_fits_2wg = ((long)(2 * ab_single) * 2) <= lds_cap;
+    ab_single
+        = rocke_exact::mul(rocke_exact::mul(rocke_exact::from_i64((int64_t)t->tile_m + t->tile_n),
+                                            (int64_t)t->tile_k + lds_pad),
+                           rocke_gemm_elem_bytes(spec));
+    lds_cap = rocke_exact::from_i64((target != NULL) ? target->lds_capacity_bytes : 0);
+    db_fits_2wg
+        = rocke_exact::cmp(rocke_exact::mul(rocke_exact::mul(ab_single, 2), 2), lds_cap) <= 0;
     db = (strcmp(spec->trait.pipeline, "compv4") == 0)
          && (strcmp(spec->trait.epilogue, "cshuffle") != 0) && (!spec->trait.direct_to_lds)
          && db_fits_2wg;
@@ -767,15 +789,15 @@ bool rocke_gemm_universal_is_valid_spec(const rocke_gemm_universal_spec_t* spec,
     const char* a_name;
     const char* acc_name;
     int atom_m, atom_n, atom_k;
-    int expected_bs;
-    int ab_single;
+    rocke_exact::I128 expected_bs;
+    rocke_exact::I128 ab_single;
     bool ab_dbl;
-    int ab_bytes;
-    int c_bytes;
-    int bytes_lds;
+    rocke_exact::I128 ab_bytes;
+    rocke_exact::I128 c_bytes;
+    rocke_exact::I128 bytes_lds;
     int threads;
-    int a_total;
-    int b_total;
+    int64_t a_total; /* two C ints: fits 64 bits */
+    int64_t b_total;
 
 #define CK_GEMM_REJECT(...)                            \
     do                                                 \
@@ -1004,7 +1026,7 @@ bool rocke_gemm_universal_is_valid_spec(const rocke_gemm_universal_spec_t* spec,
             CK_GEMM_REJECT("tdm and direct_to_lds are alternative load paths");
         }
         {
-            int row_bytes = t->tile_k * rocke_gemm_elem_bytes(spec);
+            long long row_bytes = (long long)t->tile_k * rocke_gemm_elem_bytes(spec);
             if(spec->trait.lds_k_pad)
             {
                 char why[256] = {0};
@@ -1023,7 +1045,7 @@ bool rocke_gemm_universal_is_valid_spec(const rocke_gemm_universal_spec_t* spec,
             }
             else if((row_bytes % 4) != 0 || row_bytes < 8)
             {
-                CK_GEMM_REJECT("tdm needs a dword-multiple tile row (got %dB)", row_bytes);
+                CK_GEMM_REJECT("tdm needs a dword-multiple tile row (got %lldB)", row_bytes);
             }
         }
         if(spec->trait.tdm_depth < 1 || spec->trait.tdm_depth > ROCKE_GEMM_TDM_MAX_DEPTH)
@@ -1150,37 +1172,59 @@ bool rocke_gemm_universal_is_valid_spec(const rocke_gemm_universal_spec_t* spec,
         }
     }
 
-    /* Geometry divisibility. */
-    if((t->tile_m % (t->warp_m * t->warp_tile_m)) != 0)
+    /* Geometry divisibility. Python's `%` by a zero product is
+     * ZeroDivisionError("integer modulo by zero"), carried as that reason text
+     * (the caller turns it into the exception); the products are exact. */
     {
-        CK_GEMM_REJECT("tile_m not divisible by warp_m * warp_tile_m");
-    }
-    if((t->tile_n % (t->warp_n * t->warp_tile_n)) != 0)
-    {
-        CK_GEMM_REJECT("tile_n not divisible by warp_n * warp_tile_n");
-    }
-    if((t->tile_k % t->warp_tile_k) != 0)
-    {
-        CK_GEMM_REJECT("tile_k not divisible by warp_tile_k");
+        const int64_t dm = (int64_t)t->warp_m * t->warp_tile_m; /* two C ints */
+        if(dm == 0)
+        {
+            CK_GEMM_REJECT("integer modulo by zero");
+        }
+        if(((int64_t)t->tile_m % dm) != 0)
+        {
+            CK_GEMM_REJECT("tile_m not divisible by warp_m * warp_tile_m");
+        }
+        const int64_t dn = (int64_t)t->warp_n * t->warp_tile_n;
+        if(dn == 0)
+        {
+            CK_GEMM_REJECT("integer modulo by zero");
+        }
+        if(((int64_t)t->tile_n % dn) != 0)
+        {
+            CK_GEMM_REJECT("tile_n not divisible by warp_n * warp_tile_n");
+        }
+        if(t->warp_tile_k == 0)
+        {
+            CK_GEMM_REJECT("integer modulo by zero");
+        }
+        if((t->tile_k % t->warp_tile_k) != 0)
+        {
+            CK_GEMM_REJECT("tile_k not divisible by warp_tile_k");
+        }
     }
 
-    /* block_size = warp_m * warp_n * wave_size. */
-    expected_bs = t->warp_m * t->warp_n * spec->wave_size;
-    if(expected_bs != spec->block_size)
+    /* block_size = warp_m * warp_n * wave_size (exact: three C ints fit 127 bits). */
+    expected_bs
+        = rocke_exact::mul(rocke_exact::from_i64((int64_t)t->warp_m * t->warp_n), spec->wave_size);
+    if(rocke_exact::cmp(expected_bs, rocke_exact::from_i64(spec->block_size)) != 0)
     {
-        CK_GEMM_REJECT(
-            "block_size %d != warp_m*warp_n*wave_size = %d", spec->block_size, expected_bs);
+        char s_exp[48];
+        CK_GEMM_REJECT("block_size %d != warp_m*warp_n*wave_size = %s",
+                       spec->block_size,
+                       rocke_exact::to_str(expected_bs, s_exp));
     }
 
     /* LDS budget. */
     ck_gemm_ab_lds_plan(spec, target, &ab_single, NULL, &ab_dbl);
     {
         int ring = rocke_gemm_tdm_ring_depth(&spec->trait);
-        ab_bytes = ab_single * (ring ? ring : (ab_dbl ? 2 : 1));
+        ab_bytes = rocke_exact::mul(ab_single, ring ? ring : (ab_dbl ? 2 : 1));
     }
     c_bytes = (strcmp(spec->trait.epilogue, "cshuffle") == 0)
-                  ? (t->tile_m * t->tile_n * rocke_gemm_dtype_bytes(spec->data.dtype_c))
-                  : 0;
+                  ? rocke_exact::mul(rocke_exact::from_i64((int64_t)t->tile_m * t->tile_n),
+                                     rocke_gemm_dtype_bytes(spec->data.dtype_c))
+                  : rocke_exact::from_i64(0);
     /* The cshuffle C staging tile is aliased onto the A/B pool, so peak usage is
      * max(AB, C) rather than AB + C: the smem-pool packer sorts allocations by
      * live-interval start, so A lands at offset 0 and the C tile -- live only
@@ -1191,22 +1235,24 @@ bool rocke_gemm_universal_is_valid_spec(const rocke_gemm_universal_spec_t* spec,
      * targets keep the sum.
      * cshuffle_no_alias (C marked exclusive) and persistent (the grid-stride
      * tile loop makes A/B and C interfere) really are additive. */
-    if(c_bytes != 0 && rocke_ati_gemm_caps(target)->cshuffle_lds_aliased
-       && !spec->trait.cshuffle_no_alias && !spec->trait.persistent)
+    if(rocke_exact::cmp(c_bytes, rocke_exact::from_i64(0)) != 0
+       && rocke_ati_gemm_caps(target)->cshuffle_lds_aliased && !spec->trait.cshuffle_no_alias
+       && !spec->trait.persistent)
     {
-        bytes_lds = (ab_bytes > c_bytes) ? ab_bytes : c_bytes;
+        bytes_lds = (rocke_exact::cmp(ab_bytes, c_bytes) > 0) ? ab_bytes : c_bytes;
     }
     else
     {
-        bytes_lds = ab_bytes + c_bytes;
+        bytes_lds = rocke_exact::add(ab_bytes, c_bytes);
     }
-    if(!rocke_archtarget_fits_lds(target, (long)bytes_lds))
+    if(!(rocke_exact::cmp(bytes_lds, rocke_exact::from_i64(target->lds_capacity_bytes)) <= 0))
     {
-        CK_GEMM_REJECT("LDS budget %d > %d cap (AB=%d, C=%d) on %s",
-                       bytes_lds,
+        char s_bytes[48], s_ab[48], s_c[48];
+        CK_GEMM_REJECT("LDS budget %s > %d cap (AB=%s, C=%s) on %s",
+                       rocke_exact::to_str(bytes_lds, s_bytes),
                        target->lds_capacity_bytes,
-                       ab_bytes,
-                       c_bytes,
+                       rocke_exact::to_str(ab_bytes, s_ab),
+                       rocke_exact::to_str(c_bytes, s_c),
                        arch);
     }
 
@@ -1221,8 +1267,8 @@ bool rocke_gemm_universal_is_valid_spec(const rocke_gemm_universal_spec_t* spec,
 
     /* Global -> LDS vectorised load divisibility: >= 1 element/thread/phase. */
     threads = spec->block_size;
-    a_total = t->tile_m * t->tile_k;
-    b_total = t->tile_n * t->tile_k;
+    a_total = (int64_t)t->tile_m * t->tile_k;
+    b_total = (int64_t)t->tile_n * t->tile_k;
     if(a_total < threads || b_total < threads)
     {
         CK_GEMM_REJECT("block too small for one element/thread/phase");

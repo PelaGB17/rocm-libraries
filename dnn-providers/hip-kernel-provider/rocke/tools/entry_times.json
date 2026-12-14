@@ -193,6 +193,9 @@
       ],
       "Linux x64 host CTest (GCC 13.3 / Clang 18.1), unsharded qwen3 token-embedding safety test, 2026-12-14": [
         "rocke_qwen3_token_embedding_safety"
+      ],
+      "Linux x64 host CTest (GCC 13.3 / Clang 18.1), unsharded batched contraction safety test, 2026-12-14": [
+        "rocke_batched_contraction_safety"
       ]
     },
     "seconds": {
@@ -211,6 +214,7 @@
       "rocke_attention_unified_selectors": 0.0,
       "rocke_barrier_fence": 0.01,
       "rocke_batched_transpose_safety": 0.0,
+      "rocke_batched_contraction_safety": 0.0,
       "rocke_buffer_load_hip": 0.0,
       "rocke_buffer_rsrc_hip": 0.02,
       "rocke_cdna_mfma_ops": 0.1,
@@ -1122,6 +1126,9 @@
       ],
       "Windows x64 host C++ safety test of the qwen3_kv_cache twin (estimated from rocke_gfx950_attention_dense_builder_host), 2026-12-14": [
         "rocke_qwen3_kv_cache_safety"
+      ],
+      "Windows x64 host C++ safety test of the batched contraction twin (estimated from rocke_gfx950_attention_dense_builder_host), 2026-12-14": [
+        "rocke_batched_contraction_safety"
       ]
     },
     "seconds": {
@@ -1132,6 +1139,7 @@
       "rocke_attention_dense_spec": 0.1,
       "rocke_barrier_fence": 0.11,
       "rocke_batched_transpose_safety": 0.15,
+      "rocke_batched_contraction_safety": 0.15,
       "rocke_buffer_rsrc_hip": 0.12,
       "rocke_cdna_mfma_ops": 0.18,
       "rocke_compiler_options_reproducibility": 0.53,
