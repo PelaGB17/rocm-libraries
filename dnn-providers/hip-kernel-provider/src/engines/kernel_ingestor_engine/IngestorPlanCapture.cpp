@@ -282,6 +282,15 @@ serialization::IngestorSavedPlan
         = !slots.empty() && std::all_of(slots.begin(), slots.end(), supportsGraphCapture);
     const bool needsGraph = graphAware && [&] {
         constexpr auto& SPLIT_SLOTS = RestoredSlotProgram::SLOT_NAMES;
+        if(slots.size() == 1)
+        {
+            return slots.front().slot == SDPA_BWD_DECODE_SLOT;
+        }
+        if(slots.size() == 2)
+        {
+            return program.alignedSharedBytes() == 0 && slots[0].slot == SPLIT_SLOTS[1]
+                   && slots[1].slot == SPLIT_SLOTS[2];
+        }
         if(!std::equal(slots.begin(),
                        slots.end(),
                        SPLIT_SLOTS.begin(),
