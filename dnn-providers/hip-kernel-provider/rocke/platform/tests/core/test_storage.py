@@ -12,6 +12,10 @@ import re
 import subprocess
 
 import pytest
+from rocke.core.ir import F32, IRBuilder, PtrType
+from rocke.core.ir_serialize import serialize
+from rocke.core.lower_llvm import _lower_kernel_to_llvm_python
+from rocke.helpers.quant import quant_ir_type, quantize_prescaled_f32
 from rocke.core.arch.wmma_scale import ScalePacking, scaled_matrix_layout
 from rocke.core.storage import (
     REGISTER_BITS,
@@ -414,3 +418,38 @@ def test_native_register_packing_matches(dtype, count):
 def test_native_packed_word_range_matches(dtype, start, length):
     native = _native("--packed-word-range", dtype, "64", str(start), str(length))
     assert native == _python_packed_word_range(dtype, 64, start, length)
+
+
+def _quantize_prescaled_kernel(qdtype: str, arch: str):
+    """Y[lane] = quantize_prescaled_f32(X[lane], qdtype, arch): the twin of
+    ``rocke_storage --quantize-prescaled``."""
+    b = IRBuilder("quantize_prescaled")
+    x = b.param("X", PtrType(F32, "global"))
+    y = b.param("Y", PtrType(quant_ir_type(qdtype), "global"))
+    lane = b.thread_id_x()
+    value = b.global_load_f32(x, lane)
+    b.global_store(
+        y, lane, quantize_prescaled_f32(b, value, qdtype=qdtype, arch=arch), align=1
+    )
+    b.ret()
+    return b.kernel
+
+
+def _python_text(kernel, arch: str, route: str) -> str:
+    """The Python engine's serialized IR or llvm23 lowering of ``kernel``."""
+    if route == "ir":
+        return serialize(kernel).rstrip("\n")
+    return _lower_kernel_to_llvm_python(kernel, arch=arch, llvm_flavor="llvm23").rstrip(
+        "\n"
+    )
+
+
+@pytest.mark.parametrize("route", ["ir", "llvm"])
+@pytest.mark.parametrize("arch", ["gfx942", "gfx950", "gfx1250"])
+@pytest.mark.parametrize("qdtype", ["fp8e4m3", "bf8e5m2", "i8"])
+def test_native_quantize_prescaled_f32_matches(qdtype, arch, route):
+    """The C++ engine's rocke_b_quantize_prescaled_f32 builds the same kernel
+    as quantize_prescaled_f32, and it lowers to the same LLVM."""
+    native = _native("--quantize-prescaled", qdtype, arch, route)
+    assert native == _python_text(_quantize_prescaled_kernel(qdtype, arch), arch, route)
+
