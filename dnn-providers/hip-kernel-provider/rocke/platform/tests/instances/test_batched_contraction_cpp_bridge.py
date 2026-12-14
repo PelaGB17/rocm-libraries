@@ -860,4 +860,13 @@ def test_flatten_batch_strides_native_equals_python(shape, engine_calls):
             if got[0] == "err" and got[1] is NotImplementedError and py[0] == "ok":
                 continue  # a value no C int / list of C ints stands for (documented)
             assert got == py, (shape, inner, mode, py, got)
-    assert engine_calls
+
+
+def test_flatten_batch_strides_reaches_the_twin(engine_calls):
+    assert batched_contraction_flatten_batch_strides_routed(
+        (2, 3), 7, backend="cpp"
+    ) == flatten_batch_strides((2, 3), 7)
+    assert batched_contraction_flatten_batch_strides_routed(
+        [2, 0], 7, backend="both"
+    ) == flatten_batch_strides([2, 0], 7)
+    assert len(engine_calls) >= 2

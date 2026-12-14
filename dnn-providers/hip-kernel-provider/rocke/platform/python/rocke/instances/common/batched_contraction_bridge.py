@@ -719,10 +719,16 @@ def batched_contraction_flatten_batch_strides_routed(
                     "a single-use iterator has no stable value (Python's own calls "
                     "consume it)",
                 )
-            dims = [
-                _to_c_int(f"batch_shape[{i}]", d, _C_INT)
-                for i, d in enumerate(batch_shape)
-            ]
+            # Python tests ``not batch_shape`` first and never iterates a falsy
+            # shape (None, 0, "" ...): it stands for no dims.
+            dims = (
+                []
+                if not batch_shape
+                else [
+                    _to_c_int(f"batch_shape[{i}]", d, _C_INT)
+                    for i, d in enumerate(batch_shape)
+                ]
+            )
             inner = _to_c_int("inner_size", inner_size, _C_INT)
             try:
                 same = repr(flatten_batch_strides(tuple(dims), inner)) == repr(py)
