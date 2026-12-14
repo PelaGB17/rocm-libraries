@@ -779,7 +779,9 @@ def test_random_multi_field_specs_native_equals_python(engine_calls):
         assert batched_contraction_is_valid(spec, arch, backend="cpp") == is_valid_spec(
             spec, arch
         )
-        assert batched_contraction_kernel_name(spec, backend="cpp") == spec.kernel_name()
+        assert (
+            batched_contraction_kernel_name(spec, backend="cpp") == spec.kernel_name()
+        )
         built += py[0] == "ok"
         refused += py[0] == "err"
     assert built > 50 and refused > 50, (built, refused)

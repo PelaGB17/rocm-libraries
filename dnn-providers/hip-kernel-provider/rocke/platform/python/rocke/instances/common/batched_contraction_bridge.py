@@ -40,7 +40,8 @@ is any iterable of numbers. The bridge keeps what Python does:
   any object this way; a value that decides what Python emits, but that a C int
   or C string cannot hold (a float dimension that is part of the kernel name, an
   int outside the twin's range, a NUL in a name), is a ``NotImplementedError``,
-  never a quiet narrowing.
+  never a quiet narrowing. A refusal verdict of ``is_valid_spec`` for such a spec
+  is Python's own: its text can quote the very objects the C struct cannot hold.
 
 An arch is strict when it is a plain str (its ``repr`` is the string in single
 quotes, with no double quote); any other arch takes its refusal from Python,
