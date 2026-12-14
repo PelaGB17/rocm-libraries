@@ -137,6 +137,51 @@ static void check_hip(void)
     rocke_ir_builder_free(&b);
 }
 
+/* A kernel whose `attr` is the float `value`, lowered to LLVM text (NULL on a
+ * failure); `*size` receives its max_workgroup_size property. */
+static char* lower_float_attr(const char* attr, double value, int* size)
+{
+    rocke_ir_builder_t b;
+    char* text = NULL;
+    rocke_kernel_def_t* k = build(&b, NULL, 0, NULL, 0);
+    if(k)
+    {
+        rocke_attr_set_float(&b, &k->attrs, attr, value);
+        *size = rocke_kernel_max_workgroup_size(k);
+        if(rocke_lower_kernel_to_llvm(k, ROCKE_LLVM_FLAVOR_LLVM22, "gfx942", &text) != ROCKE_OK)
+            text = NULL;
+    }
+    rocke_ir_builder_free(&b);
+    return text;
+}
+
+/* Python's KernelDef.max_workgroup_size is int(attrs[...]): a float attr (a spec
+ * with float tiles builds one) is read truncated toward zero, not ignored in
+ * favour of the 256 default. */
+static void check_float_attr(void)
+{
+    const struct
+    {
+        const char* attr;
+        double value;
+        int expected;
+        const char* bounds;
+    } cases[] = {
+        {"max_workgroup_size", 512.0, 512, "\"amdgpu-flat-work-group-size\"=\"64,512\""},
+        {"max_workgroup_size", 255.75, 255, "\"amdgpu-flat-work-group-size\"=\"64,255\""},
+        {"workgroup_size", 128.0, 128, "\"amdgpu-flat-work-group-size\"=\"64,128\""},
+    };
+    for(const auto& c : cases)
+    {
+        int size = -1;
+        char* text = lower_float_attr(c.attr, c.value, &size);
+        check(size == c.expected, "a float work-group size attr is read as int(attr)");
+        check(text != NULL && strstr(text, c.bounds) != NULL,
+              "a float work-group size attr lowers to the flat work-group size");
+        free(text);
+    }
+}
+
 static bool verifier_reports(rocke_kernel_def_t* k, const char* message)
 {
     rocke_diag_t* diags = NULL;
@@ -168,6 +213,7 @@ int main(void)
     check_accessor();
     check_llvm();
     check_hip();
+    check_float_attr();
     check_verifier();
     if(failures)
     {
