@@ -129,10 +129,12 @@ std::tuple<bool, const char*> py__require_supported(const char* arch)
 }
 
 /* py: build_qwen3_qk_norm_rope (qwen3_qk_norm_rope.py:135) */
-rocke_kernel_def_t* py_build_qwen3_qk_norm_rope(rocke_ir_builder_t* b,
-                                                const rocke_qwen3_qk_norm_rope_spec_t* spec,
-                                                const char* arch,
-                                                const char* kernel_name)
+rocke_kernel_def_t*
+    py_build_qwen3_qk_norm_rope(rocke_ir_builder_t* b,
+                                const rocke_qwen3_qk_norm_rope_spec_t* spec,
+                                const char* arch,
+                                const char* kernel_name,
+                                const rocke_qwen3_qk_norm_rope_block_attr_t* block_attr)
 {
     std::tuple<bool, const char*> require_supported_1 = py__require_supported(arch);
     bool ok = std::get<0>(require_supported_1);
@@ -152,7 +154,31 @@ rocke_kernel_def_t* py_build_qwen3_qk_norm_rope(rocke_ir_builder_t* b,
     [[maybe_unused]] const char* fence = nullptr;
     int seq_guards_count = 0;
     [[maybe_unused]] int* seq_guards = &seq_guards_count;
-    rocke_attr_set_int(b, &rocke_ir_builder_kernel(b)->attrs, "max_workgroup_size", bs);
+    /* Hand-edited: Python stores block_size itself (a bool, float, str or int)
+     * as the attribute; a typed attribute reproduces how its serializer
+     * encodes that object. */
+    if(block_attr == nullptr)
+        rocke_attr_set_int(b, &rocke_ir_builder_kernel(b)->attrs, "max_workgroup_size", bs);
+    else
+        switch(block_attr->kind)
+        {
+        case ROCKE_QWEN3_QK_NORM_ROPE_ATTR_BOOL:
+            rocke_attr_set_bool(
+                b, &rocke_ir_builder_kernel(b)->attrs, "max_workgroup_size", block_attr->i != 0);
+            break;
+        case ROCKE_QWEN3_QK_NORM_ROPE_ATTR_FLOAT:
+            rocke_attr_set_float(
+                b, &rocke_ir_builder_kernel(b)->attrs, "max_workgroup_size", block_attr->f);
+            break;
+        case ROCKE_QWEN3_QK_NORM_ROPE_ATTR_STR:
+            rocke_attr_set_str(
+                b, &rocke_ir_builder_kernel(b)->attrs, "max_workgroup_size", block_attr->s);
+            break;
+        default:
+            rocke_attr_set_int(
+                b, &rocke_ir_builder_kernel(b)->attrs, "max_workgroup_size", block_attr->i);
+            break;
+        }
     rocke_param_opts_t opts_4{};
     opts_4.noalias = true;
     opts_4.noalias_set = true;
@@ -385,7 +411,8 @@ rocke_kernel_def_t* rocke_build_qwen3_qk_norm_rope_new(rocke_ir_builder_t* b,
     return py_adapt::kernel_entry(b, [&]() -> rocke_kernel_def_t* {
         require_spec(spec);
         py_Qwen3QkNormRopeSpec___post_init__(spec);
-        return py_build_qwen3_qk_norm_rope(b, spec, arch != nullptr ? arch : "gfx1250", nullptr);
+        return py_build_qwen3_qk_norm_rope(
+            b, spec, arch != nullptr ? arch : "gfx1250", nullptr, nullptr);
     });
 }
 
@@ -396,16 +423,17 @@ rocke_kernel_def_t* rocke_build_qwen3_qk_norm_rope_new(rocke_ir_builder_t* b,
  * str() / format(), which a C int cannot reproduce (a bool or a float
  * head count reads "hTrue" / "h4.0"). Neither the validator nor the generated
  * name is run; `kernel_name` NULL falls back to the generated name. */
-rocke_kernel_def_t*
-    rocke_build_qwen3_qk_norm_rope_named_new(rocke_ir_builder_t* b,
-                                             const rocke_qwen3_qk_norm_rope_spec_t* spec,
-                                             const char* arch,
-                                             const char* kernel_name)
+rocke_kernel_def_t* rocke_build_qwen3_qk_norm_rope_named_new(
+    rocke_ir_builder_t* b,
+    const rocke_qwen3_qk_norm_rope_spec_t* spec,
+    const char* arch,
+    const char* kernel_name,
+    const rocke_qwen3_qk_norm_rope_block_attr_t* block_attr)
 {
     return py_adapt::kernel_entry(b, [&]() -> rocke_kernel_def_t* {
         require_spec(spec);
         return py_build_qwen3_qk_norm_rope(
-            b, spec, arch != nullptr ? arch : "gfx1250", kernel_name);
+            b, spec, arch != nullptr ? arch : "gfx1250", kernel_name, block_attr);
     });
 }
 

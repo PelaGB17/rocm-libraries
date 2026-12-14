@@ -259,31 +259,69 @@ bool test_null_arguments()
     // The named build entry (the Python binding's): NULL builder / spec / dtype
     // refused; a NULL arch is the default; a NULL kernel name uses the
     // generated one; a given name is used as it is and no validator runs.
-    ok &= check(rocke_build_qwen3_qk_norm_rope_named_new(nullptr, &spec, "gfx1250", "k") == nullptr,
+    ok &= check(rocke_build_qwen3_qk_norm_rope_named_new(nullptr, &spec, "gfx1250", "k", nullptr)
+                    == nullptr,
                 "named build NULL builder");
     ok &= check_builder_refusal(
         b,
-        rocke_build_qwen3_qk_norm_rope_named_new(&b, nullptr, "gfx1250", "k"),
+        rocke_build_qwen3_qk_norm_rope_named_new(&b, nullptr, "gfx1250", "k", nullptr),
         "named NULL spec");
     ok &= check_builder_refusal(
         b,
-        rocke_build_qwen3_qk_norm_rope_named_new(&b, &null_dtype, "gfx1250", "k"),
+        rocke_build_qwen3_qk_norm_rope_named_new(&b, &null_dtype, "gfx1250", "k", nullptr),
         "named NULL dtype");
-    ok &= check_builder_refusal(b,
-                                rocke_build_qwen3_qk_norm_rope_named_new(&b, &spec, "gfx000", "k"),
-                                "named unknown arch",
-                                "unknown gfx target 'gfx000'");
+    ok &= check_builder_refusal(
+        b,
+        rocke_build_qwen3_qk_norm_rope_named_new(&b, &spec, "gfx000", "k", nullptr),
+        "named unknown arch",
+        "unknown gfx target 'gfx000'");
     ok &= build_ok(b,
-                   rocke_build_qwen3_qk_norm_rope_named_new(&b, &spec, nullptr, nullptr),
+                   rocke_build_qwen3_qk_norm_rope_named_new(&b, &spec, nullptr, nullptr, nullptr),
                    "named NULL arch");
     ok &= build_ok(
-        b, rocke_build_qwen3_qk_norm_rope_named_new(&b, &spec, "gfx1250", "hTrue_d64"), "named");
+        b,
+        rocke_build_qwen3_qk_norm_rope_named_new(&b, &spec, "gfx1250", "hTrue_d64", nullptr),
+        "named");
     {
         auto odd = spec;
         odd.num_heads = 0; // the validator would refuse it; the named entry does not run it
-        ok &= build_ok(b,
-                       rocke_build_qwen3_qk_norm_rope_named_new(&b, &odd, "gfx1250", "h0.5"),
-                       "named no validator");
+        ok &= build_ok(
+            b,
+            rocke_build_qwen3_qk_norm_rope_named_new(&b, &odd, "gfx1250", "h0.5", nullptr),
+            "named no validator");
+    }
+    // A typed block_size attribute is serialized by its type; a NULL string
+    // attribute is accepted.
+    {
+        struct Case
+        {
+            rocke_qwen3_qk_norm_rope_block_attr_t attr;
+            const char* expect;
+        };
+        const Case cases[] = {
+            {{ROCKE_QWEN3_QK_NORM_ROPE_ATTR_INT, 64, 0.0, nullptr}, "max_workgroup_size = i:64"},
+            {{ROCKE_QWEN3_QK_NORM_ROPE_ATTR_BOOL, 1, 0.0, nullptr}, "max_workgroup_size = b:true"},
+            {{ROCKE_QWEN3_QK_NORM_ROPE_ATTR_BOOL, 0, 0.0, nullptr}, "max_workgroup_size = b:false"},
+            {{ROCKE_QWEN3_QK_NORM_ROPE_ATTR_FLOAT, 0, 4.0, nullptr}, "max_workgroup_size = f:4.0"},
+            {{ROCKE_QWEN3_QK_NORM_ROPE_ATTR_STR, 0, 0.0, "64"}, "max_workgroup_size = s:\"64\""},
+        };
+        for(const Case& c : cases)
+        {
+            rocke_kernel_def_t* k = rocke_build_qwen3_qk_norm_rope_named_new(
+                &b, &spec, "gfx1250", "typed_attr", &c.attr);
+            char* text = nullptr;
+            const bool built = k != nullptr && rocke_ir_builder_ok(&b)
+                               && rocke_ir_serialize(k, &text) == ROCKE_OK && text != nullptr;
+            ok &= check(built && contains(text, c.expect), c.expect);
+            std::free(text);
+            rocke_ir_builder_free(&b);
+        }
+        const rocke_qwen3_qk_norm_rope_block_attr_t null_str
+            = {ROCKE_QWEN3_QK_NORM_ROPE_ATTR_STR, 0, 0.0, nullptr};
+        ok &= build_ok(
+            b,
+            rocke_build_qwen3_qk_norm_rope_named_new(&b, &spec, "gfx1250", "typed_attr", &null_str),
+            "named NULL string attr");
     }
 
     // grid: NULL spec, NULL out.
@@ -533,7 +571,7 @@ bool test_allocation_failures()
         [&]() {
             std::memset(&g_builder, 0, sizeof(g_builder));
             rocke_kernel_def_t* k = rocke_build_qwen3_qk_norm_rope_named_new(
-                &g_builder, &spec, "gfx1250", "hTrue_d2");
+                &g_builder, &spec, "gfx1250", "hTrue_d2", nullptr);
             disarm();
             return k;
         },
