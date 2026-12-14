@@ -100,6 +100,9 @@ WG_CASES = [
     ("max_workgroup_size", 1e30),
     ("max_workgroup_size", -1e30),
     ("max_workgroup_size", 9.2e18),
+    # -2**63 fits an int64 exactly: it is the last value below the wide range.
+    ("max_workgroup_size", -9223372036854775808.0),
+    ("max_workgroup_size", 9223372036854775808.0),
 ]
 
 

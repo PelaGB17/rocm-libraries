@@ -2376,7 +2376,7 @@ static int kernel_wg_attr(
         const char* why = NULL;
         if(d != d)
             why = "cannot convert float NaN to integer";
-        else if(d >= 9223372036854775808.0 || d <= -9223372036854775809.0)
+        else if(d >= 9223372036854775808.0 || d < -9223372036854775808.0)
             why = (d > 1.7976931348623157e308 || d < -1.7976931348623157e308)
                       ? "cannot convert float infinity to integer"
                       : "work-group size attr is a float past 64 bits, which the C++ engine cannot "
