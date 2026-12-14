@@ -21,6 +21,9 @@ endif()
 set(CMAKE_REQUIRED_FLAGS "${_rocke_asan_saved_flags}")
 set(CMAKE_REQUIRED_LIBRARIES "${_rocke_asan_saved_libs}")
 
+# rocke_add_safety_asan(<kernel>): registers rocke_<kernel>_safety_asan, the
+# instances/<kernel>_safety.cpp program built with AddressSanitizer, when it
+# exists and the compiler supports the sanitizer.
 function(rocke_add_safety_asan kernel)
   set(_src "${CMAKE_CURRENT_SOURCE_DIR}/instances/${kernel}_safety.cpp")
   if(NOT ROCKE_SAFETY_ASAN_SUPPORTED OR NOT EXISTS "${_src}")
