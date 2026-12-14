@@ -490,6 +490,45 @@ if(ROCKE_BUILD_PYBIND)
   add_subdirectory(cpp/bindings)
 endif()
 
+# The transpose bridge tests, in the build tree against the engine this tree
+# builds: each once under ROCKE_BACKEND=cpp and once under both. They import
+# rocke_engine at module level, so a missing engine fails them (never a skip).
+# The installed-tree entries of the same names are registered further down.
+if(ROCKE_BUILD_PYBIND AND BUILD_TESTING AND NOT WIN32
+   AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/instances/test_batched_transpose_cpp_bridge.py")
+  set(_rocke_bt_bridge_test
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/instances/test_batched_transpose_cpp_bridge.py")
+  add_test(
+    NAME rocke_batched_transpose_bridge_pytest
+    COMMAND sh -c
+            "ROCKE_BACKEND=cpp \"$1\" -m pytest \"$2\" -q -p no:cacheprovider && ROCKE_BACKEND=both \"$1\" -m pytest \"$2\" -q -p no:cacheprovider"
+            sh "${Python3_EXECUTABLE}" "${_rocke_bt_bridge_test}")
+  set_tests_properties(
+    rocke_batched_transpose_bridge_pytest
+    PROPERTIES
+      LABELS "ckc;python;host"
+      TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU}
+      ENVIRONMENT
+        "PYTHONPATH=$<TARGET_FILE_DIR:rocke_engine>:${CMAKE_CURRENT_SOURCE_DIR}/python")
+endif()
+if(ROCKE_BUILD_PYBIND AND BUILD_TESTING AND NOT WIN32
+   AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/instances/test_transpose_bc_cpp_bridge.py")
+  set(_rocke_tbc_bridge_test
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/instances/test_transpose_bc_cpp_bridge.py")
+  add_test(
+    NAME rocke_transpose_bc_bridge_pytest
+    COMMAND sh -c
+            "ROCKE_BACKEND=cpp \"$1\" -m pytest \"$2\" -q -p no:cacheprovider && ROCKE_BACKEND=both \"$1\" -m pytest \"$2\" -q -p no:cacheprovider"
+            sh "${Python3_EXECUTABLE}" "${_rocke_tbc_bridge_test}")
+  set_tests_properties(
+    rocke_transpose_bc_bridge_pytest
+    PROPERTIES
+      LABELS "ckc;python;host"
+      TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU}
+      ENVIRONMENT
+        "PYTHONPATH=$<TARGET_FILE_DIR:rocke_engine>:${CMAKE_CURRENT_SOURCE_DIR}/python")
+endif()
+
 # --- Library-owned C++ mirrors ------------------------------------------------
 # A kernel family whose Python lives in ../library keeps its C++ byte-identity
 # mirror there too, in library/cpp, so one team owns both halves of the

@@ -20,8 +20,8 @@ domain: identical output; Python refuses: Python's exact error; Python would
 build it but the struct cannot hold it: ``TypeError``, never a quiet
 conversion". "Router" below means ``lower_batched_transpose2d(spec,
 backend="cpp")``; "native" means ``rocke_engine.batched_transpose_serialize_ir
-(dict, arch)``. The decisions were read off Python's own behaviour (probe
-output kept with the commit message), not assumed:
+(dict, arch)``. The decisions were read off Python's own behaviour, not
+assumed, and the cases below pin each of them:
 
 tile_m, tile_n (int)
   * ``int`` and ``int`` subclass that fits a C int: identical output (the
