@@ -1,0 +1,134 @@
+{
+ "attrs": {
+  "Qwen3QkNormRopeSpec": {
+   "block_size": [
+    "int"
+   ],
+   "dtype": [
+    "str"
+   ],
+   "eps": [
+    "float"
+   ],
+   "head_dim": [
+    "int"
+   ],
+   "name": [
+    "str"
+   ],
+   "num_heads": [
+    "int"
+   ],
+   "rope_layout": [
+    "str"
+   ]
+  }
+ },
+ "built": 24,
+ "configs": 37,
+ "driver": {},
+ "emit": "qwen3_qk_norm_rope_emit",
+ "funcs": {
+  "Qwen3QkNormRopeSpec.__post_init__": {
+   "args": [
+    "self"
+   ],
+   "calls": 37,
+   "params": {
+    "self": [
+     "Qwen3QkNormRopeSpec"
+    ]
+   },
+   "return": [
+    "None"
+   ],
+   "src": "482c89b86097"
+  },
+  "Qwen3QkNormRopeSpec._pair": {
+   "args": [
+    "self",
+    "i"
+   ],
+   "calls": 802,
+   "params": {
+    "i": [
+     "int"
+    ],
+    "self": [
+     "Qwen3QkNormRopeSpec"
+    ]
+   },
+   "return": [
+    "tuple[int,int]"
+   ],
+   "src": "6bdd7e2270ee"
+  },
+  "Qwen3QkNormRopeSpec.kernel_name": {
+   "args": [
+    "self"
+   ],
+   "calls": 24,
+   "params": {
+    "self": [
+     "Qwen3QkNormRopeSpec"
+    ]
+   },
+   "return": [
+    "str"
+   ],
+   "src": "f31a5ed08771"
+  },
+  "_dtype_ir": {
+   "args": [
+    "dtype"
+   ],
+   "calls": 24,
+   "params": {
+    "dtype": [
+     "str"
+    ]
+   },
+   "return": [
+    "Type"
+   ],
+   "src": "479c3e3015f3"
+  },
+  "_require_supported": {
+   "args": [
+    "arch"
+   ],
+   "calls": 26,
+   "params": {
+    "arch": [
+     "str"
+    ]
+   },
+   "return": [
+    "tuple[bool,str]"
+   ],
+   "src": "c39e6194a34d"
+  },
+  "build_qwen3_qk_norm_rope": {
+   "args": [
+    "spec",
+    "arch"
+   ],
+   "calls": 26,
+   "params": {
+    "arch": [
+     "str"
+    ],
+    "spec": [
+     "Qwen3QkNormRopeSpec"
+    ]
+   },
+   "return": [
+    "KernelDef",
+    "None"
+   ],
+   "src": "a3f95f8ec937"
+  }
+ },
+ "rejected": 13,
+ "seconds": 0.34
+}

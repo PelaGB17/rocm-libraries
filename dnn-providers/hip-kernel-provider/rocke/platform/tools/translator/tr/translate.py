@@ -997,9 +997,12 @@ def make_gen_shim(
             args.append(f"{pname}_v")
             continue
         if t == T.STR and s.get("default") not in (None, "None"):
-            args.append(
-                f"{c} != nullptr ? {c} : {lit_code(ast.literal_eval(s['default']))}"
-            )
+            dflt = s["default"]
+            if dflt.isidentifier() and isinstance(getattr(mod.pymod, dflt, None), str):
+                lit = getattr(mod.pymod, dflt)  # a module constant naming the default
+            else:
+                lit = ast.literal_eval(dflt)
+            args.append(f"{c} != nullptr ? {c} : {lit_code(lit)}")
             continue
         if s.get("has") and T.optional_inner(t):
             args.append(f"({s['has']} ? {decl_type(t)}({c}) : {decl_type(t)}())")

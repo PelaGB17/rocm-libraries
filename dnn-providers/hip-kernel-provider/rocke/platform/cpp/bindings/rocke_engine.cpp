@@ -122,6 +122,9 @@ void register_moe_gemm_fused(py::module_& m);
  * rocke_engine_transpose_bc.cpp). */
 void register_batched_transpose(py::module_& m);
 void register_transpose_bc(py::module_& m);
+/* The gfx1250 fused QK-norm + RoPE twin, from its own translation unit
+ * (rocke_engine_qwen3_qk_norm_rope.cpp). */
+void register_qwen3_qk_norm_rope(py::module_& m);
 
 namespace
 {
@@ -3461,4 +3464,6 @@ PYBIND11_MODULE(rocke_engine, m)
     /* ---- batched 2D transpose and no-LDS transpose (separate TUs) ---- */
     register_batched_transpose(m);
     register_transpose_bc(m);
+    /* ---- gfx1250 QK-norm + RoPE (separate TU) ---- */
+    register_qwen3_qk_norm_rope(m);
 }

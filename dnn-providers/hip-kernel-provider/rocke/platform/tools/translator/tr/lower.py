@@ -1588,6 +1588,15 @@ class Fn:
             el = T.seq_elem(obj.t)
             if el is None:
                 raise Refuse(st, f"item assignment on {obj.t}")
+            if (
+                el == T.NONE
+                and ce.t != T.NONE
+                and not (T.is_ptr(ce.t) or ce.t == T.STR)
+            ):
+                raise Refuse(
+                    st,
+                    f"item assignment of {ce.t} into a list of None (no optional element)",
+                )
             if el == T.NONE and (T.is_ptr(ce.t) or ce.t == T.STR):
                 # a list of None filled later: the base name's type widens (dry pass)
                 base = tgt.value
@@ -1923,7 +1932,7 @@ class Fn:
                 if not self.dry:
                     raise Refuse(st, f"empty dict {name} with no key / value type")
                 t = "dict?"
-        if T.is_seq(t) and T.seq_elem(t) == T.NONE:
+        if T.is_seq(t) and T.seq_elem(t) == T.NONE and not self.dry:
             raise Refuse(st, f"list of None only: {name}")
         self.set_var(name, t, st)
         direct = self.take_temp(ce) if self.vars[name] == ce.t else None

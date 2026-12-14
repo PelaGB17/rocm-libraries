@@ -1142,6 +1142,7 @@ PENDING: tuple[PendingTest, ...] = (
         "platform/tools/translator/tests/test_ok_reason_abi.py",
         "platform/tools/translator/tests/test_package.py",
         "platform/tools/translator/tests/test_platform_helpers.py",
+        "platform/tools/translator/tests/test_prealloc_none_list.py",
         "platform/tools/translator/tests/test_prelude.py",
         "platform/tools/translator/tests/test_prelude_matches_library.py",
         "platform/tools/translator/tests/test_regen_scaffold.py",
@@ -1331,6 +1332,7 @@ PENDING: tuple[PendingTest, ...] = (
         _PLATFORM,
         "platform/tests/instances/test_batched_transpose_cpp_bridge.py",
         "platform/tests/instances/test_transpose_bc_cpp_bridge.py",
+        "platform/tests/instances/test_qwen3_qk_norm_rope_cpp_bridge.py",
         whole_file=True,
     ),
     *_waiting(
