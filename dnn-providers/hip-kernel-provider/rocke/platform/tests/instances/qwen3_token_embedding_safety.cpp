@@ -65,6 +65,11 @@ void disarm()
 }
 } // namespace
 
+// Outstanding C allocations: the malloc hook below counts them (glibc, no
+// sanitizer), so the failure sweeps also prove that no allocation failure leaks.
+// Under AddressSanitizer the leak detector does that job (rocke_<kernel>_safety_asan).
+static long g_live_allocs = 0;
+
 #if defined(__GLIBC__) && !defined(__SANITIZE_ADDRESS__) && !defined(ROCKE_SAFETY_ASAN)
 #define ROCKE_SAFETY_MALLOC_HOOK 1
 extern "C" {
@@ -75,18 +80,37 @@ void __libc_free(void*);
 
 void* malloc(size_t n)
 {
-    return inject_failure() ? nullptr : __libc_malloc(n);
+    if(inject_failure())
+        return nullptr;
+    void* r = __libc_malloc(n);
+    if(r != nullptr)
+        ++g_live_allocs;
+    return r;
 }
 void* calloc(size_t a, size_t b)
 {
-    return inject_failure() ? nullptr : __libc_calloc(a, b);
+    if(inject_failure())
+        return nullptr;
+    void* r = __libc_calloc(a, b);
+    if(r != nullptr)
+        ++g_live_allocs;
+    return r;
 }
 void* realloc(void* p, size_t n)
 {
-    return inject_failure() ? nullptr : __libc_realloc(p, n);
+    if(inject_failure())
+        return nullptr;
+    void* r = __libc_realloc(p, n);
+    if(p == nullptr && r != nullptr)
+        ++g_live_allocs;
+    else if(p != nullptr && n == 0)
+        --g_live_allocs;
+    return r;
 }
 void free(void* p)
 {
+    if(p != nullptr)
+        --g_live_allocs;
     __libc_free(p);
 }
 }
@@ -672,15 +696,41 @@ static bool test_no_kernel_with_a_builder_error()
     return ok;
 }
 
+static bool no_leak_since(long before)
+{
+#if defined(__GLIBC__) && !defined(__SANITIZE_ADDRESS__) && !defined(ROCKE_SAFETY_ASAN)
+    if(g_live_allocs != before)
+    {
+        std::fprintf(
+            stderr,
+            "FAIL: %ld allocation(s) outstanding after the sweeps (leak on a failed path)\n",
+            g_live_allocs - before);
+        return false;
+    }
+#else
+    (void)before;
+#endif
+    return true;
+}
+
 int main()
 {
     bool ok = true;
-    ok &= test_defaults();
-    ok &= test_null_arguments();
-    ok &= test_refusals_and_limits();
-    ok &= test_allocation_failures();
-    ok &= test_build_ex();
-    ok &= test_no_kernel_with_a_builder_error();
+    // Every test runs twice: the first pass makes the allocations that live for the
+    // whole process (stdio buffers, interned strings), so the second must leave the
+    // outstanding count where the first left it.
+    const auto run_all = [&]() {
+        ok &= test_defaults();
+        ok &= test_null_arguments();
+        ok &= test_refusals_and_limits();
+        ok &= test_allocation_failures();
+        ok &= test_build_ex();
+        ok &= test_no_kernel_with_a_builder_error();
+    };
+    run_all();
+    const long live_before = g_live_allocs;
+    run_all();
+    ok &= no_leak_since(live_before);
     if(ok)
         std::printf("rocke_qwen3_token_embedding_safety: ok\n");
     return ok ? 0 : 1;
