@@ -71,13 +71,11 @@ std::unique_ptr<hipdnn_plugin_sdk::IPlan<Handle>>
     const sdk::MatchContext context{graph, device, props};
     constexpr auto& SPLIT_NAMES = RestoredSlotProgram::SLOT_NAMES;
     const auto count = payload.stages.size();
-    const bool direct = count == 2 && payload.alignedSharedBytes == 0;
-    if(count != SPLIT_NAMES.size() && count != 1 && !direct)
+    if(count != SPLIT_NAMES.size())
     {
         serialization::refuseIngestorPlan(IngestorPlanRefusal::INCOMPATIBLE,
                                           "unsupported saved slot program length");
     }
-    const auto* names = count == 1 ? &SDPA_BWD_DECODE_SLOT : SPLIT_NAMES.data() + (direct ? 1 : 0);
 
     registerNativeIngestorSymbols();
     std::array<const ISlottedDispatchSerialization*, SPLIT_NAMES.size()> dispatches;
@@ -88,8 +86,8 @@ std::unique_ptr<hipdnn_plugin_sdk::IPlan<Handle>>
         auto& restored = stages[i];
         restored.handler = sdk::DispatchRegistry<Handle>::tryResolve(stage.dispatch.dispatchSymbol);
         dispatches[i] = dynamic_cast<const ISlottedDispatchSerialization*>(restored.handler);
-        if(dispatches[i] == nullptr || stage.name != names[i]
-           || dispatches[i]->savedSlotName() != names[i])
+        if(dispatches[i] == nullptr || stage.name != SPLIT_NAMES[i]
+           || dispatches[i]->savedSlotName() != SPLIT_NAMES[i])
         {
             serialization::refuseIngestorPlan(IngestorPlanRefusal::INCOMPATIBLE,
                                               "saved slot or dispatch out of order");

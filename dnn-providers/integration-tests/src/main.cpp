@@ -819,7 +819,8 @@ int main(int argc, char** argv) noexcept
                 = parser.is_used("--require-verified-on-arch")
                   && hipdnn_integration_tests::bundle::baseArchToken(
                          hipdnn_integration_tests::TestConfig::get().getCurrentArch())
-                         == parser.get<std::string>("--require-verified-on-arch");
+                         == hipdnn_integration_tests::bundle::baseArchToken(
+                             parser.get<std::string>("--require-verified-on-arch"));
             if(requireVerified
                && verifiers.golden + verifiers.gpuReference + verifiers.cpuReference == 0)
             {
@@ -850,10 +851,19 @@ int main(int argc, char** argv) noexcept
                     std::cerr << "\nFATAL: "
                               << (graphCapture.settings->firstExecute
                                       ? "--graph-capture-first-execute"
-                                      : "--graph-capture")
-                              << " is active and " << capturablePasses
-                              << " test(s) passed other than expected rejections, but not one "
-                                 "graph was captured and replayed.\n";
+                                      : "--graph-capture");
+                    if(requireVerified && capturablePasses == 0)
+                    {
+                        std::cerr << " with --require-verified-on-arch required at least one "
+                                     "verified graph capture replay, but 0 graphs were captured "
+                                     "and replayed.\n";
+                    }
+                    else
+                    {
+                        std::cerr << " is active and " << capturablePasses
+                                  << " test(s) passed other than expected rejections, but not one "
+                                     "graph was captured and replayed.\n";
+                    }
                     exitCode = 1;
                 }
             }
