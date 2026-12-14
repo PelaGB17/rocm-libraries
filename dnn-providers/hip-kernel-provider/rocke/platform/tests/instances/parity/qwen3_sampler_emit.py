@@ -19,7 +19,10 @@
 # fp32 and f16 are dataclass-accepted aliases that collapse onto the same
 # canonical dt), block sizes 1/32/64/128/256/512/1024/2048 (a power-of-two
 # wall from the minimum to above the hardware thread cap) and the default
-# spec. Configs 14..19 are rejected at spec construction (the Python
+# spec. Bare-spec configs build at the driver's home arch gfx1250
+# (run_emit's arch=), idx 12/13 pin gfx950/gfx942 explicitly to cover the
+# arch-swap paths. Configs 14..19 are rejected at spec construction (the
+# Python
 # validator, __post_init__, raises; the C side must refuse the same
 # spec-init conditions): an unsupported logits dtype, a non-power-of-two
 # block size, a zero block size, a negative block size, a logits dtype
@@ -98,6 +101,7 @@ def main() -> int:
     return run_emit(
         _spec,
         _build,
+        arch="gfx1250",
         usage="usage: qwen3_sampler_emit.py <config_index 0..19> [mode]\n",
     )
 
