@@ -3947,7 +3947,7 @@ class Solution(collections.abc.Mapping):
       elif numBytes == 0.75:
         return asmCaps["HasLDSTrB96B6"]
       elif numBytes == 1:
-        return asmCaps["HasLDSTrB64B8"]
+        return asmCaps["HasLDSTrB64B8"] or asmCaps["HasLDSReadTrB64B8"]
       elif numBytes == 2:
         return asmCaps["HasLDSTrB64B16"] or asmCaps["HasLDSTrB128B16"]
       return False
@@ -3967,6 +3967,25 @@ class Solution(collections.abc.Mapping):
     state["enableLDSTrMXSB"] = False
     state["enableLDSTrMetadata"] = state["ProblemType"]["Sparse"] and state["ProblemType"]["MetadataLayout"] \
       and isLDSTrEnabled(isaInfoMap[isa].asmCaps, hasLDSTrans=True, unrollMajorLDS=False, dtv=False, numBytes=1)
+
+    # The gfx950 8-bit reader covers 16x16 and 32x32 MFMA without DirectToLds,
+    # and needs 8-byte aligned LDS rows.
+    if isaInfoMap[isa].asmCaps["HasLDSReadTrB64B8"]:
+      pt = state["ProblemType"]
+      shapes = ((16, 16, 64), (32, 32, 32)) if pt["DataType"].isInt8() and not pt["Sparse"] \
+        else ((16, 16, 128), (32, 32, 64))
+      supported = state["LDSTrInst"] and numBytesA == numBytesB == 1 \
+        and state["EnableMatrixInstruction"] and state["MatrixInstB"] == 1 \
+        and (state["MatrixInstM"], state["MatrixInstN"], state["MatrixInstK"]) in shapes \
+        and not (pt["MXBlockA"] or pt["MXBlockB"] or pt["SwizzleTensorA"] or pt["SwizzleTensorB"] or state["UseSubtileImpl"])
+      for tc, numBytes in (("A", numBytesA), ("B", numBytesB), ("Metadata", 1)):
+        if numBytes == 1:
+          pad = state[f"LdsPad{tc}"]
+          state[f"enableLDSTr{tc}"] = bool(state[f"enableLDSTr{tc}"] and supported and not state[f"DirectToLds{tc}"]
+                                           and (pad == -1 or pad % 8 == 0))
+      if state["enableLDSTrMetadata"]:
+        transposeM = state["TransposeLDSMetadata"]
+        state["enableLDSTrMetadata"] = transposeM == 0 or (transposeM == -1 and bool(pt["TLUMetadata"]))
 
     # This reject kernels in 950 logic yaml, temporarily comment it out.
     # finalLDSTrInst = state["enableLDSTrA"] or state["enableLDSTrB"]
