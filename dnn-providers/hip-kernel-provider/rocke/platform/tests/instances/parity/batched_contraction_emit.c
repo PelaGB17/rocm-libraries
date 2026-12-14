@@ -214,6 +214,15 @@ static int make_spec(int idx, rocke_batched_contraction_spec_t* spec, const char
         rc = set_batch_shape(spec, s23, 2);
         spec->wave_size = 32;
         break;
+    /* ---- Valid specs whose name holds control characters (kept verbatim) ---- */
+    case 25: /* an SOH, a DEL and a TAB in the name */
+        rc = set_batch_shape(spec, s23, 2);
+        spec->name = "bc\x01\x7f\t_ctl";
+        break;
+    case 26: /* quotes, a backslash, a newline, non-ASCII text and U+2028 (UTF-8 bytes) */
+        rc = set_batch_shape(spec, s23, 2);
+        spec->name = "n\xc3\xa9m\xc3\xa9 \"q\" 'a' \\ \n\xe2\x80\xa8";
+        break;
     default:
         return -1;
     }
@@ -229,7 +238,7 @@ int main(int argc, char** argv)
     rocke_parity_stdio_binary();
     if(argc < 2)
     {
-        fprintf(stderr, "usage: %s <config_index 0..24> [mode]\n", argv[0]);
+        fprintf(stderr, "usage: %s <config_index 0..26> [mode]\n", argv[0]);
         return 2;
     }
     int idx = atoi(argv[1]);

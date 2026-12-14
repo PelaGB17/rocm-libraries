@@ -162,6 +162,19 @@ def _spec(idx: int):
     if idx == 24:
         # wave_size 32 mismatches the CDNA target's wave64.
         return BatchedContractionSpec(tile=_T64, batch_shape=(2, 3), wave_size=32)
+    # ---- Valid specs whose name holds control characters (kept verbatim) ----
+    if idx == 25:
+        # An SOH, a DEL and a TAB in the name.
+        return BatchedContractionSpec(
+            tile=_T64, batch_shape=(2, 3), name="bc\x01\x7f\t_ctl"
+        )
+    if idx == 26:
+        # Quotes, a backslash, a newline, non-ASCII text and U+2028.
+        return BatchedContractionSpec(
+            tile=_T64,
+            batch_shape=(2, 3),
+            name="n\u00e9m\u00e9 \"q\" 'a' \\ \n\u2028",
+        )
     raise SystemExit(f"unknown config index {idx}")
 
 
@@ -177,7 +190,7 @@ def main() -> int:
     return run_emit(
         _spec,
         _build,
-        usage="usage: batched_contraction_emit.py <config_index 0..24> [mode]\n",
+        usage="usage: batched_contraction_emit.py <config_index 0..26> [mode]\n",
     )
 
 

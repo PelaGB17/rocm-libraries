@@ -114,8 +114,9 @@ _REQUIRED_SYMBOLS = (
     "batched_contraction_grid",
 )
 
-# The parity driver's configs: 0..16 build, 17..24 are refused.
-_VALID_INDICES = list(range(17))
+# The parity driver's configs: 0..16 and 25, 26 (control characters in the name)
+# build, 17..24 are refused.
+_VALID_INDICES = [*range(17), 25, 26]
 _REFUSED_INDICES = list(range(17, 25))
 
 
