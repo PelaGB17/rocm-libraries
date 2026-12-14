@@ -490,6 +490,28 @@ if(ROCKE_BUILD_PYBIND)
   add_subdirectory(cpp/bindings)
 endif()
 
+# The token-embedding bridge test, in the build tree against the engine this
+# tree builds: once under ROCKE_BACKEND=cpp and once under both. It imports
+# rocke_engine at module level, so a missing engine fails it (never a skip).
+# The installed-tree entry of the same name is registered further down.
+if(ROCKE_BUILD_PYBIND AND BUILD_TESTING AND NOT WIN32
+   AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/instances/test_qwen3_token_embedding_cpp_bridge.py")
+  set(_rocke_qte_bridge_test
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/instances/test_qwen3_token_embedding_cpp_bridge.py")
+  add_test(
+    NAME rocke_qwen3_token_embedding_bridge_pytest
+    COMMAND sh -c
+            "ROCKE_BACKEND=cpp \"$1\" -m pytest \"$2\" -q -p no:cacheprovider && ROCKE_BACKEND=both \"$1\" -m pytest \"$2\" -q -p no:cacheprovider"
+            sh "${Python3_EXECUTABLE}" "${_rocke_qte_bridge_test}")
+  set_tests_properties(
+    rocke_qwen3_token_embedding_bridge_pytest
+    PROPERTIES
+      LABELS "ckc;python;host"
+      TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU}
+      ENVIRONMENT
+        "PYTHONPATH=$<TARGET_FILE_DIR:rocke_engine>:${CMAKE_CURRENT_SOURCE_DIR}/python")
+endif()
+
 # --- Library-owned C++ mirrors ------------------------------------------------
 # A kernel family whose Python lives in ../library keeps its C++ byte-identity
 # mirror there too, in library/cpp, so one team owns both halves of the
