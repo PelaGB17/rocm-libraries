@@ -84,6 +84,14 @@ The code maps are mined from the package's own files (its `*_globs`), so
 (`from ...helpers.spec import kernel_name_join`) is read by its absolute name
 (`rocke.helpers.spec`).
 
+A platform instance that wraps another (`batched_contraction` over
+`batched_gemm`) names it in `siblings=` of `platform_instance()`: the maps also
+read the sibling's Python module, header and C++ source, so a call into it
+finds its C twin (`is_valid_spec` as `bool f(..., char* reason, size_t
+reason_cap)`, a grid as `rocke_status_t f(..., int out[3])`, `kernel_name` as a
+string out, a builder function as its `_new` twin). The sibling is not a module
+of the package: nothing of it is translated.
+
 A platform instance needs its parity driver before it can be recorded. An
 instance with no C++ twin has none yet: write `<m>_emit.py` first, in the
 style of the drivers next to it (a `_spec(idx)` that returns one spec per
