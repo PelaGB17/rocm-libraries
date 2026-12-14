@@ -87,24 +87,22 @@ int read_int(const char* key, py::handle v)
     return static_cast<int>(n);
 }
 
-/* The double of a float or int eps (a subclass is read by value). Python's
- * const_f32 packs it as a binary32, which refuses a value that rounds to
- * infinity; the same refusal, with its text. */
-double read_eps(py::handle v)
+/* The double of a float or int eps (a subclass is read by value). A value
+ * Python's const_f32 cannot pack as a binary32 (it rounds to infinity) builds
+ * and serializes in Python and fails when the kernel is lowered; `overflows`
+ * records it so lower_llvm can refuse the same way. An int beyond a double is
+ * Python's OverflowError at the build. */
+double read_eps(py::handle v, bool& overflows)
 {
     if(!PyFloat_Check(v.ptr()) && !PyLong_Check(v.ptr()))
         throw py::type_error("eps must be a float or an int");
     const double x = PyFloat_AsDouble(v.ptr());
     if(x == -1.0 && PyErr_Occurred())
         throw py::error_already_set();
-    const float f = static_cast<float>(x);
-    if(std::isinf(f) && !std::isinf(x))
-    {
-        PyErr_SetString(PyExc_OverflowError, "float too large to pack with f format");
-        throw py::error_already_set();
-    }
+    overflows = std::isinf(static_cast<float>(x)) && !std::isinf(x);
     return x;
 }
+
 
 /* The UTF-8 bytes of a str (a subclass is read by value). */
 std::string read_str(const char* key, py::handle v, const char* expected)
@@ -125,6 +123,7 @@ struct Spec
     std::string dtype;
     std::string rope_layout;
     std::string name;
+    bool eps_overflows = false;
 
     explicit Spec(const py::dict& d)
     {
@@ -151,7 +150,7 @@ struct Spec
             spec.dtype = dtype.c_str();
         }
         if(auto v = get("eps"))
-            spec.eps = read_eps(v);
+            spec.eps = read_eps(v, eps_overflows);
         if(auto v = get("rope_layout"))
         {
             rope_layout = read_str("rope_layout", v, "a str");
@@ -202,13 +201,19 @@ auto with_kernel(const py::dict& d, const std::string& arch, const char* fn, Con
             throw py::value_error(err ? err : "invalid spec");
         throw std::runtime_error(std::string(fn) + " build failed: " + (err ? err : "unknown"));
     }
-    return consume(k);
+    return consume(k, s);
 }
 
 std::string lower_llvm(const py::dict& d, const std::string& arch)
 {
     const char* fn = "rocke_engine.qwen3_qk_norm_rope_lower_llvm";
-    return with_kernel(d, arch, fn, [&](rocke_kernel_def_t* k) {
+    return with_kernel(d, arch, fn, [&](rocke_kernel_def_t* k, const Spec& s) {
+        if(s.eps_overflows)
+        {
+            /* Python lowers the f32 constant with struct.pack("f", eps). */
+            PyErr_SetString(PyExc_OverflowError, "float too large to pack with f format");
+            throw py::error_already_set();
+        }
         char* ll = nullptr;
         char err[ROCKE_ERR_MSG_CAP] = {};
         const auto status = rocke_lower_kernel_to_llvm_ex(
@@ -220,14 +225,17 @@ std::string lower_llvm(const py::dict& d, const std::string& arch)
 std::string serialize_ir(const py::dict& d, const std::string& arch)
 {
     const char* fn = "rocke_engine.qwen3_qk_norm_rope_serialize_ir";
-    return with_kernel(
-        d, arch, fn, [&](rocke_kernel_def_t* k) { return rocke_bind::serialize_kernel(k, fn); });
+    return with_kernel(d, arch, fn, [&](rocke_kernel_def_t* k, const Spec&) {
+        return rocke_bind::serialize_kernel(k, fn);
+    });
 }
 
 std::vector<std::string> verify(const py::dict& d, const std::string& arch)
 {
-    return with_kernel(
-        d, arch, "rocke_engine.qwen3_qk_norm_rope_verify", rocke_bind::verify_kernel);
+    return with_kernel(d,
+                       arch,
+                       "rocke_engine.qwen3_qk_norm_rope_verify",
+                       [](rocke_kernel_def_t* k, const Spec&) { return rocke_bind::verify_kernel(k); });
 }
 
 } // namespace
