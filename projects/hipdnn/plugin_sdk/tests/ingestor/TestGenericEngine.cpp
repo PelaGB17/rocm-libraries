@@ -5,8 +5,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <cstdint>
-#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -158,42 +156,6 @@ TEST(TestIngestorGenericEngine, GetDetailsReportsTheEnginesKnobs)
     EXPECT_EQ(knobs[0]->description(), "Enable benchmarking");
     EXPECT_EQ(knobs[1]->knobId(), "block_size");
     EXPECT_EQ(knobs[2]->knobId(), "dtype");
-}
-
-TEST(TestIngestorGenericEngine, GetDetailsAdvertisesWorkspaceLimitKnobWhenEnabled)
-{
-    const ScopedTestSymbols symbols;
-    const StubDeviceResolver resolver;
-    auto descriptor = makeEngineWithKnobs({BLOCK_SIZE});
-    descriptor.advertiseWorkspaceLimit = true;
-    const StubEngine engine(std::move(descriptor), makeStubStateManager(), resolver);
-
-    StubHandle handle;
-    const TestGraph graph(makeGraphId(0x63));
-    hipdnnPluginConstData_t details{};
-
-    engine.getDetails(handle, graph, details);
-
-    ASSERT_NE(details.ptr, nullptr);
-    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::EngineDetailsWrapper wrapper(details.ptr,
-                                                                                     details.size);
-    ASSERT_TRUE(wrapper.isValid());
-    ASSERT_EQ(wrapper.knobCount(), 3U);
-    const auto& knobs = wrapper.knobWrappers();
-    EXPECT_EQ(knobs[0]->knobId(), hipdnn_plugin_sdk::BENCHMARKING_KNOB_NAME);
-    EXPECT_EQ(knobs[1]->knobId(), hipdnn_plugin_sdk::WORKSPACE_SIZE_LIMIT_KNOB_NAME);
-    EXPECT_EQ(knobs[1]->description(), "Workspace size limit in bytes");
-    EXPECT_EQ(knobs[1]->defaultValueType(),
-              hipdnn_flatbuffers_sdk::data_objects::KnobValue::IntValue);
-    const auto& defaultValue
-        = knobs[1]->defaultValueAs<hipdnn_flatbuffers_sdk::data_objects::IntValue>();
-    EXPECT_EQ(defaultValue.value(), INT64_MAX);
-    const auto& constraint
-        = knobs[1]->constraintAs<hipdnn_flatbuffers_sdk::data_objects::IntConstraint>();
-    EXPECT_EQ(constraint.min_value(), 0);
-    EXPECT_EQ(constraint.max_value(), INT64_MAX);
-    EXPECT_EQ(constraint.step(), 1);
-    EXPECT_EQ(knobs[2]->knobId(), BLOCK_SIZE);
 }
 
 /// Absent numerical_notes stays absent in the buffer (the backend reads that as unknown);

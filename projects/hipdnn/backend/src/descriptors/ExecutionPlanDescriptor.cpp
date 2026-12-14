@@ -92,10 +92,7 @@ void ExecutionPlanDescriptor::finalize()
     const auto graph = engine->getGraph();
     auto handle = graph->getHandle();
     const auto pluginResourceManager = handle->getPluginResourceManager();
-    auto limitedConfig
-        = _workspaceLimit ? _engineConfig->withWorkspaceLimit(*_workspaceLimit) : nullptr;
-    const auto engineConfigPluginData
-        = (limitedConfig ? *limitedConfig : *_engineConfig).getSerializedEngineConfig();
+    const auto engineConfigPluginData = _engineConfig->getSerializedEngineConfig();
     _pluginResourceManager = pluginResourceManager;
     _engineId = engineId;
     auto tensorIdentities = collectTensorIdentities(*graph);
@@ -116,10 +113,6 @@ void ExecutionPlanDescriptor::finalize()
                 "ExecutionPlanDescriptor::finalize() failed: Invalid workspace size.");
 
     recordDevice(*handle);
-    if(limitedConfig)
-    {
-        _engineConfig = std::move(limitedConfig);
-    }
 
     HipdnnBackendDescriptorImpl<ExecutionPlanDescriptor>::finalize();
 }
@@ -221,19 +214,6 @@ void ExecutionPlanDescriptor::setAttribute(hipdnnBackendAttributeName_t attribut
     case HIPDNN_ATTR_EXECUTION_PLAN_ENGINE_CONFIG:
         setEngineConfig(attributeType, elementCount, arrayOfElements);
         break;
-    case HIPDNN_ATTR_EXECUTION_PLAN_WORKSPACE_LIMIT_EXT:
-    {
-        int64_t limit = 0;
-        setScalar(limit,
-                  HIPDNN_TYPE_INT64,
-                  attributeType,
-                  elementCount,
-                  arrayOfElements,
-                  "ExecutionPlanDescriptor failed to set workspace limit");
-        THROW_IF_LT(limit, 0, HIPDNN_STATUS_BAD_PARAM, "Workspace limit must be nonnegative.");
-        _workspaceLimit = limit;
-        break;
-    }
     case HIPDNN_ATTR_EXECUTION_PLAN_WORKSPACE_SIZE:
     case HIPDNN_ATTR_EXECUTION_PLAN_COMPUTED_INTERMEDIATE_UIDS:
     case HIPDNN_ATTR_EXECUTION_PLAN_RUN_ONLY_INTERMEDIATE_UIDS:
