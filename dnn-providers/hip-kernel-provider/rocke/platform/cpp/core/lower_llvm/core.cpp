@@ -2069,7 +2069,20 @@ void rocke_ll_finalize(rocke_lower_t* L, rocke_strbuf_t* out)
     /* smem pool: a single unified addrspace(3) global backing all smem allocations.
      * The pool alignment bounds every segment alignment (an access claims at
      * most the pool alignment; see rocke_ll_lds_access_align). */
-    if(L->smem_globals.len > 0 && L->smem_pool_name && L->smem_pool_size > 0)
+    /* Python emits the pool global when _smem_globals is non-empty, and it clears
+     * that list only when every allocation is dead. A pool of used allocations
+     * that are all zero bytes (a block_size 0 sampler) is therefore emitted as
+     * `[0 x i8]`, so the gate is "some allocation is used", not size > 0. */
+    bool pool_has_used_alloc = false;
+    for(size_t i = 0; i < L->smem_sizes.len; i++)
+    {
+        if(L->smem_sizes.data[i] >= 0)
+        {
+            pool_has_used_alloc = true;
+            break;
+        }
+    }
+    if(L->smem_globals.len > 0 && L->smem_pool_name && pool_has_used_alloc)
     {
         rocke_strbuf_appendf(out,
                              "%s = internal unnamed_addr addrspace(3) "

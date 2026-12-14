@@ -93,6 +93,17 @@ def _spec(idx: int) -> Qwen3GreedySamplerSpec:
     raise SystemExit(f"unknown config index {idx}")
 
 
+# Configs the validator must reject, with a regex the refusal text must match
+# on both engines (run_diff reads this table with ast). Python raises these
+# from the spec constructor; the C emitter prints "builder error: <reason>".
+_EXPECTED_REJECTIONS = {
+    14: r"logits_dtype must be f32/bf16/fp16",
+    15: r"block_size must be a power of two",
+    17: r"block_size must be a power of two",
+    18: r"logits_dtype must be f32/bf16/fp16",
+}
+
+
 def _build(spec, arch="gfx1250"):
     return build_qwen3_greedy_sampler(spec, arch=arch)
 
