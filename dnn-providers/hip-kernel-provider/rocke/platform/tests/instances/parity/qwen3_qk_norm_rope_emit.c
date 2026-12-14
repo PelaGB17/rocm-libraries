@@ -40,12 +40,23 @@ static int make_spec(long idx, rocke_qwen3_qk_norm_rope_spec_t* spec, const char
 
     switch(idx)
     {
-    case 0: break;
-    case 1: spec->num_heads = 4; break;
-    case 2: spec->num_heads = 1; break;
-    case 3: spec->dtype = "fp16"; break;
-    case 4: spec->dtype = "f16"; break;
-    case 5: spec->rope_layout = "interleaved"; break;
+    case 0:
+        break;
+    case 1:
+        spec->num_heads = 4;
+        break;
+    case 2:
+        spec->num_heads = 1;
+        break;
+    case 3:
+        spec->dtype = "fp16";
+        break;
+    case 4:
+        spec->dtype = "f16";
+        break;
+    case 5:
+        spec->rope_layout = "interleaved";
+        break;
     case 6:
         spec->num_heads = 8;
         spec->head_dim = 2;
@@ -54,17 +65,37 @@ static int make_spec(long idx, rocke_qwen3_qk_norm_rope_spec_t* spec, const char
         spec->num_heads = 8;
         spec->head_dim = 32;
         break;
-    case 8: spec->head_dim = 128; break;
-    case 9: spec->eps = 1e-5; break;
-    case 10: spec->eps = 0.0; break;
-    case 11: spec->block_size = 1; break;
-    case 12: spec->block_size = 32; break;
-    case 13: spec->block_size = 128; break;
-    case 14: spec->block_size = 256; break;
-    case 15: spec->block_size = 1024; break;
-    case 16: spec->name = "rocke_qwen3_custom_qk"; break;
+    case 8:
+        spec->head_dim = 128;
+        break;
+    case 9:
+        spec->eps = 1e-5;
+        break;
+    case 10:
+        spec->eps = 0.0;
+        break;
+    case 11:
+        spec->block_size = 1;
+        break;
+    case 12:
+        spec->block_size = 32;
+        break;
+    case 13:
+        spec->block_size = 128;
+        break;
+    case 14:
+        spec->block_size = 256;
+        break;
+    case 15:
+        spec->block_size = 1024;
+        break;
+    case 16:
+        spec->name = "rocke_qwen3_custom_qk";
+        break;
     /* A control character in the name builds fine in Python. */
-    case 17: spec->name = "rocke_qk\nx"; break;
+    case 17:
+        spec->name = "rocke_qk\nx";
+        break;
     case 18:
         spec->num_heads = 4;
         spec->head_dim = 128;
@@ -90,7 +121,9 @@ static int make_spec(long idx, rocke_qwen3_qk_norm_rope_spec_t* spec, const char
         spec->dtype = "fp16";
         spec->block_size = 96;
         break;
-    case 22: *arch = "gfx950"; break;
+    case 22:
+        *arch = "gfx950";
+        break;
     case 23:
         spec->num_heads = 4;
         spec->dtype = "fp16";
@@ -98,24 +131,49 @@ static int make_spec(long idx, rocke_qwen3_qk_norm_rope_spec_t* spec, const char
         *arch = "gfx942";
         break;
     /* ---- Refusals ---- */
-    case 24: spec->dtype = "f32"; break;
-    case 25: spec->dtype = "fp16\n"; break;
-    case 26: spec->head_dim = 0; break;
-    case 27: spec->head_dim = -64; break;
-    case 28: spec->head_dim = 63; break;
-    case 29: spec->num_heads = 0; break;
-    case 30: spec->num_heads = -4; break;
-    case 31: spec->rope_layout = "neox"; break;
-    case 32: spec->rope_layout = "half\n"; break;
-    case 33: spec->dtype = ""; break;
-    case 34: spec->dtype = "BF16"; break;
-    case 35: *arch = "gfx000"; break;
+    case 24:
+        spec->dtype = "f32";
+        break;
+    case 25:
+        spec->dtype = "fp16\n";
+        break;
+    case 26:
+        spec->head_dim = 0;
+        break;
+    case 27:
+        spec->head_dim = -64;
+        break;
+    case 28:
+        spec->head_dim = 63;
+        break;
+    case 29:
+        spec->num_heads = 0;
+        break;
+    case 30:
+        spec->num_heads = -4;
+        break;
+    case 31:
+        spec->rope_layout = "neox";
+        break;
+    case 32:
+        spec->rope_layout = "half\n";
+        break;
+    case 33:
+        spec->dtype = "";
+        break;
+    case 34:
+        spec->dtype = "BF16";
+        break;
+    case 35:
+        *arch = "gfx000";
+        break;
     case 36:
         spec->num_heads = 4;
         spec->dtype = "fp16";
         *arch = "";
         break;
-    default: return -1;
+    default:
+        return -1;
     }
     return 0;
 }

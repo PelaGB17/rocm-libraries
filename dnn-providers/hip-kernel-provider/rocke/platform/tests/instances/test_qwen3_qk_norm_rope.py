@@ -105,7 +105,9 @@ def test_control_character_name_builds_with_the_newline_in_the_symbol():
 def test_block_size_is_not_validated():
     # No block_size check exists: zero and negative values build.
     for bs in (0, -1):
-        kernel = build_qwen3_qk_norm_rope(Qwen3QkNormRopeSpec(num_heads=4, block_size=bs))
+        kernel = build_qwen3_qk_norm_rope(
+            Qwen3QkNormRopeSpec(num_heads=4, block_size=bs)
+        )
         assert kernel.attrs["max_workgroup_size"] == bs
 
 

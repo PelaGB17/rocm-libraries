@@ -176,6 +176,9 @@
       ],
       "Linux gfx942 CI test job run in emulation at 351520328fe, 2026-12-14, the four standard shards": [
         "rocke_pytest_other"
+      ],
+      "Linux x64 host CTest (GCC 13.3), unsharded qwen3_qk_norm_rope safety test, local run, 2026-12-14": [
+        "rocke_qwen3_qk_norm_rope_safety"
       ]
     },
     "seconds": {
@@ -296,6 +299,7 @@
       "rocke_pytest_runtime_tools": 16.82,
       "rocke_python_import_smoke": 0.67,
       "rocke_qk_scale_spec_validate": 0.0,
+      "rocke_qwen3_qk_norm_rope_safety": 0.01,
       "rocke_reference_common_pytest": 12.47,
       "rocke_scf_for_lowering_restores_names": 0.0,
       "rocke_scf_for_name_reuse": 0.0,
@@ -1086,7 +1090,8 @@
       "Windows x64 host C++ safety tests (estimated from rocke_gfx950_attention_dense_builder_host), 2026-12-09": [
         "rocke_gfx942_kda_chunkwise_safety",
         "rocke_gfx950_gdn_decode_safety",
-        "rocke_gfx950_kda_chunkwise_safety"
+        "rocke_gfx950_kda_chunkwise_safety",
+        "rocke_qwen3_qk_norm_rope_safety"
       ]
     },
     "seconds": {
@@ -1182,6 +1187,7 @@
       "rocke_pytest_runtime_tools": 155.48,
       "rocke_python_import_smoke": 1.31,
       "rocke_qk_scale_spec_validate": 0.09,
+      "rocke_qwen3_qk_norm_rope_safety": 0.15,
       "rocke_reference_common_pytest": 21.42,
       "rocke_scf_for_lowering_restores_names": 0.11,
       "rocke_scf_for_name_reuse": 0.09,

@@ -31,8 +31,10 @@
  *                             integral float or an int beyond 32 bits);
  *   eps                       a float or an int (a bool is an int; the
  *                             constant is read as the double Python reads).
- *                             A value that does not fit a binary32 is
- *                             Python's OverflowError, with its text;
+ *                             A value that does not fit a binary32 builds
+ *                             and serializes, and raises Python's
+ *                             OverflowError (its text) when lowered; an int
+ *                             beyond a double raises it at the build;
  *   dtype, rope_layout        a str; one holding a NUL can equal none of the
  *                             accepted names, so it is the Python's
  *                             ValueError;
@@ -102,7 +104,6 @@ double read_eps(py::handle v, bool& overflows)
     overflows = std::isinf(static_cast<float>(x)) && !std::isinf(x);
     return x;
 }
-
 
 /* The UTF-8 bytes of a str (a subclass is read by value). */
 std::string read_str(const char* key, py::handle v, const char* expected)
@@ -232,10 +233,10 @@ std::string serialize_ir(const py::dict& d, const std::string& arch)
 
 std::vector<std::string> verify(const py::dict& d, const std::string& arch)
 {
-    return with_kernel(d,
-                       arch,
-                       "rocke_engine.qwen3_qk_norm_rope_verify",
-                       [](rocke_kernel_def_t* k, const Spec&) { return rocke_bind::verify_kernel(k); });
+    return with_kernel(
+        d, arch, "rocke_engine.qwen3_qk_norm_rope_verify", [](rocke_kernel_def_t* k, const Spec&) {
+            return rocke_bind::verify_kernel(k);
+        });
 }
 
 } // namespace

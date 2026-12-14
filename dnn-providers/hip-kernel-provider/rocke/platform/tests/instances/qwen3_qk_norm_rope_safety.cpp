@@ -164,8 +164,7 @@ bool test_defaults()
     ok &= check(s.dtype != nullptr && std::strcmp(s.dtype, "bf16") == 0, "default dtype");
     ok &= check(s.rope_layout != nullptr && std::strcmp(s.rope_layout, "half") == 0,
                 "default rope_layout");
-    ok &= check(s.name != nullptr
-                    && std::strcmp(s.name, "rocke_gfx1250_qwen3_qk_norm_rope") == 0,
+    ok &= check(s.name != nullptr && std::strcmp(s.name, "rocke_gfx1250_qwen3_qk_norm_rope") == 0,
                 "default name");
     char reason[256] = {};
     // num_heads has no Python default: the C default (0) is a refusal.

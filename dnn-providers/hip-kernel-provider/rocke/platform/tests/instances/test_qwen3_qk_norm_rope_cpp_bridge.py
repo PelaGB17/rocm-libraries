@@ -104,9 +104,7 @@ from rocke.instances.gfx1250.qwen3_qk_norm_rope_bridge import (
 
 # pytest.ini uses --import-mode=importlib, which does not put the parity
 # directory on sys.path (the emitter imports its sibling _emit_common).
-sys.path.insert(
-    0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "parity")
-)
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "parity"))
 from qwen3_qk_norm_rope_emit import _spec as _parity_spec  # noqa: E402
 
 _REQUIRED_SYMBOLS = (
@@ -176,11 +174,7 @@ def _same_error(a, b):
 
 def _fields(**kwargs):
     base = dict(num_heads=4, head_dim=8)
-    return (
-        dataclasses.asdict(Qwen3QkNormRopeSpec(**base))
-        | dict(num_heads=4)
-        | kwargs
-    )
+    return dataclasses.asdict(Qwen3QkNormRopeSpec(**base)) | dict(num_heads=4) | kwargs
 
 
 def test_required_binding_symbols_present():
@@ -289,9 +283,7 @@ def test_refusals_identical(index):
 
 def test_unknown_arch_reason_is_carried_whole():
     """The reason is longer than the builder's 255-char error record."""
-    expected = _python_error(
-        lambda: build_qwen3_qk_norm_rope(_spec(), arch="gfx000")
-    )
+    expected = _python_error(lambda: build_qwen3_qk_norm_rope(_spec(), arch="gfx000"))
     assert len(str(expected)) > 255
     got = _python_error(
         lambda: native.qwen3_qk_norm_rope_serialize_ir(
@@ -299,7 +291,7 @@ def test_unknown_arch_reason_is_carried_whole():
         )
     )
     _same_error(got, expected)
-    assert str(got).endswith("Add a row to arch_specs.json.\"")
+    assert str(got).endswith('Add a row to arch_specs.json."')
     # ... and through the routed entry under both backends.
     for mode in ("cpp", "both"):
         _same_error(
@@ -590,9 +582,7 @@ def test_post_init_refusals_have_the_same_text_natively(kwargs):
     expected = _python_error(lambda: _spec(**kwargs))
     assert isinstance(expected, ValueError)
     fields = _fields(**kwargs)
-    non_str = [
-        k for k in ("dtype", "rope_layout") if k in kwargs and kwargs[k] is None
-    ]
+    non_str = [k for k in ("dtype", "rope_layout") if k in kwargs and kwargs[k] is None]
     bool_int = [k for k in ("head_dim",) if kwargs.get(k) is True]
     if non_str:
         # A non-str string field is the same ValueError in Python and a
@@ -605,7 +595,9 @@ def test_post_init_refusals_have_the_same_text_natively(kwargs):
             native.qwen3_qk_norm_rope_serialize_ir(fields, "gfx1250")
         return
     _same_error(
-        _python_error(lambda: native.qwen3_qk_norm_rope_serialize_ir(fields, "gfx1250")),
+        _python_error(
+            lambda: native.qwen3_qk_norm_rope_serialize_ir(fields, "gfx1250")
+        ),
         expected,
     )
 
@@ -646,9 +638,9 @@ def test_eps_beyond_binary32_builds_and_serializes_but_fails_to_lower(eps):
     OverflowError. The binding does the same."""
     spec = _spec(eps=eps)
     fields = qwen3_qk_norm_rope_spec_to_dict(spec)
-    assert native.qwen3_qk_norm_rope_serialize_ir(fields, "gfx1250") == _python_serialized(
-        spec, "gfx1250"
-    )
+    assert native.qwen3_qk_norm_rope_serialize_ir(
+        fields, "gfx1250"
+    ) == _python_serialized(spec, "gfx1250")
     assert native.qwen3_qk_norm_rope_verify(fields, "gfx1250") == [
         str(d) for d in verify(build_qwen3_qk_norm_rope(spec))
     ]
@@ -681,7 +673,9 @@ def test_eps_beyond_a_double_is_the_int_conversion_error(entry):
 
 def test_binding_takes_absent_fields_from_the_python_defaults():
     expected = _python_serialized(Qwen3QkNormRopeSpec(num_heads=4), "gfx1250")
-    assert native.qwen3_qk_norm_rope_serialize_ir({"num_heads": 4}, "gfx1250") == expected
+    assert (
+        native.qwen3_qk_norm_rope_serialize_ir({"num_heads": 4}, "gfx1250") == expected
+    )
     spec = Qwen3QkNormRopeSpec(num_heads=4, head_dim=32)
     assert native.qwen3_qk_norm_rope_serialize_ir(
         {"num_heads": 4, "head_dim": 32}, "gfx1250"
