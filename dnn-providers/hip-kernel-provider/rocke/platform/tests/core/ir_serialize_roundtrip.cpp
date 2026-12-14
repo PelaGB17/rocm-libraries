@@ -334,6 +334,60 @@ static int check_kernel_name(const char* name, const char* want_line)
     return rc;
 }
 
+/* Documents are independent: the version a parse reads comes from that
+ * document's header alone. A v1 document whose string holds `\r` reads the
+ * letter r (v1 has no \r escape); a v2 document with a quoted name and a string
+ * holding `\r` reads a carriage return; in every order, many times over. */
+static int check_alt_doc(bool v2)
+{
+    static const char* const tail
+        = "\n  params {\n  }\n  region @entry {\n    cf.return (  )\n  }\n}\n";
+    char doc[512];
+    if(v2)
+        snprintf(doc,
+                 sizeof doc,
+                 "ckdsl.ir v2\nkernel @\"a\\rb\\nc\" {\n  attrs { note = s:\"p\\rq\" }%s",
+                 tail);
+    else
+        snprintf(doc,
+                 sizeof doc,
+                 "ckdsl.ir v1\nkernel @plain {\n  attrs { note = s:\"x\\ray\" }%s",
+                 tail);
+    rocke_ir_builder_t b;
+    rocke_kernel_def_t* k = NULL;
+    int rc = 1;
+    if(rocke_ir_builder_init(&b, "x") == ROCKE_OK)
+    {
+        if(rocke_ir_parse(doc, &b, &k) == ROCKE_OK && k && k->name)
+        {
+            const rocke_attr_value_t* note = rocke_attr_get(&k->attrs, "note");
+            const char* want_name = v2 ? "a\rb\nc" : "plain";
+            const char* want_note = v2 ? "p\rq" : "xray";
+            if(strcmp(k->name, want_name) == 0 && note && note->u.s
+               && strcmp(note->u.s, want_note) == 0)
+                rc = 0;
+        }
+        rocke_ir_builder_free(&b);
+    }
+    if(rc)
+        fprintf(stderr, "FAIL alternating documents: %s document read wrongly\n", v2 ? "v2" : "v1");
+    return rc;
+}
+
+static int run_alternating_versions(void)
+{
+    static const bool orders[4][4] = {{false, true, false, true},
+                                      {true, false, true, false},
+                                      {false, false, true, true},
+                                      {true, true, false, false}};
+    int rc = 0;
+    for(int rep = 0; rep < 50; ++rep)
+        for(const auto& order : orders)
+            for(bool v2 : order)
+                rc |= check_alt_doc(v2);
+    return rc;
+}
+
 /* Versions: an ordinary document is v1 byte for byte; a v1 reader rules apply to
  * a v1 header (the quoted form is the bare text); an unknown version is refused. */
 static int run_versions(void)
@@ -387,6 +441,7 @@ static int run_versions(void)
             rocke_ir_builder_free(&b);
         }
     }
+    rc |= run_alternating_versions();
     return rc;
 }
 

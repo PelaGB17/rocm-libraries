@@ -144,3 +144,93 @@ def test_a_quoted_kernel_name_is_not_read_under_v1():
 def test_an_unknown_version_is_refused(version):
     with pytest.raises(ValueError, match="version|header"):
         parse(_text("k").replace("ckdsl.ir v1", f"ckdsl.ir {version}".rstrip()))
+
+
+# ---- the version a parse reads comes from that document alone -----------------
+
+
+def _v1_doc():
+    b = IRBuilder("plain_v1")
+    b.ret()
+    b.kernel.attrs["note"] = "xay"
+    return serialize(b.kernel).replace(
+        's:"xay"', 's:"x\\ray"'
+    )  # a v1 `\r`: the letter r
+
+
+def _v2_doc():
+    b = IRBuilder("a\rb\nc")  # a quoted name with a CR: v2
+    b.ret()
+    b.kernel.attrs["note"] = "p\rq"
+    return serialize(b.kernel)
+
+
+def _check(doc, expect_v2):
+    kernel = parse(doc)
+    if expect_v2:
+        assert kernel.name == "a\rb\nc"
+        assert kernel.attrs["note"] == "p\rq"
+    else:
+        assert kernel.name == "plain_v1"
+        assert kernel.attrs["note"] == "xray"
+
+
+def test_documents_are_independent_in_either_order():
+    v1, v2 = _v1_doc(), _v2_doc()
+    assert v1.startswith("ckdsl.ir v1\n") and v2.startswith("ckdsl.ir v2\n")
+    for order in (
+        (v1, v2, v1, v2),
+        (v2, v1, v2, v1),
+        (v1, v1, v2, v2),
+        (v2, v2, v1, v1),
+    ):
+        for doc in order:
+            _check(doc, doc is v2)
+
+
+def test_many_documents_in_one_process():
+    v1, v2 = _v1_doc(), _v2_doc()
+    for i in range(500):
+        _check(v1 if i % 3 else v2, (i % 3) == 0)
+
+
+def test_a_failed_parse_leaves_no_state_behind():
+    v1, v2 = _v1_doc(), _v2_doc()
+    with pytest.raises(ValueError):
+        parse(v2.replace("ckdsl.ir v2", "ckdsl.ir v9"))
+    _check(v1, False)
+    with pytest.raises(ValueError):
+        parse(v1[: len(v1) // 2])  # truncated
+    _check(v2, True)
+
+
+def test_threads_parse_v1_and_v2_concurrently():
+    import threading
+
+    v1, v2 = _v1_doc(), _v2_doc()
+    errors = []
+
+    def work(use_v2):
+        try:
+            for _ in range(300):
+                _check(v2 if use_v2 else v1, use_v2)
+        except Exception as exc:  # noqa: BLE001 - reported below
+            errors.append(exc)
+
+    threads = [threading.Thread(target=work, args=(i % 2 == 0,)) for i in range(8)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+    assert not errors, errors[:1]
+
+
+def test_serialize_state_does_not_leak_between_documents():
+    plain = IRBuilder("p")
+    plain.ret()
+    cr = IRBuilder("p")
+    cr.ret()
+    cr.kernel.attrs["note"] = "a\rb"
+    for _ in range(3):
+        assert serialize(cr.kernel).startswith("ckdsl.ir v2\n")
+        assert serialize(plain.kernel).startswith("ckdsl.ir v1\n")
