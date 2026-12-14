@@ -279,7 +279,7 @@ rocke_status_t rocke_gemm_universal_kernel_name(const rocke_gemm_universal_spec_
     const char* parts[5];
     char part_abeb[32];
     char part_tdm[32];
-    char part_c[32];
+    std::string part_c;
     const char* flag_names[15];
     int flag_on[15];
     const rocke_gemm_tile_spec_t* t;
@@ -346,8 +346,8 @@ rocke_status_t rocke_gemm_universal_kernel_name(const rocke_gemm_universal_spec_
     flag_names[13] = "erf";
     /* Python flag key f"c{dtype_c}": the C dtype, named only when it differs
      * from A's (the fp8/bf8 path), so every other kernel keeps its name. */
-    snprintf(part_c, sizeof(part_c), "c%s", spec->data.dtype_c ? spec->data.dtype_c : "");
-    flag_names[14] = part_c;
+    part_c = std::string("c") + (spec->data.dtype_c ? spec->data.dtype_c : "");
+    flag_names[14] = part_c.c_str();
 
     flag_on[0] = (tr->pad_m || tr->pad_n || tr->pad_k) ? 1 : 0;
     flag_on[1] = tr->persistent ? 1 : 0;
