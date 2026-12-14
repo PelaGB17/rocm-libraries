@@ -10,12 +10,12 @@ from functools import singledispatch
 from typing import Dict, List, NamedTuple, Optional, Tuple, Type
 from .LogicalScheduler import (
       LogicalScheduler, SchedulerConfig as MFMASchedulerConfig,
-      ReadGranularity, GRPlacementStrategy, HalfDisjointPlanRefused)
+      ReadGranularity, PlaneReadGranularity, GRPlacementStrategy, HalfDisjointPlanRefused)
 
 from ...Common import printWarning, roundUp, print2, DebugConfig, DataDirection, \
   INDEX_CHARS, IsaVersion, ceilDivide, plsinBlockSchedTile, isMxf4SubtilePath
 from ...Common.MxScaleLayout import splatFirst
-from ...Common.Utilities import isSubtileC0C1Tensor
+from ...Common.Utilities import TILE16_BYTES, isSubtileC0C1Tensor
 
 
 from rocisa.code import Module, TextBlock, StructuredModule, KernelBody, Label
@@ -65,6 +65,8 @@ from rocisa.instruction import (
 from rocisa.label import LabelManager
 from rocisa.register import RegisterPool
 
+from .SubtileFp6Pipeline import usesKRing, usesLinePlanes
+from .SubtileFp6Planes import K_RING_SLOTS, LINE_BYTES, MFMA_ROWS, READ_BYTES, lrAddressGroups, planeKRange
 from .SubtileGeometry import (
   RegList,
   LoadShape,
@@ -699,6 +701,9 @@ class TileInfo:
     # that sizes or addresses LDS uses bpe.  They differ only for fp6.
     self.globalBpe = getattr(geometry, "globalBpe", geometry.bpe)
     self.isFp6 = self.globalBpe != geometry.bpe
+    self.isLinePlanes = False  # set by _initLdsImage
+    self.kRingSlots = 0        # set by _initLdsImage
+    self.kRingSlotBytes = 0    # LDS bytes between ring slots
     self.grLoadsPerAtom = None # buffer_loads per scheduler GR atom when not 1/loadRatioGR
     self.fp6Paired = False     # set by _initLdsImage
     self.grAddrVgpr = None     # per-load GR address VGPR (SubtileGREmit)
@@ -708,7 +713,7 @@ class TileInfo:
       if self.depthU is not None:
         self.depthUGlobalBytes = int(self.depthU * self.globalBpe)
         self.loopDepthUGlobalBytes = int(self.loopDepthU * self.globalBpe)
-        self._initLdsImage()
+        self._initLdsImage(kernel)
     elif isinstance(geometry, MXScaleTilePair):
       self.loadWidthGR = geometry.gr.loadWidth
       self.loadWidthLR = geometry.lr.loadWidth
@@ -751,7 +756,7 @@ class TileInfo:
 
   # --- Consistency validation ---
 
-  def _initLdsImage(self):
+  def _initLdsImage(self, kernel):
     """Byte layout of this operand's LDS image.
 
     Load and partition math is done in the bpe footprint (subtileSize,
@@ -765,16 +770,45 @@ class TileInfo:
     self.ldsSubtileSize = int(self.subtileSize * packing)
     self.ldsRowBytes = int(self.subIterKBytes * packing)
     self.ldsLoadBackoff = int(self.waveSize * self.loadWidthGR * (1 - packing))
-    if self.isFp6 and not self.isC0C1:
+    # Canonical fp6 with whole lines per row's DepthU: line planes instead
+    # (SubtileFp6Planes).  A K window there is a plane, and a tile's LDS is
+    # its 16 rows of 128 B in each plane.
+    self.isLinePlanes = usesLinePlanes(self.isFp6, self.isC0C1, self.depthUGlobalBytes)
+    if self.isLinePlanes:
+      self.numLinePlanes = self.depthUGlobalBytes // LINE_BYTES
+      self.linePlaneKRanges = [planeKRange(p) for p in range(self.numLinePlanes)]
+      self.ldsRowBytes = LINE_BYTES
+      self.ldsSubtileSize = MFMA_ROWS * LINE_BYTES
+      self.ldsLoadBackoff = 0
+      self.linePlaneBytes = int(self.globalSubtileGrid[0]) * self.ldsSubtileSize
+      numKSteps = int(self.localSubtileGrid[1])
+      # A read adds its tile's offset to the group's immediate, all within
+      # the 16-bit ds_read offset.
+      maxTileOffset = (int(self.localSubtileGrid[0]) - 1) * self.ldsSubtileSize
+      self.linePlaneLRReps, self.linePlaneLRMap = lrAddressGroups(
+          numKSteps, self.linePlaneBytes, self.waveSize,
+          maxImmediate=0xffff - maxTileOffset - READ_BYTES)
+      self.numLRPerSubtile = len(self.linePlaneLRReps)
+      self.numGRTotal = int(self.localSubtileGrid[0] * self.numLinePlanes / self.loadRatioGR)
+    elif usesKRing(self.isFp6, self.isLinePlanes, kernel.get("PrefetchGlobalRead"),
+                   int(self.localSubtileGrid[1]), self.depthUGlobalBytes):
+      # The other fp6 operand of a line-plane kernel: a ring of K-step slots
+      # in LDS, K step k in slot k % kRingSlots, each refilled kRingSlots K
+      # steps ahead of its read.
+      self.kRingSlots = K_RING_SLOTS
+      self.kRingSlotBytes = int(self.globalSubtileGrid[0]) * self.ldsSubtileSize
+    if self.isFp6 and not self.isLinePlanes:
       self._initFp6Pairs()
 
   def _initFp6Pairs(self):
     """An fp6 K step is filled in 1 KB chunks, one load each with no overlap:
-    two 1536 B tiles are 3 chunks.  The tiles keep their packed rows, so the K
-    step is its tiles' images in turn.  Chunk c goes to c KB of the K step's
-    slot, and in round i wave w copies chunk fp6PairedRoundStart(i) + w
-    (SubtileGREmit).  A last round that is not every wave's starts early and
-    repeats chunks of the round before, so the slot is just its chunks.
+    two 1536 B tiles are 3 chunks.  Pre-shuffled, a pair of tiles is its two
+    c0 planes then the two c1 planes side by side; canonical, the tiles keep
+    their packed rows, so the K step is its tiles' images in turn.  Chunk c
+    goes to c KB of the K step's slot, and in round i wave w copies chunk
+    fp6PairedRoundStart(i) + w (SubtileGREmit).  A last round that is not
+    every wave's starts early and repeats chunks of the round before, so the
+    slot is just its chunks.
 
     Pairs need single-tile subtiles and an even tile count per wave, so a
     wave's reads start on a pair; otherwise each tile is two overlapping loads
@@ -788,16 +822,18 @@ class TileInfo:
       return
     chunks = tiles // 2 * 3
     loadsPerKStep = -(-chunks // self.numWaves)
-    # Tiles pair only where that saves a wave loads.
-    if loadsPerKStep * int(self.localSubtileGrid[1]) >= self.numGRTotal:
+    # Canonical tiles pair only where that saves a wave loads.
+    if not self.isC0C1 and loadsPerKStep * int(self.localSubtileGrid[1]) >= self.numGRTotal:
       return
     self.fp6Paired = True
     # Global bytes between a tile's K steps.
-    self.fp6KStepBytes = int(self.mmaTileShape[1] * self.globalBpe)
+    self.fp6KStepBytes = TILE16_BYTES if self.isC0C1 else int(self.mmaTileShape[1] * self.globalBpe)
     self.fp6PairedChunks = chunks
     self.grLoadsPerAtom = loadsPerKStep
     self.numGRTotal = self.grLoadsPerAtom * int(self.localSubtileGrid[1])
     self.fp6PairedSlotBytes = max(self.fp6PairedChunks, self.numWaves) * loadBytes
+    if self.kRingSlots:
+      self.kRingSlotBytes = self.fp6PairedSlotBytes
 
   def fp6PairedRoundStart(self, i):
     """First chunk of a paired K step's load round i, wave w copying chunk
@@ -805,7 +841,12 @@ class TileInfo:
     return min(self.numWaves * i, max(self.fp6PairedChunks - self.numWaves, 0))
 
   def ldsSubtileOffset(self, sId0, sId1):
-    """LDS byte offset of subtile (sId0, sId1), sId1 being the K window."""
+    """LDS byte offset of subtile (sId0, sId1), sId1 being the K window (the
+    line plane for line planes)."""
+    if self.isLinePlanes:
+      return int(sId0 * self.ldsSubtileSize + sId1 * self.linePlaneBytes)
+    if self.kRingSlots:
+      return int(sId0 * self.ldsSubtileSize + (sId1 % self.kRingSlots) * self.kRingSlotBytes)
     if self.fp6Paired:
       return int(sId0 * self.ldsSubtileSize + sId1 * self.fp6PairedSlotBytes)
     return int((sId0 + sId1 * self.globalSubtileGrid[0]) * self.ldsSubtileSize)
@@ -1605,6 +1646,11 @@ def mainLoop(writer, kernel):
     grAGran = ReadGranularity(mn=tiA.localMMATileGrid[0], k=1)
   if tiB.fp6Paired:
     grBGran = ReadGranularity(mn=tiB.localMMATileGrid[0], k=1)
+  # Line planes load by plane rather than by K step.
+  if tiA.isLinePlanes:
+    grAGran = PlaneReadGranularity(mn=grAGran.mn, k=1, planes=tuple(tiA.linePlaneKRanges))
+  if tiB.isLinePlanes:
+    grBGran = PlaneReadGranularity(mn=grBGran.mn, k=1, planes=tuple(tiB.linePlaneKRanges))
   def _scaleLRGran(ti):
     # An odd dimension places its scale reads per tile (its pieces need not be
     # whole pairs; registers go per pair, LogicalScheduler._reg_tile), an even
@@ -1778,6 +1824,9 @@ def mainLoop(writer, kernel):
         partitionSizeM=partSizeM,
         partitionSizeN=partSizeN,
         pgr=schedulerPgr,
+        ldsBufsByTensor={t: 1 for tc, t in (('A', 'A'), ('B', 'B'), ('MXSA', 'SA'), ('MXSB', 'SB'))
+                         if getattr(writer, "ldsNumBuffers", {}).get(tc) == 1},
+        kRing={t: ti.kRingSlots for t, ti in (('A', tiA), ('B', tiB)) if ti.kRingSlots} or None,
         plr=schedulerPlr,
         doubleBufferTensors=schedulerDoubleBuffer,
         prefetchNextPartition=schedulerPartitionPrefetch,
