@@ -228,10 +228,11 @@ bool rocke_qwen3_token_embedding_arch_supported(const char* arch, char* reason, 
         const char* gfx = arch != nullptr ? arch : "gfx1250";
         if(rocke_arch_target_from_gfx(gfx) == nullptr)
         {
-            /* The message embeds the arch string (repr-escaped, at most 4x its
-             * length), so it is formatted into storage sized from it; the
-             * shared adapter's fixed 4096-byte scratch would cut a long one. */
-            std::vector<char> why(strlen(gfx) * 4 + 4096, '\0');
+            /* The message embeds the arch string twice repr-escaped (at most
+             * 5x its length), so it is formatted into storage sized from it;
+             * the shared adapter's fixed 4096-byte scratch would cut a long
+             * one. */
+            std::vector<char> why(strlen(gfx) * 8 + 4096, '\0');
             rocke_set_unknown_arch_reason(why.data(), why.size(), gfx);
             throw ckc::NotImplError(std::string(why.data()));
         }

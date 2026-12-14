@@ -149,9 +149,11 @@ auto with_kernel(const py::dict& d, const std::string& arch, const char* fn, Con
     reason[0] = '\0';
     if(!rocke_qwen3_token_embedding_spec_validate(&s.spec, reason, sizeof reason))
         throw py::value_error(reason);
-    /* The unknown-arch reason embeds the arch string (repr-escaped, at most 4x
-     * its length): the buffer is sized from it. */
-    std::vector<char> arch_reason(arch.size() * 4 + 8192, '\0');
+    /* The unknown-arch reason embeds the arch string twice repr-escaped (at
+     * most 5x its length: a control byte is \xNN in repr(arch) and its
+     * backslash doubles again in the message's repr): the buffer is sized from
+     * it. */
+    std::vector<char> arch_reason(arch.size() * 8 + 8192, '\0');
     if(!rocke_qwen3_token_embedding_arch_supported(
            arch.c_str(), arch_reason.data(), arch_reason.size()))
         rocke_bind::refuse_not_implemented(arch_reason.data());
