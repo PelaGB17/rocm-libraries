@@ -134,15 +134,17 @@ struct scratch_arena
 
 /* ArchTarget.from_gfx(gfx): KeyError for an unknown target. Its message is
  * Python's str(e) ("\"unknown gfx target '<gfx>'; known: [...]. ...\""), so a
- * translated `except KeyError as e: ... str(e)` reports the Python text. */
+ * translated `except KeyError as e: ... str(e)` reports the Python text. The
+ * message embeds the arch string (repr-escaped, at most 4x its length), so its
+ * storage is sized from it: a fixed scratch would cut the text of a long arch. */
 inline const rocke_arch_target_t* arch_target(const char* gfx)
 {
     const rocke_arch_target_t* t = rocke_arch_target_from_gfx(gfx);
     if(t == nullptr)
     {
-        char why[4096];
-        rocke_set_unknown_arch_reason(why, sizeof why, gfx);
-        throw ckc::KeyError(why);
+        std::vector<char> why((gfx != nullptr ? strlen(gfx) : 0) * 4 + 4096, '\0');
+        rocke_set_unknown_arch_reason(why.data(), why.size(), gfx);
+        throw ckc::KeyError(why.data());
     }
     return t;
 }

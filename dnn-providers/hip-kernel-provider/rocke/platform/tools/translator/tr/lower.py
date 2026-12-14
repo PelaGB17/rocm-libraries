@@ -4222,7 +4222,23 @@ class Fn:
                     f"((int64_t){paren(a.code)} {sym} {paren(b.code)})", T.I64, pure
                 )
             if sym:
-                if a.t != T.I64 and b.t != T.I64:
+                # Python ints do not wrap. Two operands that are not 64-bit are
+                # combined in 64 bits. So is a C int struct field with a literal
+                # (an int literal is a C `int` in the emitted code, whatever its
+                # Python type): `block_size - 1` of the field overflows at INT_MIN,
+                # a value any C caller can pass in. (A plain int local or parameter
+                # with a literal keeps C `int` arithmetic.)
+                def narrow_field(x):
+                    return (
+                        x.t != T.I64
+                        and x.lit is None
+                        and re.fullmatch(r"\w+(?:->|\.)\w+", x.code) is not None
+                    )
+
+                if (a.t != T.I64 and b.t != T.I64) or (
+                    (narrow_field(a) and b.lit is not None)
+                    or (narrow_field(b) and a.lit is not None)
+                ):
                     return CE(
                         f"((int64_t){paren(a.code)} {sym} {paren(b.code)})", T.I64, pure
                     )
@@ -6976,7 +6992,11 @@ class Fn:
 
     def helper_entry(self, cls: str, meth: str):
         m = self.mod.tmap.class_module.get(cls)
-        return self.env.sig.helper(f"{m}:{cls}.{meth}") if m else None
+        e = self.env.sig.helper(f"{m}:{cls}.{meth}") if m else None
+        if e is None and cls in self.mod.tmap.class_source:
+            # a class of another rocke module paired through a header comment
+            e = self.env.sig.external_method(self.mod.tmap.class_source[cls], cls, meth)
+        return e
 
     def construct_imported(self, cls: str, node) -> CE:
         """An imported class with a C twin: a struct local plus its _init function."""
@@ -7030,7 +7050,24 @@ class Fn:
         if not recv.code.isidentifier():
             recv = self.bind(CE(recv.code, recv.t, False), cls.lower())
         self_arg = recv.code if st[1] else f"&{recv.code}"
-        args = self.c_args(cf, bound, slots, extra, node, self_arg=self_arg)
+        # a twin that takes the builder first (offset(b, d, ...)) has its receiver
+        # later: the receiver is the parameter of the class's own struct
+        pos = next(
+            (
+                n
+                for i, (t_, n) in enumerate(cf.params)
+                if i > 0
+                and t_ != T.B
+                and T.struct_of(t_)
+                and T.struct_of(t_)[0] == st[0]
+                and cf.params[0][0] == T.B
+            ),
+            None,
+        )
+        if pos is not None:
+            args = self.c_args(cf, bound, slots, extra, node, fixed={pos: self_arg})
+        else:
+            args = self.c_args(cf, bound, slots, extra, node, self_arg=self_arg)
         return self.gen_call(cf, args, attr, node)
 
     def call_replace(self, node) -> CE:
@@ -8145,6 +8182,7 @@ class Fn:
             outs = {**fixed, **(outs or {})}
         self._err = None
         self._gen = {}  # generated-ABI outputs of this call (gen_call reads them)
+        self._gen_cf = (cf, extra)  # the call's C declaration (str_out sizing)
         has_of = {sl.get("has"): sl for sl in slots.values() if sl.get("has")}
         args = []
         last_seq = None
@@ -8315,13 +8353,48 @@ class Fn:
             args.append(f"sizeof({g['reason_buf']})")
             return True
         if role == "str_out":
+            # A string result is written into storage sized from the call's own
+            # inputs, never a fixed scratch: Python's str has no length limit.
+            # Every string argument (and every string of an array argument)
+            # adds its length and a separator.
+            cf, extra = self._gen_cf
+            cap = self.tmp("cap")
+            terms, loops = [], []
+            for k, ((cty, _cn), a) in enumerate(zip(cf.params, args)):
+                if a == "nullptr":
+                    continue
+                if cty == T.STR:
+                    terms.append(f"({a} != nullptr ? strlen({a}) : 0) + 1")
+                elif cty == "const char* const*":
+                    cnt = next(
+                        (
+                            args[j]
+                            for j in range(k + 1, len(args))
+                            if extra.get(cf.params[j][1]) == "count"
+                        ),
+                        None,
+                    )
+                    if cnt is not None and cnt != "0":
+                        i_ = self.tmp("i")
+                        loops.append(
+                            f"for(size_t {i_} = 0; {i_} < (size_t)({cnt}); ++{i_}) "
+                            f"{cap} += ({a}[{i_}] != nullptr ? strlen({a}[{i_}]) : 0) + 1;"
+                        )
+            base = 8 if terms or loops else 1024  # no string input to size from
+            self.emit(
+                f"size_t {cap} = {base}" + "".join(f" + {t}" for t in terms) + ";"
+            )
+            for ln in loops:
+                self.emit(ln)
             b_ = self.tmp("buf")
-            self.emit(f'char {b_}[1024] = "";')
-            g["str"] = b_
-            args.append(b_)
+            self.emit(f"std::vector<char> {b_}({cap}, '\\0');")
+            g["str"] = f"{b_}.data()"
+            g["str_buf"] = b_
+            g["str_cap"] = f"{b_}.size()"
+            args.append(f"{b_}.data()")
             return True
         if role == "str_cap":
-            args.append(f"sizeof({g['str']})")
+            args.append(g["str_cap"])
             return True
         if role == "arena":
             # the helper's string results live in it until the end of this scope
@@ -8355,7 +8428,19 @@ class Fn:
         ok = None
         if cf.ret != "void":
             ok = self.tmp("ok")
-            self.emit(f"[[maybe_unused]] const {decl_type(cf.ret)} {ok} = {call};")
+            if "str_buf" in g and cf.ret == "rocke_status_t":
+                # a string whose length the arguments do not show (a name built
+                # from a struct): ROCKE_ERR_VALUE is "does not fit", so grow and
+                # call again (Python's str has no length limit)
+                buf = g["str_buf"]
+                self.emit(f"[[maybe_unused]] rocke_status_t {ok};")
+                self.emit(
+                    f"for(;;) {{ {ok} = {call}; if({ok} != ROCKE_ERR_VALUE"
+                    f" || {buf}.size() > ((size_t)1 << 26)) break;"
+                    f" {buf}.assign({buf}.size() * 2, '\\0'); }}"
+                )
+            else:
+                self.emit(f"[[maybe_unused]] const {decl_type(cf.ret)} {ok} = {call};")
         else:
             self.emit(f"{call};")
         takes_b = any(t == T.B for t, _ in cf.params)

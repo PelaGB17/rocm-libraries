@@ -105,10 +105,21 @@ class TypeMap:
                     self.class_struct.setdefault(cname, sym)
                     break
         # a class imported from another module whose C twin struct is in the tree
-        # (TileSpec of gemm_universal: rocke_gemm_tile_spec_t)
+        # (TileSpec of gemm_universal: rocke_gemm_tile_spec_t), else one the miner
+        # paired with a C struct through a header comment (PagedKvDescriptor of
+        # rocke.helpers.attention); class_source is that class's module, for the
+        # methods the sigmap lists under it
+        self.class_source: dict[str, str] = {}
         for cname in mod.imports:
             if cname not in mod.classes and cname not in self.class_struct:
                 sym = twin_struct(env, mod, cname)
+                if sym is None:
+                    src, name = mod.imports[cname]
+                    if name == cname:
+                        ext = env.sig.external_class_struct(src, cname)
+                        if ext in env.headers.structs:
+                            sym = ext
+                            self.class_source[cname] = src
                 if sym is not None:
                     self.class_struct[cname] = sym
         self.class_module: dict[str, str] = {}

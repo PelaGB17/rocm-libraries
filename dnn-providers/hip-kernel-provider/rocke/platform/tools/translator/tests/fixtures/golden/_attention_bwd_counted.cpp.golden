@@ -232,17 +232,30 @@ bool rocke_attn_bwd_staged_step_flat(const rocke_attn_bwd_staged_step_t* self,
                                      rocke_value_t*** out,
                                      int* n_out)
 {
-    const auto res_ = py_StagedStep_flat(self);
-    py_adapt::own_out(res_, out, [](const auto& x) { return (rocke_value_t*)x; });
-    *n_out = (int)res_.size();
-    return true;
+    return py_adapt::no_throw<bool>(false, [&]() -> bool {
+        if(self == nullptr)
+            throw ckc::ValueError(std::string("NULL spec"));
+        if(out == nullptr)
+            throw ckc::ValueError(std::string("NULL out"));
+        if(n_out == nullptr)
+            throw ckc::ValueError(std::string("NULL n_out"));
+        const auto res_ = py_StagedStep_flat(self);
+        py_adapt::own_out(res_, out, [](const auto& x) { return (rocke_value_t*)x; });
+        *n_out = (int)res_.size();
+        return true;
+    });
 }
 
 rocke_attn_bwd_staged_step_t
     rocke_attn_bwd_staged_step_from_flat(rocke_value_t* const* values, int n_values, int n_stats)
 {
-    const std::vector<rocke_value_t*> values_v(values, values + n_values);
-    return py_StagedStep_from_flat(values_v, n_stats);
+    return py_adapt::no_throw<rocke_attn_bwd_staged_step_t>(
+        rocke_attn_bwd_staged_step_t{}, [&]() -> rocke_attn_bwd_staged_step_t {
+            if(values == nullptr && n_values > 0)
+                throw ckc::ValueError(std::string("NULL values"));
+            const std::vector<rocke_value_t*> values_v(values, values + n_values);
+            return py_StagedStep_from_flat(values_v, n_stats);
+        });
 }
 
 bool rocke_attn_bwd_counted_waits_init(rocke_attn_bwd_counted_waits_t* self,
@@ -251,6 +264,8 @@ bool rocke_attn_bwd_counted_waits_init(rocke_attn_bwd_counted_waits_t* self,
                                        size_t reason_cap)
 {
     return py_adapt::with_reason<bool>(reason, reason_cap, false, [&]() -> bool {
+        if(self == nullptr)
+            throw ckc::ValueError(std::string("NULL spec"));
         memset(self, 0, sizeof(*self));
         py_CountedWaits___init__(self, n_atomics);
         return true;
@@ -259,17 +274,32 @@ bool rocke_attn_bwd_counted_waits_init(rocke_attn_bwd_counted_waits_t* self,
 
 void rocke_attn_bwd_counted_waits_step_entry(rocke_attn_bwd_counted_waits_t* self)
 {
-    py_CountedWaits_step_entry(self);
+    py_adapt::no_throw<int>(0, [&]() -> int {
+        if(self == nullptr)
+            throw ckc::ValueError(std::string("NULL spec"));
+        py_CountedWaits_step_entry(self);
+        return 0;
+    });
 }
 
 void rocke_attn_bwd_counted_waits_loads(rocke_attn_bwd_counted_waits_t* self)
 {
-    py_CountedWaits_loads(self);
+    py_adapt::no_throw<int>(0, [&]() -> int {
+        if(self == nullptr)
+            throw ckc::ValueError(std::string("NULL spec"));
+        py_CountedWaits_loads(self);
+        return 0;
+    });
 }
 
 void rocke_attn_bwd_counted_waits_atomics(rocke_attn_bwd_counted_waits_t* self, int n)
 {
-    py_CountedWaits_atomics(self, n);
+    py_adapt::no_throw<int>(0, [&]() -> int {
+        if(self == nullptr)
+            throw ckc::ValueError(std::string("NULL spec"));
+        py_CountedWaits_atomics(self, n);
+        return 0;
+    });
 }
 
 bool rocke_attn_bwd_counted_waits_end_step(const rocke_attn_bwd_counted_waits_t* self,
@@ -277,6 +307,8 @@ bool rocke_attn_bwd_counted_waits_end_step(const rocke_attn_bwd_counted_waits_t*
                                            size_t reason_cap)
 {
     return py_adapt::with_reason<bool>(reason, reason_cap, false, [&]() -> bool {
+        if(self == nullptr)
+            throw ckc::ValueError(std::string("NULL spec"));
         py_CountedWaits_end_step(self);
         return true;
     });
@@ -287,6 +319,8 @@ bool rocke_attn_bwd_counted_waits_barrier(rocke_attn_bwd_counted_waits_t* self,
                                           const char* fence)
 {
     return py_adapt::on_builder<bool>(b, false, [&]() -> bool {
+        if(self == nullptr)
+            throw ckc::ValueError(std::string("NULL spec"));
         py_CountedWaits_barrier(self, b, fence);
         return rocke_ir_builder_ok(b);
     });
@@ -302,6 +336,10 @@ bool rocke_attn_bwd_tile_chunks(rocke_ir_builder_t* b,
                                 int* n_out)
 {
     return py_adapt::on_builder<bool>(b, false, [&]() -> bool {
+        if(out == nullptr)
+            throw ckc::ValueError(std::string("NULL out"));
+        if(n_out == nullptr)
+            throw ckc::ValueError(std::string("NULL n_out"));
         const auto res_ = py_tile_chunks(b, rows, cols, tid, threads, vec);
         py_adapt::own_out(res_, out, [](const auto& x) { return (rocke_attn_bwd_tile_chunk_t)x; });
         *n_out = (int)res_.size();
@@ -318,6 +356,14 @@ bool rocke_attn_bwd_issue_tile_loads(rocke_ir_builder_t* b,
                                      int* n_out)
 {
     return py_adapt::on_builder<bool>(b, false, [&]() -> bool {
+        if(out == nullptr)
+            throw ckc::ValueError(std::string("NULL out"));
+        if(n_out == nullptr)
+            throw ckc::ValueError(std::string("NULL n_out"));
+        if(loads == nullptr && n_loads > 0)
+            throw ckc::ValueError(std::string("NULL loads"));
+        if(chunks == nullptr && n_chunks > 0)
+            throw ckc::ValueError(std::string("NULL chunks"));
         const std::vector<rocke_attn_bwd_tile_loader_t> loads_v(loads, loads + n_loads);
         const std::vector<rocke_attn_bwd_tile_chunk_t> chunks_v(chunks, chunks + n_chunks);
         const auto res_ = py_issue_tile_loads(b, loads_v, chunks_v);
@@ -337,6 +383,12 @@ bool rocke_attn_bwd_store_tile(rocke_ir_builder_t* b,
                                int vec)
 {
     return py_adapt::on_builder<bool>(b, false, [&]() -> bool {
+        if(views == nullptr && n_views > 0)
+            throw ckc::ValueError(std::string("NULL views"));
+        if(chunks == nullptr && n_chunks > 0)
+            throw ckc::ValueError(std::string("NULL chunks"));
+        if(values == nullptr && n_values > 0)
+            throw ckc::ValueError(std::string("NULL values"));
         const std::vector<rocke_attn_bwd_tile_view_t> views_v(views, views + n_views);
         const std::vector<rocke_attn_bwd_tile_chunk_t> chunks_v(chunks, chunks + n_chunks);
         const std::vector<rocke_value_t*> values_v(values, values + n_values);
@@ -352,6 +404,12 @@ bool rocke_attn_bwd_zero_like(rocke_ir_builder_t* b,
                               int* n_out)
 {
     return py_adapt::on_builder<bool>(b, false, [&]() -> bool {
+        if(out == nullptr)
+            throw ckc::ValueError(std::string("NULL out"));
+        if(n_out == nullptr)
+            throw ckc::ValueError(std::string("NULL n_out"));
+        if(types == nullptr && n_types > 0)
+            throw ckc::ValueError(std::string("NULL types"));
         const std::vector<const rocke_type_t*> types_v(types, types + n_types);
         const auto res_ = py_zero_like(b, types_v);
         py_adapt::own_out(res_, out, [](const auto& x) { return (rocke_value_t*)x; });

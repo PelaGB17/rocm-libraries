@@ -85,27 +85,27 @@ typedef struct rocke_attn_bwd_tile_view
     void* ctx;
 } rocke_attn_bwd_tile_view_t;
 
-/* py: CountedWaits.__init__ */
+/* py: CountedWaits.__init__. Returns false and writes the Python exception text into `reason` (cut to `reason_cap`, always terminated; NULL or 0 skips it) for a refusal: a NULL `spec`, an invalid argument or a Python raise. */
 bool rocke_attn_bwd_counted_waits_init(rocke_attn_bwd_counted_waits_t* self,
                                        int n_atomics,
                                        char* reason,
                                        size_t reason_cap);
 
-/* py: CountedWaits.step_entry */
+/* py: CountedWaits.step_entry. Returns the zeroed value for a NULL `spec` and where Python raises. */
 void rocke_attn_bwd_counted_waits_step_entry(rocke_attn_bwd_counted_waits_t* self);
 
-/* py: CountedWaits.loads */
+/* py: CountedWaits.loads. Returns the zeroed value for a NULL `spec` and where Python raises. */
 void rocke_attn_bwd_counted_waits_loads(rocke_attn_bwd_counted_waits_t* self);
 
-/* py: CountedWaits.atomics */
+/* py: CountedWaits.atomics. Returns the zeroed value for a NULL `spec` and where Python raises. */
 void rocke_attn_bwd_counted_waits_atomics(rocke_attn_bwd_counted_waits_t* self, int n);
 
-/* py: CountedWaits.end_step. Check that the step issued exactly ``n_atomics`` atomics. */
+/* py: CountedWaits.end_step. Check that the step issued exactly ``n_atomics`` atomics. Returns false and writes the Python exception text into `reason` (cut to `reason_cap`, always terminated; NULL or 0 skips it) for a refusal: a NULL `spec`, an invalid argument or a Python raise. */
 bool rocke_attn_bwd_counted_waits_end_step(const rocke_attn_bwd_counted_waits_t* self,
                                            char* reason,
                                            size_t reason_cap);
 
-/* py: CountedWaits.barrier */
+/* py: CountedWaits.barrier. Returns false (`b` NULL, a NULL `spec`, a Python raise: recorded on the builder). */
 bool rocke_attn_bwd_counted_waits_barrier(rocke_attn_bwd_counted_waits_t* self,
                                           rocke_ir_builder_t* b,
                                           const char* fence);
@@ -113,19 +113,19 @@ bool rocke_attn_bwd_counted_waits_barrier(rocke_attn_bwd_counted_waits_t* self,
 /* py: CountedWaits<free>. Release the lists the struct owns. */
 void rocke_attn_bwd_counted_waits_free(rocke_attn_bwd_counted_waits_t* self);
 
-/* py: StagedStep.flat */
+/* py: StagedStep.flat. Returns false for a NULL `spec` or `out` or `n_out` and where Python raises. */
 bool rocke_attn_bwd_staged_step_flat(const rocke_attn_bwd_staged_step_t* self,
                                      rocke_value_t*** out,
                                      int* n_out);
 
-/* py: StagedStep.from_flat */
+/* py: StagedStep.from_flat. Returns the zeroed value where Python raises. */
 rocke_attn_bwd_staged_step_t
     rocke_attn_bwd_staged_step_from_flat(rocke_value_t* const* values, int n_values, int n_stats);
 
 /* py: StagedStep<free>. Release the lists the struct owns. */
 void rocke_attn_bwd_staged_step_free(rocke_attn_bwd_staged_step_t* self);
 
-/* py: issue_tile_loads. Every global load of the tiles ``loads`` (one loader per tile), tile by tile, chunk by chunk; the values in that order. */
+/* py: issue_tile_loads. Every global load of the tiles ``loads`` (one loader per tile), tile by tile, chunk by chunk; the values in that order. Returns false (`b` NULL, a NULL `loads` or `chunks` or `out` or `n_out`, a Python raise: recorded on the builder). */
 bool rocke_attn_bwd_issue_tile_loads(rocke_ir_builder_t* b,
                                      const rocke_attn_bwd_tile_loader_t* loads,
                                      int n_loads,
@@ -134,7 +134,7 @@ bool rocke_attn_bwd_issue_tile_loads(rocke_ir_builder_t* b,
                                      rocke_value_t*** out,
                                      int* n_out);
 
-/* py: store_tile. Store the values of :func:`issue_tile_loads` into the LDS ``views`` (one view per tile, the same order); a tail chunk is stored only when its chunk is inside the tile. */
+/* py: store_tile. Store the values of :func:`issue_tile_loads` into the LDS ``views`` (one view per tile, the same order); a tail chunk is stored only when its chunk is inside the tile. Returns false (`b` NULL, a NULL `views` or `chunks`, a Python raise: recorded on the builder). */
 bool rocke_attn_bwd_store_tile(rocke_ir_builder_t* b,
                                const rocke_attn_bwd_tile_view_t* views,
                                int n_views,
@@ -144,7 +144,7 @@ bool rocke_attn_bwd_store_tile(rocke_ir_builder_t* b,
                                int n_values,
                                int vec);
 
-/* py: tile_chunks. The chunks of a ``rows x cols`` tile the thread ``tid`` moves, in the order and with the clamps of the ``loads_first`` copy order. */
+/* py: tile_chunks. The chunks of a ``rows x cols`` tile the thread ``tid`` moves, in the order and with the clamps of the ``loads_first`` copy order. Returns false (`b` NULL, a NULL `tid` or `out` or `n_out`, a Python raise: recorded on the builder). */
 bool rocke_attn_bwd_tile_chunks(rocke_ir_builder_t* b,
                                 int rows,
                                 int cols,
@@ -154,7 +154,7 @@ bool rocke_attn_bwd_tile_chunks(rocke_ir_builder_t* b,
                                 rocke_attn_bwd_tile_chunk_t** out,
                                 int* n_out);
 
-/* py: zero_like. A zero of each type (f32 scalars, 16-bit vectors): the init values of a guard loop that yields loaded values. */
+/* py: zero_like. A zero of each type (f32 scalars, 16-bit vectors): the init values of a guard loop that yields loaded values. Returns false (`b` NULL, a NULL `out` or `n_out`, a Python raise: recorded on the builder). */
 bool rocke_attn_bwd_zero_like(rocke_ir_builder_t* b,
                               const rocke_type_t* const* types,
                               int n_types,
