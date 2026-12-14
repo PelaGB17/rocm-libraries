@@ -117,6 +117,12 @@ void register_fused_moe_e2e(py::module_& m);
 /* Defined in rocke_engine_moe_gemm_fused.cpp. */
 void register_moe_gemm_fused(py::module_& m);
 
+/* The batched 2D transpose and the no-LDS in-register transpose twins, each
+ * from its own translation unit (rocke_engine_batched_transpose.cpp,
+ * rocke_engine_transpose_bc.cpp). */
+void register_batched_transpose(py::module_& m);
+void register_transpose_bc(py::module_& m);
+
 namespace
 {
 
@@ -3451,4 +3457,8 @@ PYBIND11_MODULE(rocke_engine, m)
 
     /* ---- fused-MoE end-to-end orchestrator (separate TU) ---- */
     register_fused_moe_e2e(m);
+
+    /* ---- batched 2D transpose and no-LDS transpose (separate TUs) ---- */
+    register_batched_transpose(m);
+    register_transpose_bc(m);
 }

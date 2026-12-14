@@ -2356,17 +2356,37 @@ bool rocke_op_is_pure(const rocke_op_t* op)
     return rocke_opcode_is_pure(op->opcode);
 }
 
-/* Python @property KernelDef.max_workgroup_size: attrs["workgroup_size"] (the
- * exact block size) when set, else attrs["max_workgroup_size"] (an upper bound),
- * else 256. The verifier refuses a kernel that sets both. */
-int rocke_kernel_max_workgroup_size(const rocke_kernel_def_t* k)
+/* int(attrs[key]) of the Python property: an int attr is its value, a float attr
+ * (a spec with float tiles builds one) is truncated toward zero, as int() does.
+ * Returns false when the attr is absent (or of another kind). */
+static bool kernel_wg_attr(const rocke_kernel_def_t* k, const char* key, int* out)
 {
     int64_t v;
+    double d;
+    if(rocke_attr_get_int(&k->attrs, key, &v))
+    {
+        *out = (int)v;
+        return true;
+    }
+    if(rocke_attr_get_float(&k->attrs, key, &d))
+    {
+        *out = (int)d;
+        return true;
+    }
+    return false;
+}
+
+/* Python @property KernelDef.max_workgroup_size: int(attrs["workgroup_size"])
+ * (the exact block size) when set, else int(attrs["max_workgroup_size"]) (an
+ * upper bound), else 256. The verifier refuses a kernel that sets both. */
+int rocke_kernel_max_workgroup_size(const rocke_kernel_def_t* k)
+{
+    int v;
     if(!k)
         return 256;
-    if(rocke_attr_get_int(&k->attrs, "workgroup_size", &v))
-        return (int)v;
-    if(rocke_attr_get_int(&k->attrs, "max_workgroup_size", &v))
-        return (int)v;
+    if(kernel_wg_attr(k, "workgroup_size", &v))
+        return v;
+    if(kernel_wg_attr(k, "max_workgroup_size", &v))
+        return v;
     return 256;
 }
