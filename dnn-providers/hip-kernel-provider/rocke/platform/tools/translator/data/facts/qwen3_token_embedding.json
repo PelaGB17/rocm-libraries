@@ -1,0 +1,109 @@
+{
+ "attrs": {
+  "Qwen3TokenEmbeddingSpec": {
+   "block_size": [
+    "int"
+   ],
+   "dtype": [
+    "str"
+   ],
+   "hidden": [
+    "int"
+   ],
+   "name": [
+    "str"
+   ],
+   "vec": [
+    "int"
+   ]
+  }
+ },
+ "built": 24,
+ "configs": 31,
+ "driver": {},
+ "emit": "qwen3_token_embedding_emit",
+ "funcs": {
+  "Qwen3TokenEmbeddingSpec.__post_init__": {
+   "args": [
+    "self"
+   ],
+   "calls": 31,
+   "params": {
+    "self": [
+     "Qwen3TokenEmbeddingSpec"
+    ]
+   },
+   "return": [
+    "None"
+   ],
+   "src": "973a535db39d"
+  },
+  "Qwen3TokenEmbeddingSpec.kernel_name": {
+   "args": [
+    "self"
+   ],
+   "calls": 25,
+   "params": {
+    "self": [
+     "Qwen3TokenEmbeddingSpec"
+    ]
+   },
+   "return": [
+    "str"
+   ],
+   "src": "8e6f559cdf8b"
+  },
+  "_dtype_ir": {
+   "args": [
+    "dtype"
+   ],
+   "calls": 25,
+   "params": {
+    "dtype": [
+     "str"
+    ]
+   },
+   "return": [
+    "Type"
+   ],
+   "src": "479c3e3015f3"
+  },
+  "_require_supported": {
+   "args": [
+    "arch"
+   ],
+   "calls": 26,
+   "params": {
+    "arch": [
+     "str"
+    ]
+   },
+   "return": [
+    "tuple[bool,str]"
+   ],
+   "src": "c39e6194a34d"
+  },
+  "build_qwen3_token_embedding": {
+   "args": [
+    "spec",
+    "arch"
+   ],
+   "calls": 26,
+   "params": {
+    "arch": [
+     "str"
+    ],
+    "spec": [
+     "Qwen3TokenEmbeddingSpec"
+    ]
+   },
+   "return": [
+    "KernelDef",
+    "None"
+   ],
+   "src": "861cc50cbc56"
+  }
+ },
+ "rejected": 7,
+ "seconds": 0.03
+}

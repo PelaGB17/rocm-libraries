@@ -1333,6 +1333,7 @@ PENDING: tuple[PendingTest, ...] = (
         "platform/tests/instances/test_batched_transpose_cpp_bridge.py",
         "platform/tests/instances/test_transpose_bc_cpp_bridge.py",
         "platform/tests/instances/test_qwen3_qk_norm_rope_cpp_bridge.py",
+        "platform/tests/instances/test_qwen3_token_embedding_cpp_bridge.py",
         whole_file=True,
     ),
     *_waiting(

@@ -214,6 +214,7 @@ test_categories:
       - "rocke_batched_transpose_safety"
       - "rocke_transpose_bc_safety"
       - "rocke_qwen3_qk_norm_rope_safety"
+      - "rocke_qwen3_token_embedding_safety"
     labels:
       - "standard"
       - "comprehensive"
@@ -267,6 +268,7 @@ test_categories:
       - "rocke_batched_transpose_bridge_pytest"
       - "rocke_transpose_bc_bridge_pytest"
       - "rocke_qwen3_qk_norm_rope_bridge_pytest"
+      - "rocke_qwen3_token_embedding_bridge_pytest"
       # Compiles kernels to check the backend's access widths: a performance check.
       - "rocke_tiling_backend_width_pytest"
       # Not registered on Windows (see rocke/platform/CMakeLists.txt).

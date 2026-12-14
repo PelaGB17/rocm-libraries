@@ -127,6 +127,9 @@ void register_transpose_bc(py::module_& m);
 void register_qwen3_qk_norm_rope(py::module_& m);
 /* The gfx1250 greedy sampler (rocke_engine_qwen3_sampler.cpp). */
 void register_qwen3_sampler(py::module_& m);
+/* The gfx1250 token-embedding gather twin, from its own translation unit
+ * (rocke_engine_qwen3_token_embedding.cpp). */
+void register_qwen3_token_embedding(py::module_& m);
 
 namespace
 {
@@ -3470,4 +3473,6 @@ PYBIND11_MODULE(rocke_engine, m)
     register_qwen3_qk_norm_rope(m);
     /* ---- gfx1250 greedy sampler (separate TU) ---- */
     register_qwen3_sampler(m);
+    /* ---- gfx1250 token-embedding gather (separate TU) ---- */
+    register_qwen3_token_embedding(m);
 }
