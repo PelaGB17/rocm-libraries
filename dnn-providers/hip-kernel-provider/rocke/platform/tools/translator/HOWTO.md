@@ -292,6 +292,8 @@ as not mechanical.
   `rocke_<stem>_<method>` when its header documents it as
   `<Class>.<method>`. A Python argument with no C parameter (for example
   `make_lds_view(exclusive=True)`) is a hole unless it is the default.
+- Generated entries are safe at the C boundary (NULL arguments, exceptions,
+  long strings, `<kernel>_arch_supported`): `designs/generated_abi.md`.
 - Types come from a parity driver `<module>_emit` (`tr.record`); a module
   with no driver cannot be recorded.
 - Not handled yet: mixed-arity tuples, `next()` over a generator, a

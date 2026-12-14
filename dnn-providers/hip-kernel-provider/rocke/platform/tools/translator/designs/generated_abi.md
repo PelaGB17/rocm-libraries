@@ -76,6 +76,24 @@ twice would emit its ops twice).
 Every generated entry is safe to call with anything a C caller can pass, and
 its header comment says so (`/* py: f. ... */`):
 
+- **NULL arguments** (gap G6): a NULL spec / struct pointer, a NULL required
+  `str`, a NULL out parameter, a NULL sequence with a count above 0 or a NULL
+  required `Value` is a refusal, never a dereference. A parameter the Python
+  function never reads may be NULL (`qwen3_greedy_sampler_grid` ignores its
+  spec, as Python's does). A NULL `const char*` field of a spec is Python's
+  `None`: where the code an entry runs reads it as a string (`std::string(x->f)`)
+  the entry runs the spec's `__post_init__` (which raises its own text when it
+  checks the field) and otherwise refuses with `<field> must not be NULL`; an
+  entry that never reads the field (`grid`) accepts it. A NULL `name` that only
+  `kernel_name_join` reads stays valid (it drops a `None` prefix).
+- **Exceptions** (gap G7): a Python exception the C++ raises (`ZeroDivisionError`
+  from `//` or `%`, `ValueError`) never crosses the boundary. An entry that
+  takes the builder records it there; an entry with `reason` returns false and
+  the text; a string entry returns its status; every other entry returns its
+  failure value (`false`, `-1`, `NULL`, the zeroed struct) through
+  `py_adapt::no_throw`. A tuple of ints behind `int* out` is range-checked
+  before anything is written: a component that does not fit a C `int` is a
+  refusal, `out` stays untouched.
 - **String results** (gap G8): the storage of a string a C twin writes is sized
   from the call's string inputs (each string and each string of an array, plus a
   separator), grown and retried on `ROCKE_ERR_VALUE` when the inputs do not show

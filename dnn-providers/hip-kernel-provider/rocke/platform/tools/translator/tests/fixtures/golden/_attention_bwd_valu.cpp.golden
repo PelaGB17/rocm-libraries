@@ -349,6 +349,8 @@ bool rocke_attn_bwd_check_stats_vec_layout(rocke_ir_builder_t* b,
                                            int width)
 {
     return py_adapt::on_builder<bool>(b, false, [&]() -> bool {
+        if(op == nullptr)
+            throw ckc::ValueError(std::string("NULL op"));
         py_check_stats_vec_layout(b, op, width);
         return rocke_ir_builder_ok(b);
     });
@@ -368,6 +370,18 @@ bool rocke_attn_bwd_batched_stats_rows(rocke_ir_builder_t* b,
                                        int* n_out)
 {
     return py_adapt::on_builder<bool>(b, false, [&]() -> bool {
+        if(lse2 == nullptr)
+            throw ckc::ValueError(std::string("NULL lse2"));
+        if(dsum == nullptr)
+            throw ckc::ValueError(std::string("NULL dsum"));
+        if(out_0 == nullptr)
+            throw ckc::ValueError(std::string("NULL out_0"));
+        if(out_1 == nullptr)
+            throw ckc::ValueError(std::string("NULL out_1"));
+        if(n_out == nullptr)
+            throw ckc::ValueError(std::string("NULL n_out"));
+        if(rows == nullptr && n_rows > 0)
+            throw ckc::ValueError(std::string("NULL rows"));
         const std::vector<rocke_value_t*> rows_v(rows, rows + n_rows);
         const auto res_ = py_batched_stats_rows(b, lse2, dsum, h, q0, rows_v, width, n_heads);
         py_adapt::own_out(res_, out_0, [](const auto& x) { return (rocke_value_t*)x[0]; });
@@ -387,6 +401,12 @@ bool rocke_attn_bwd_stats_rows_neg(rocke_ir_builder_t* b,
                                    int* n_out)
 {
     return py_adapt::on_builder<bool>(b, false, [&]() -> bool {
+        if(out_keys == nullptr)
+            throw ckc::ValueError(std::string("NULL out_keys"));
+        if(out_vals == nullptr)
+            throw ckc::ValueError(std::string("NULL out_vals"));
+        if(n_out == nullptr)
+            throw ckc::ValueError(std::string("NULL n_out"));
         py::dict<int64_t, std::array<rocke_value_t*, 2>> stats_v;
         for(int i = 0; i < n_stats; ++i)
             stats_v.set(stats_keys[i],
