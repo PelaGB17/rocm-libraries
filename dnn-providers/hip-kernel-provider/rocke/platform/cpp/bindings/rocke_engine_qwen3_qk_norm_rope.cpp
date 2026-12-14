@@ -7,43 +7,45 @@
  * rocke/instances/gfx1250/qwen3_qk_norm_rope_bridge.py.
  *
  * register_qwen3_qk_norm_rope(m) adds
- *   qwen3_qk_norm_rope_{lower_llvm,serialize_ir,verify}(spec: dict, arch: str)
+ *   qwen3_qk_norm_rope_{lower_llvm,serialize_ir,verify}(spec: dict, arch)
  *
- * The spec dict carries Qwen3QkNormRopeSpec's fields by name (num_heads,
- * head_dim, dtype, eps, rope_layout, block_size, name). num_heads has no
- * Python default and is required (a missing one is a TypeError, as the
- * dataclass constructor's); an absent other field keeps the Python default and
- * an unknown key is a TypeError. The checks run in the Python's order and
- * raise its exception types with its text:
+ * The spec dict carries Qwen3QkNormRopeSpec's fields by name, as the Python
+ * objects the dataclass holds (num_heads is required, as in the dataclass; an
+ * absent other field keeps the Python default; an unknown key is a TypeError).
  *
- *   Qwen3QkNormRopeSpec(...)      __post_init__   ValueError (spec_validate)
- *   build_...: _require_supported NotImplementedError (arch_supported)
- *   build_...: the build          ValueError (the builder's refusal)
+ * The binding does not narrow a value to a C type up front. It performs, with
+ * the same CPython operations and in the same order, what Python does with each
+ * value, so a value Python accepts or refuses is accepted or refused with the
+ * same exception type and text:
  *
- * The first two report into a caller-owned buffer, so the whole text arrives:
- * the unknown-arch reason is longer than the builder's ROCKE_ERR_MSG_CAP error
- * record, which would cut it.
+ *   Qwen3QkNormRopeSpec.__post_init__   membership (==) of dtype; <= and % of
+ *                                       head_dim; <= of num_heads; membership
+ *                                       of rope_layout           ValueError
+ *   build: _require_supported(arch)     ArchTarget.from_gfx      NotImplementedError
+ *   build: _dtype_ir                    == against the dtype names
+ *   build: head_dim // 2
+ *   build: spec.kernel_name()           format() of the counts, str.join of the
+ *                                       parts (empty parts dropped), "/" -> "_"
+ *   build: const_i32(int(num_heads)), const_i32(int(head_dim)),
+ *          const_f32(1.0 / head_dim), const_f32(float(eps)),
+ *          const_i32(int(head_dim // 2)), const_i32(int(block_size))
+ *   build: range(head_dim)              __index__
  *
- * Argument types. A field the C struct cannot hold is a TypeError, never a
- * quiet conversion:
- *   num_heads, head_dim,      an int that is not a bool and fits a C int
- *   block_size                (Python's duck typing also builds a bool, an
- *                             integral float or an int beyond 32 bits);
- *   eps                       a float or an int (a bool is an int; the
- *                             constant is read as the double Python reads).
- *                             A value that does not fit a binary32 builds
- *                             and serializes, and raises Python's
- *                             OverflowError (its text) when lowered; an int
- *                             beyond a double raises it at the build;
- *   dtype, rope_layout        a str; one holding a NUL can equal none of the
- *                             accepted names, so it is the Python's
- *                             ValueError;
- *   name                      a str or None (None leaves the prefix out, as
- *                             in Python); one holding a NUL is a TypeError (a
- *                             C string cannot carry it, so the twin would
- *                             build another name than Python does).
- * A str subclass, an int subclass or a float subclass is read by value, as
- * Python reads it.
+ * Only then are the converted values handed to the twin. The twin builds
+ * exactly what Python would, with these exceptions, each a NotImplementedError
+ * and only for a build Python completes (an earlier Python error always wins):
+ *   * num_heads, head_dim or block_size, once converted, is outside a C int;
+ *   * the kernel name holds a NUL or is not UTF-8 encodable (a C string).
+ * The kernel name Python builds from the values' str() is handed to the twin
+ * (rocke_build_qwen3_qk_norm_rope_named_new) unless every field is an exact
+ * int / str, where the twin's own naming is used and compared with Python's.
+ *
+ * A str that is the arch but holds a NUL, and a non-str arch, go through
+ * ArchTarget.from_gfx itself for Python's own error.
+ *
+ * Python's lowering packs the epsilon constant with struct.pack("f"), which
+ * raises OverflowError for a value that rounds to infinity; the build, the IR
+ * and the verifier are fine. lower_llvm raises the same OverflowError.
  */
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
@@ -71,129 +73,294 @@ namespace py = pybind11;
 namespace
 {
 
-constexpr const char* kDtypeRefusal = "dtype must be fp16/bf16";
-constexpr const char* kLayoutRefusal = "rope_layout must be 'half' or 'interleaved'";
+/* ---- thin CPython helpers: a failed call re-raises its own exception ---- */
 
-/* A C int from a Python int that is not a bool (a subclass is read by value). */
-int read_int(const char* key, py::handle v)
+py::object steal(PyObject* p)
 {
-    const std::string expected = std::string(key) + " must be an int that fits a 32-bit C int";
-    if(!PyLong_Check(v.ptr()) || PyBool_Check(v.ptr()))
-        throw py::type_error(expected);
+    if(!p)
+        throw py::error_already_set();
+    return py::reinterpret_steal<py::object>(p);
+}
+
+bool truth(PyObject* o)
+{
+    const int r = PyObject_IsTrue(o);
+    if(r < 0)
+        throw py::error_already_set();
+    return r != 0;
+}
+
+bool compare(PyObject* a, PyObject* b, int op)
+{
+    const int r = PyObject_RichCompareBool(a, b, op);
+    if(r < 0)
+        throw py::error_already_set();
+    return r != 0;
+}
+
+/* `value in (names...)`: each name == value, as a tuple's `in` does. */
+bool member_of(const py::object& value, std::initializer_list<const char*> names)
+{
+    for(const char* n : names)
+    {
+        py::str cand(n);
+        if(compare(cand.ptr(), value.ptr(), Py_EQ))
+            return true;
+    }
+    return false;
+}
+
+/* Python `int(v)`. */
+py::object to_int(const py::object& v)
+{
+    return steal(PyNumber_Long(v.ptr()));
+}
+
+/* The C int a Python int holds, or false when it is outside a C int. */
+bool fits_c_int(const py::object& v, int& out)
+{
     int overflow = 0;
     const long long n = PyLong_AsLongLongAndOverflow(v.ptr(), &overflow);
     if(n == -1 && PyErr_Occurred())
         throw py::error_already_set();
     if(overflow != 0 || n < INT32_MIN || n > INT32_MAX)
-        throw py::type_error(expected);
-    return static_cast<int>(n);
+        return false;
+    out = static_cast<int>(n);
+    return true;
 }
 
-/* The double of a float or int eps (a subclass is read by value). A value
- * Python's const_f32 cannot pack as a binary32 (it rounds to infinity) builds
- * and serializes in Python and fails when the kernel is lowered; `overflows`
- * records it so lower_llvm can refuse the same way. An int beyond a double is
- * Python's OverflowError at the build. */
-double read_eps(py::handle v, bool& overflows)
+[[noreturn]] void not_implemented(const std::string& message)
 {
-    if(!PyFloat_Check(v.ptr()) && !PyLong_Check(v.ptr()))
-        throw py::type_error("eps must be a float or an int");
-    const double x = PyFloat_AsDouble(v.ptr());
-    if(x == -1.0 && PyErr_Occurred())
-        throw py::error_already_set();
-    overflows = std::isinf(static_cast<float>(x)) && !std::isinf(x);
-    return x;
+    rocke_bind::refuse_not_implemented(message);
 }
 
-/* The UTF-8 bytes of a str (a subclass is read by value). */
-std::string read_str(const char* key, py::handle v, const char* expected)
+/* The Python field defaults. */
+struct Fields
 {
-    if(!PyUnicode_Check(v.ptr()))
-        throw py::type_error(std::string(key) + " must be " + expected);
-    Py_ssize_t n = 0;
-    const char* p = PyUnicode_AsUTF8AndSize(v.ptr(), &n);
-    if(!p)
-        throw py::error_already_set();
-    return std::string(p, static_cast<size_t>(n));
-}
+    py::object num_heads;
+    py::object head_dim = py::int_(64);
+    py::object dtype = py::str("bf16");
+    py::object eps = py::float_(1e-6);
+    py::object rope_layout = py::str("half");
+    py::object block_size = py::int_(64);
+    py::object name = py::str("rocke_gfx1250_qwen3_qk_norm_rope");
 
-/* The struct of one spec dict; it owns the strings the struct points at. */
-struct Spec
-{
-    rocke_qwen3_qk_norm_rope_spec_t spec = rocke_qwen3_qk_norm_rope_spec_default();
-    std::string dtype;
-    std::string rope_layout;
-    std::string name;
-    bool eps_overflows = false;
-
-    explicit Spec(const py::dict& d)
+    explicit Fields(const py::dict& d)
     {
         size_t recognized = 0;
-        auto get = [&](const char* key) -> py::object {
+        auto take = [&](const char* key, py::object& slot) {
             PyObject* v = PyDict_GetItemWithError(d.ptr(), py::str(key).ptr());
             if(!v && PyErr_Occurred())
                 throw py::error_already_set();
             if(v)
-                ++recognized;
-            return py::reinterpret_borrow<py::object>(v);
-        };
-        auto num_heads = get("num_heads");
-        if(!num_heads)
-            throw py::type_error("missing required field num_heads of Qwen3QkNormRopeSpec");
-        spec.num_heads = read_int("num_heads", num_heads);
-        if(auto v = get("head_dim"))
-            spec.head_dim = read_int("head_dim", v);
-        if(auto v = get("dtype"))
-        {
-            dtype = read_str("dtype", v, "a str");
-            if(dtype.find('\0') != std::string::npos)
-                throw py::value_error(kDtypeRefusal);
-            spec.dtype = dtype.c_str();
-        }
-        if(auto v = get("eps"))
-            spec.eps = read_eps(v, eps_overflows);
-        if(auto v = get("rope_layout"))
-        {
-            rope_layout = read_str("rope_layout", v, "a str");
-            if(rope_layout.find('\0') != std::string::npos)
-                throw py::value_error(kLayoutRefusal);
-            spec.rope_layout = rope_layout.c_str();
-        }
-        if(auto v = get("block_size"))
-            spec.block_size = read_int("block_size", v);
-        if(auto v = get("name"))
-        {
-            if(v.is_none())
-                spec.name = nullptr;
-            else
             {
-                name = read_str("name", v, "a str or None");
-                if(name.find('\0') != std::string::npos)
-                    throw py::type_error("name must not contain a NUL");
-                spec.name = name.c_str();
+                ++recognized;
+                slot = py::reinterpret_borrow<py::object>(v);
             }
-        }
+            return v != nullptr;
+        };
+        if(!take("num_heads", num_heads))
+            throw py::type_error("missing required field num_heads of Qwen3QkNormRopeSpec");
+        take("head_dim", head_dim);
+        take("dtype", dtype);
+        take("eps", eps);
+        take("rope_layout", rope_layout);
+        take("block_size", block_size);
+        take("name", name);
         if(recognized != d.size())
             throw py::type_error("unexpected field in Qwen3QkNormRopeSpec");
     }
 };
 
-/* Build the kernel the way the Python builder does (spec, arch, build, each
- * refusing with the Python's type and text) and hand it to `consume`. */
-template <typename Consume>
-auto with_kernel(const py::dict& d, const std::string& arch, const char* fn, Consume consume)
+/* Qwen3QkNormRopeSpec.__post_init__ */
+void post_init(const Fields& f)
 {
-    if(arch.find('\0') != std::string::npos)
-        throw py::value_error("arch contains an embedded NUL");
-    Spec s(d);
-    char reason[1024];
-    reason[0] = '\0';
-    if(!rocke_qwen3_qk_norm_rope_spec_validate(&s.spec, reason, sizeof reason))
-        throw py::value_error(reason);
-    if(!rocke_qwen3_qk_norm_rope_arch_supported(arch.c_str(), reason, sizeof reason))
-        rocke_bind::refuse_not_implemented(reason);
+    if(!member_of(f.dtype, {"fp16", "f16", "bf16"}))
+        throw py::value_error("dtype must be fp16/bf16");
+    py::int_ zero(0), two(2);
+    if(compare(f.head_dim.ptr(), zero.ptr(), Py_LE)
+       || compare(steal(PyNumber_Remainder(f.head_dim.ptr(), two.ptr())).ptr(), zero.ptr(), Py_NE))
+        throw py::value_error("head_dim must be positive and even");
+    if(compare(f.num_heads.ptr(), zero.ptr(), Py_LE))
+        throw py::value_error("num_heads must be positive");
+    if(!member_of(f.rope_layout, {"half", "interleaved"}))
+        throw py::value_error("rope_layout must be 'half' or 'interleaved'");
+}
+
+/* build_qwen3_qk_norm_rope's `_require_supported(arch)`. */
+void require_arch(const py::object& arch)
+{
+    if(PyUnicode_Check(arch.ptr()))
+    {
+        Py_ssize_t n = 0;
+        const char* p = PyUnicode_AsUTF8AndSize(arch.ptr(), &n);
+        if(p && std::strlen(p) == static_cast<size_t>(n))
+        {
+            char reason[1024];
+            reason[0] = '\0';
+            if(!rocke_qwen3_qk_norm_rope_arch_supported(p, reason, sizeof reason))
+                not_implemented(reason);
+            return;
+        }
+        PyErr_Clear();
+    }
+    /* A non-str arch, or a str a C string cannot hold: Python's own lookup. */
+    py::object target = py::module_::import("rocke.core.arch").attr("ArchTarget");
+    try
+    {
+        target.attr("from_gfx")(arch);
+    }
+    catch(py::error_already_set& e)
+    {
+        if(e.matches(PyExc_KeyError))
+            not_implemented(py::str(e.value()).cast<std::string>());
+        throw;
+    }
+    not_implemented("arch must be a str");
+}
+
+/* The kernel name Python builds: kernel_name_join(name, f"h{num_heads}",
+ * f"d{head_dim}", dtype, rope_layout). */
+py::object python_kernel_name(const Fields& f)
+{
+    py::str empty("");
+    auto fmt = [&](const char* prefix, const py::object& v) {
+        py::object s = steal(PyObject_Format(v.ptr(), empty.ptr()));
+        return steal(PyUnicode_Concat(py::str(prefix).ptr(), s.ptr()));
+    };
+    py::object h = fmt("h", f.num_heads);
+    py::object d = fmt("d", f.head_dim);
+    py::list parts;
+    for(const py::object& p : {f.name, h, d, f.dtype, f.rope_layout})
+        if(truth(p.ptr()))
+            parts.append(p);
+    py::object joined = steal(PyUnicode_Join(py::str("_").ptr(), parts.ptr()));
+    return steal(PyUnicode_Replace(joined.ptr(), py::str("/").ptr(), py::str("_").ptr(), -1));
+}
+
+/* Everything one build needs, after Python's own conversions. */
+struct Prepared
+{
+    rocke_qwen3_qk_norm_rope_spec_t spec = rocke_qwen3_qk_norm_rope_spec_default();
+    std::string dtype;
+    std::string rope_layout;
+    std::string name; /* spec.name, when faithful */
+    std::string kernel_name; /* Python's kernel name (UTF-8) */
+    bool faithful = false;
+    bool eps_overflows = false;
+    py::object block_size; /* the object Python stores as the kernel attribute */
+};
+
+Prepared prepare(const py::dict& d, const py::object& arch)
+{
+    Fields f(d);
+    post_init(f);
+    require_arch(arch);
+
+    /* _dtype_ir */
+    const char* dtype_c = nullptr;
+    if(member_of(f.dtype, {"fp16"}) || member_of(f.dtype, {"f16"}))
+        dtype_c = "fp16";
+    else if(member_of(f.dtype, {"bf16"}))
+        dtype_c = "bf16";
+    else
+        throw py::value_error("unsupported dtype " + py::repr(f.dtype).cast<std::string>()
+                              + " (expected fp16/bf16)");
+
+    py::object half = steal(PyNumber_FloorDivide(f.head_dim.ptr(), py::int_(2).ptr()));
+    py::object kname = python_kernel_name(f);
+
+    py::object nh = to_int(f.num_heads);
+    py::object hd = to_int(f.head_dim);
+    py::float_ one(1.0);
+    py::object inv
+        = steal(PyNumber_Float(steal(PyNumber_TrueDivide(one.ptr(), f.head_dim.ptr())).ptr()));
+    (void)inv;
+    (void)hd;
+    py::object eps = steal(PyNumber_Float(f.eps.ptr()));
+    py::object half_i = to_int(half);
+    (void)half_i;
+    py::object bs = to_int(f.block_size);
+    py::object hd_idx = steal(PyNumber_Index(f.head_dim.ptr())); /* range(head_dim) */
+
+    Prepared p;
+    p.block_size = f.block_size;
+    int n = 0;
+    if(!fits_c_int(nh, n))
+        not_implemented("num_heads " + py::str(nh).cast<std::string>() + " does not fit a C int");
+    p.spec.num_heads = n;
+    if(!fits_c_int(hd_idx, n))
+        not_implemented("head_dim " + py::str(hd_idx).cast<std::string>()
+                        + " does not fit a C int");
+    p.spec.head_dim = n;
+    if(!fits_c_int(bs, n))
+        not_implemented("block_size " + py::str(bs).cast<std::string>() + " does not fit a C int");
+    p.spec.block_size = n;
+    p.spec.eps = PyFloat_AsDouble(eps.ptr());
+    {
+        const double x = p.spec.eps;
+        p.eps_overflows = std::isinf(static_cast<float>(x)) && !std::isinf(x);
+    }
+    p.spec.dtype = dtype_c;
+    p.rope_layout = member_of(f.rope_layout, {"interleaved"}) ? "interleaved" : "half";
+    p.spec.rope_layout = p.rope_layout.c_str();
+
+    Py_ssize_t len = 0;
+    const char* kn = PyUnicode_AsUTF8AndSize(kname.ptr(), &len);
+    if(!kn)
+    {
+        PyErr_Clear();
+        not_implemented("the kernel name is not UTF-8 encodable; a C string cannot carry it");
+    }
+    if(std::strlen(kn) != static_cast<size_t>(len))
+        not_implemented("the kernel name holds a NUL; a C string cannot carry it");
+    p.kernel_name.assign(kn, static_cast<size_t>(len));
+
+    /* The twin names the kernel itself when every field is an exact int / str:
+     * its own naming then runs and is checked against Python's. */
+    const bool exact = PyLong_CheckExact(f.num_heads.ptr()) && PyLong_CheckExact(f.head_dim.ptr())
+                       && PyUnicode_CheckExact(f.dtype.ptr())
+                       && PyUnicode_CheckExact(f.rope_layout.ptr())
+                       && (f.name.is_none() || PyUnicode_CheckExact(f.name.ptr()));
+    if(exact)
+    {
+        if(f.name.is_none())
+            p.spec.name = nullptr;
+        else
+        {
+            p.name = f.name.cast<std::string>();
+            p.spec.name = p.name.c_str();
+        }
+        p.dtype = f.dtype.cast<std::string>();
+        p.spec.dtype = p.dtype.c_str();
+        p.rope_layout = f.rope_layout.cast<std::string>();
+        p.spec.rope_layout = p.rope_layout.c_str();
+        p.faithful = true;
+    }
+    else
+        p.spec.name = nullptr; /* the named entry never reads it */
+    return p;
+}
+
+/* Build the kernel and hand it to `consume`. */
+template <typename Consume>
+auto with_kernel(const py::dict& d, const py::object& arch_obj, const char* fn, Consume consume)
+{
+    Prepared p = prepare(d, arch_obj);
+    std::string arch = py::str(arch_obj).cast<std::string>();
+    if(p.faithful)
+    {
+        std::vector<char> own(p.kernel_name.size() + 64, '\0');
+        if(rocke_qwen3_qk_norm_rope_spec_kernel_name(&p.spec, own.data(), own.size()) != ROCKE_OK
+           || p.kernel_name != own.data())
+            throw std::runtime_error(std::string(fn)
+                                     + ": the twin's kernel name differs from Python's");
+    }
     rocke_ir_builder_t b;
-    rocke_kernel_def_t* k = rocke_build_qwen3_qk_norm_rope_new(&b, &s.spec, arch.c_str());
+    rocke_kernel_def_t* k = p.faithful
+                                ? rocke_build_qwen3_qk_norm_rope_new(&b, &p.spec, arch.c_str())
+                                : rocke_build_qwen3_qk_norm_rope_named_new(
+                                      &b, &p.spec, arch.c_str(), p.kernel_name.c_str());
     auto guard = rocke_bindings::own_builder(&b, rocke_ir_builder_free);
     if(!k || !rocke_ir_builder_ok(&b))
     {
@@ -202,41 +369,61 @@ auto with_kernel(const py::dict& d, const std::string& arch, const char* fn, Con
             throw py::value_error(err ? err : "invalid spec");
         throw std::runtime_error(std::string(fn) + " build failed: " + (err ? err : "unknown"));
     }
-    return consume(k, s);
+    return consume(k, p, arch);
 }
 
-std::string lower_llvm(const py::dict& d, const std::string& arch)
+std::string lower_llvm(const py::dict& d, const py::object& arch)
 {
     const char* fn = "rocke_engine.qwen3_qk_norm_rope_lower_llvm";
-    return with_kernel(d, arch, fn, [&](rocke_kernel_def_t* k, const Spec& s) {
-        if(s.eps_overflows)
-        {
-            /* Python lowers the f32 constant with struct.pack("f", eps). */
-            PyErr_SetString(PyExc_OverflowError, "float too large to pack with f format");
-            throw py::error_already_set();
-        }
-        char* ll = nullptr;
-        char err[ROCKE_ERR_MSG_CAP] = {};
-        const auto status = rocke_lower_kernel_to_llvm_ex(
-            k, resolve_python_llvm_flavor(), arch.c_str(), &ll, err, sizeof(err));
-        return rocke_bind::take_lowered(status, ll, err, fn);
-    });
+    return with_kernel(
+        d, arch, fn, [&](rocke_kernel_def_t* k, const Prepared& p, const std::string& a) {
+            if(p.eps_overflows)
+            {
+                /* Python lowers the f32 constant with struct.pack("f", eps). */
+                PyErr_SetString(PyExc_OverflowError, "float too large to pack with f format");
+                throw py::error_already_set();
+            }
+            char* ll = nullptr;
+            char err[ROCKE_ERR_MSG_CAP] = {};
+            const auto status = rocke_lower_kernel_to_llvm_ex(
+                k, resolve_python_llvm_flavor(), a.c_str(), &ll, err, sizeof(err));
+            return rocke_bind::take_lowered(status, ll, err, fn);
+        });
 }
 
-std::string serialize_ir(const py::dict& d, const std::string& arch)
+std::string serialize_ir(const py::dict& d, const py::object& arch)
 {
     const char* fn = "rocke_engine.qwen3_qk_norm_rope_serialize_ir";
-    return with_kernel(d, arch, fn, [&](rocke_kernel_def_t* k, const Spec&) {
-        return rocke_bind::serialize_kernel(k, fn);
-    });
+    return with_kernel(
+        d, arch, fn, [&](rocke_kernel_def_t* k, const Prepared& p, const std::string&) {
+            std::string text = rocke_bind::serialize_kernel(k, fn);
+            /* Python stores block_size itself as max_workgroup_size, and its
+             * serializer encodes that object by type (b:true, f:4.0, s:"4"; an
+             * object it cannot encode is its ValueError). The twin stores the
+             * converted int: patch the encoding of anything but an exact int. */
+            if(!PyLong_CheckExact(p.block_size.ptr()))
+            {
+                py::object enc = py::module_::import("rocke.core.ir_serialize")
+                                     .attr("_encode_attr_value")(p.block_size);
+                const std::string needle
+                    = "max_workgroup_size = i:" + std::to_string(p.spec.block_size);
+                const size_t at = text.find(needle);
+                if(at == std::string::npos)
+                    throw std::runtime_error(std::string(fn) + ": max_workgroup_size not found");
+                text.replace(at, needle.size(), "max_workgroup_size = " + enc.cast<std::string>());
+            }
+            return text;
+        });
 }
 
-std::vector<std::string> verify(const py::dict& d, const std::string& arch)
+std::vector<std::string> verify(const py::dict& d, const py::object& arch)
 {
-    return with_kernel(
-        d, arch, "rocke_engine.qwen3_qk_norm_rope_verify", [](rocke_kernel_def_t* k, const Spec&) {
-            return rocke_bind::verify_kernel(k);
-        });
+    return with_kernel(d,
+                       arch,
+                       "rocke_engine.qwen3_qk_norm_rope_verify",
+                       [](rocke_kernel_def_t* k, const Prepared&, const std::string&) {
+                           return rocke_bind::verify_kernel(k);
+                       });
 }
 
 } // namespace

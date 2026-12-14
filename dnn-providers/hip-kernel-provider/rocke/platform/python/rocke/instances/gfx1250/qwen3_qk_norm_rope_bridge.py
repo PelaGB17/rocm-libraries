@@ -16,20 +16,19 @@
 It lives beside the builder, not in it, so the builder module stays what the
 translator reads.
 
-Domain. The twin's spec is a C struct, so it holds fewer values than this
-module's duck typing lets through: nothing checks ``block_size`` or ``eps``
-beyond what the builder reads, and ``num_heads`` is only compared and printed,
-so a bool, an integral float or (for ``block_size``) a numeric string builds in
-Python. ``_native_domain_error`` names the fields the struct cannot hold. The
-cpp route first replays the Python builder for such a spec: a spec Python
-refuses gets Python's exact error, and one Python would build is refused with a
-``TypeError`` (a result is never taken from the Python builder, and a spec the
-twin cannot represent never builds silently).
+Domain. The spec's fields are handed to the binding as the Python objects the
+dataclass holds. The binding performs, with the same CPython operations and in
+the same order, what the constructor and the builder do with each value
+(membership, ``<=``, ``%``, ``//``, ``format()``, ``str.join``, ``int()``,
+``float()``, ``range()``), so a value Python accepts or refuses is accepted or
+refused with the same exception type and text. The only builds it refuses that
+Python completes are the ones a C struct cannot carry, each a
+``NotImplementedError``: a count outside a C ``int`` and a kernel name that
+holds a NUL or is not UTF-8 encodable. The binding's header lists them.
 """
 
 from __future__ import annotations
 
-import struct
 from typing import Tuple
 
 from .qwen3_qk_norm_rope import (
@@ -42,12 +41,10 @@ __all__ = [
     "qwen3_qk_norm_rope_spec_to_dict",
 ]
 
-_INT32_MIN = -(2**31)
-_INT32_MAX = 2**31 - 1
-
 
 def qwen3_qk_norm_rope_spec_to_dict(spec: Qwen3QkNormRopeSpec) -> dict:
-    """The field dict the C++ binding reads: every field, by name."""
+    """The field dict the C++ binding reads: every field, by name, as the
+    object the spec holds."""
     return {
         "num_heads": spec.num_heads,
         "head_dim": spec.head_dim,
@@ -57,47 +54,6 @@ def qwen3_qk_norm_rope_spec_to_dict(spec: Qwen3QkNormRopeSpec) -> dict:
         "block_size": spec.block_size,
         "name": spec.name,
     }
-
-
-def _eps_fits_binary32(v) -> bool:
-    """True when Python's ``const_f32`` can pack ``v`` (a float, or an int the
-    float conversion accepts, that does not round to infinity)."""
-    try:
-        struct.pack("f", float(v))
-    except OverflowError:
-        return False
-    return True
-
-
-def _native_domain_error(spec: Qwen3QkNormRopeSpec) -> "str | None":
-    """The first field of ``spec`` the C struct cannot hold, as the refusal
-    text; None when every field is in the twin's domain.
-
-    Mirrors ``read_int`` / ``read_eps`` / ``read_str`` of the binding: an int
-    field is an ``int`` that is not a ``bool`` and fits a C ``int``; ``eps`` is
-    a ``float`` or an ``int`` that fits a binary32; ``dtype`` and
-    ``rope_layout`` are ``str``; ``name`` is a ``str`` without a NUL, or None.
-    """
-    for key in ("num_heads", "head_dim", "block_size"):
-        v = getattr(spec, key)
-        if (
-            not isinstance(v, int)
-            or isinstance(v, bool)
-            or not _INT32_MIN <= v <= _INT32_MAX
-        ):
-            return f"{key} must be an int that fits a 32-bit C int"
-    if not isinstance(spec.eps, (float, int)) or not _eps_fits_binary32(spec.eps):
-        return "eps must be a float or an int that fits a binary32"
-    if not isinstance(spec.dtype, str):
-        return "dtype must be a str"
-    if not isinstance(spec.rope_layout, str):
-        return "rope_layout must be a str"
-    if spec.name is not None:
-        if not isinstance(spec.name, str):
-            return "name must be a str or None"
-        if "\0" in spec.name:
-            return "name must not contain a NUL"
-    return None
 
 
 def lower_qwen3_qk_norm_rope(
@@ -121,12 +77,6 @@ def lower_qwen3_qk_norm_rope(
         return ll, serialize(k) if wi else ""
 
     def cpp(entry: str) -> str:
-        why = _native_domain_error(spec)
-        if why is not None:
-            # Python's own verdict first: a spec it refuses is refused with its
-            # exact error. One it builds is outside what the twin can hold.
-            py_fn(False)
-            raise TypeError(f"{why}: {spec!r}")
         engine = import_engine()
         return getattr(engine, f"qwen3_qk_norm_rope_{entry}")(
             qwen3_qk_norm_rope_spec_to_dict(spec), arch

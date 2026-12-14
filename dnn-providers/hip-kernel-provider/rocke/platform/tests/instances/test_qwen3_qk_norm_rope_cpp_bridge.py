@@ -8,73 +8,52 @@ a skip. ``test_missing_engine_fails_under_cpp_and_both`` also pins that the cpp
 route raises ``BackendError`` (never falls back to Python) when the engine
 cannot be imported.
 
-Argument-type domain, per field. Python's validator (``__post_init__``) tests
-membership, ``<=`` and ``%`` only, and ``build_qwen3_qk_norm_rope`` reads the
-values by duck typing, so the Python domain is wider than a C struct. The
-binding and the router (``qwen3_qk_norm_rope_bridge.py``) hold the rule
-"in the twin's domain: identical output; Python refuses: Python's exact error;
-Python would build it but the struct cannot hold it: ``TypeError``, never a
-quiet conversion". "Router" below means ``lower_qwen3_qk_norm_rope(spec,
-backend="cpp")`` on a constructed spec (``__post_init__`` already ran);
-"native" means ``rocke_engine.qwen3_qk_norm_rope_serialize_ir(dict, arch)``.
+Argument domain. The binding and the router do not narrow a value to a C type
+up front: they perform, with the same CPython operations and in the same order,
+what the constructor and the builder do with each value, so every value Python
+accepts or refuses is accepted or refused with the same exception type and text
+(``test_matrix_native_outcome_equals_python_outcome``: every probe value of
+every field, through the direct binding on a dict, and through the routed cpp
+and both paths on a constructed spec; success compares IR, LLVM and verifier
+text, failure compares type and message). The Python operations, per field:
 
-num_heads (int; no default)
-  * ``int`` and ``int`` subclass: Python builds; twin builds the same IR.
-  * ``bool`` (True == 1) and integral ``float`` (4.0): Python builds (the kernel
-    name reads ``hTrue`` / ``h4.0``); the struct holds neither: router and
-    native raise ``TypeError``. ``int`` beyond 32 bits: same.
-  * ``str`` / ``None``: Python refuses in ``__post_init__`` (TypeError, its own
-    text; no spec exists); native raises ``TypeError`` (the binding's text). A
-    missing key is a ``TypeError`` natively, as the dataclass constructor's.
-head_dim (int)
-  * ``int`` / ``int`` subclass, even and positive: identical IR.
-  * ``bool``: True is odd, so ``__post_init__``'s ValueError (no spec exists);
-    native raises ``TypeError`` (the binding reads only ints).
-  * ``8.0``: passes ``__post_init__`` (8.0 % 2 == 0) and fails in the builder
-    (``range(float)``): router replays Python's TypeError.
-  * zero, negative, odd: ``__post_init__`` ValueError, identical text.
-block_size (int; never validated, only read as the max_workgroup_size hint and
-  one i32 constant)
-  * ``int`` / ``int`` subclass, including 0 and negatives and the extremes of a
-    C int: Python builds; twin builds the same IR.
-  * ``bool``, ``float``, a numeric ``str`` ("64"), ``int`` beyond 32 bits:
-    Python builds; router and native raise ``TypeError``.
-  * ``None``: the builder refuses (int() conversion); router replays Python's
-    error; native raises ``TypeError``.
-eps (float)
-  * ``float`` / ``float`` subclass, including 0.0, negatives, NaN and
-    infinities: Python builds; twin builds the same IR.
-  * ``int`` (1) and ``bool`` (True): Python builds (``float(eps)``); the value
-    is the double Python reads, so the twin builds the same IR.
-  * a value that does not fit a binary32 (1e300, 2**200): Python builds, serializes
-    and verifies it and raises OverflowError when the kernel is lowered; the
-    router replays that, and native does the same per entry. ``10**400`` is the
-    int-to-float OverflowError of the build, from every entry.
-  * numeric ``str`` ("1e-6"): Python builds; router and native raise
-    ``TypeError``. ``None``: Python's TypeError, replayed by the router.
-dtype (str)
-  * ``str`` / ``str`` subclass equal to fp16 / f16 / bf16: identical IR.
-  * anything else: ``__post_init__`` ValueError "dtype must be fp16/bf16",
-    identical text from native (control characters included, a NUL too).
-    A non-``str`` is the same ValueError in Python; native raises ``TypeError``.
-rope_layout (str)
-  * ``str`` / ``str`` subclass equal to half / interleaved: identical IR.
-  * anything else: ``__post_init__`` ValueError, identical text from native (a
-    NUL included); a non-``str`` native raises ``TypeError``.
-name (str or None)
-  * ``str`` / ``str`` subclass, including non-ASCII, empty and control
-    characters: identical IR (a control character stays in the kernel name);
-    None and "" drop the prefix, as in Python. Any length: the twin sizes its
-    kernel-name buffer from the name.
-  * a NUL inside the name: Python builds; a C string cannot carry it, so
-    native and router raise ``TypeError``.
-  * truthy non-str (5, bytes): Python's join raises TypeError; router replays
-    it. Falsy non-str (0): Python builds (the prefix is dropped); router and
-    native raise ``TypeError``.
-arch (str)
-  * a known gfx name: identical IR; unknown (including ""): the same
-    ``NotImplementedError`` text, in full (289+ chars, carried in a caller
-    buffer, not the builder's 256-byte record). A NUL inside: ``ValueError``.
+num_heads   ``<= 0`` (constructor), ``format()`` in the kernel name, ``int()``
+            (``const_i32``). ``bool``, integral ``float``, ``str`` subclass of
+            a number, ``int`` subclasses with their own ``str()``, objects with
+            ``__int__`` / ``__format__``: built as Python builds them (the name
+            reads ``hTrue`` / ``h4.0`` / ``hN``); ``None``, ``"4"``, ``[8]``:
+            Python's TypeError from ``<=``.
+head_dim    ``<= 0`` and ``% 2`` (constructor), ``// 2``, ``format()``, ``int()``,
+            ``1.0 / head_dim``, ``range()`` (``__index__``). ``8.0`` passes the
+            constructor and fails in ``range()``: Python's TypeError;
+            ``True`` is odd: the constructor's ValueError; ``NaN`` the same.
+block_size  ``int()`` only (``const_i32``) and stored unchanged as a kernel
+            attribute: ``True``, ``64.0``, ``"64"``, ``2**31`` build in Python;
+            ``None`` and ``[8]`` are Python's TypeError from ``int()``.
+eps         ``float()`` (``const_f32``): ``"1e-6"``, ``"inf"``, ``True``, an
+            ``int``, ``NaN`` build; ``None`` and ``"abc"`` are Python's TypeError
+            / ValueError from ``float()``; ``int`` beyond a double is its
+            OverflowError at the build; a float that rounds to infinity in
+            binary32 (``1e300``) builds, serializes and verifies, and raises
+            OverflowError from the lowering.
+dtype       membership by ``==`` in (fp16, f16, bf16): ``None``, ``1``, bytes,
+            lists are the constructor's ValueError; a ``str`` subclass or an
+            object equal to a name passes, the latter then fails in
+            ``str.join`` (Python's TypeError).
+rope_layout the same, with (half, interleaved).
+name        ``str.join`` with the other parts (an empty / falsy prefix is
+            dropped; a truthy non-str is Python's TypeError; ``0`` and
+            ``False`` are dropped), then ``"/"`` becomes ``"_"``.
+arch        ``ArchTarget.from_gfx`` (an unknown name, ``""``, ``None``, a
+            number, bytes is NotImplementedError with the KeyError text; an
+            unhashable arch is Python's TypeError). A str with a NUL, and any
+            non-str, are looked up by ``from_gfx`` itself.
+
+The only builds Python completes that the twin refuses are the ones a C struct
+cannot carry, each a ``NotImplementedError`` after every Python step ran
+(``test_the_documented_carry_limits`` lists them from the matrix): ``num_heads``
+or ``block_size`` outside a C ``int`` after ``int()``, and a kernel name that
+holds a NUL or is not UTF-8 encodable (a lone surrogate). Nothing else differs.
 """
 
 from __future__ import annotations
@@ -316,11 +295,19 @@ def test_unknown_arch_spellings_refused_identically(arch):
         _same_error(_python_error(fn), expected)
 
 
-def test_arch_with_nul_is_refused():
-    with pytest.raises(ValueError, match="arch contains an embedded NUL"):
-        native.qwen3_qk_norm_rope_serialize_ir(
-            qwen3_qk_norm_rope_spec_to_dict(_spec()), "gfx1250\0junk"
-        )
+def test_arch_with_nul_is_pythons_unknown_arch_error():
+    expected = _python_error(
+        lambda: build_qwen3_qk_norm_rope(_spec(), arch="gfx1250\0junk")
+    )
+    assert type(expected) is NotImplementedError
+    _same_error(
+        _python_error(
+            lambda: native.qwen3_qk_norm_rope_serialize_ir(
+                qwen3_qk_norm_rope_spec_to_dict(_spec()), "gfx1250\0junk"
+            )
+        ),
+        expected,
+    )
 
 
 # --------------------------------------------------------- the engine is used
@@ -492,32 +479,408 @@ def test_accepted_values_give_identical_output(kwargs):
     _both_directions(_spec(**kwargs))
 
 
-@pytest.mark.parametrize(
-    "kwargs, field",
-    [
-        (dict(num_heads=True), "num_heads"),
-        (dict(num_heads=4.0), "num_heads"),
-        (dict(num_heads=2**31), "num_heads"),
-        (dict(block_size=True), "block_size"),
-        (dict(block_size=64.0), "block_size"),
-        (dict(block_size="64"), "block_size"),
-        (dict(block_size=2**40), "block_size"),
-        (dict(block_size=-(2**31) - 1), "block_size"),
-        (dict(eps="1e-6"), "eps"),
-        (dict(name=0), "name"),
-        (dict(name=False), "name"),
-        (dict(name="a\0b"), "name"),
-    ],
-)
-def test_python_builds_but_the_struct_cannot_hold_it_is_a_type_error(kwargs, field):
-    spec = _spec(**kwargs)
-    build_qwen3_qk_norm_rope(spec)  # Python builds it ...
-    fields = qwen3_qk_norm_rope_spec_to_dict(spec)
-    with pytest.raises(TypeError, match=field):
-        native.qwen3_qk_norm_rope_serialize_ir(fields, "gfx1250")
-    for mode in ("cpp", "both"):  # ... and the twin refuses it, loudly.
-        with pytest.raises(TypeError, match=field):
-            lower_qwen3_qk_norm_rope(spec, backend=mode)
+# ------------------------------------------------- the data-driven matrix
+#
+# For every (field, value) the Python outcome of the constructor, the build and
+# the lowering is recorded and the native outcome must equal it: the same IR /
+# LLVM / verifier text on success, the same exception type and message on
+# failure, through the direct binding (a dict of the raw values) and through the
+# routed cpp and both paths (a constructed spec). The one allowed difference is
+# a build Python completes that the C struct cannot carry; it must be a
+# NotImplementedError naming the limit and is listed by
+# test_the_documented_carry_limits.
+
+
+class _Num:
+    """A number only by duck typing: every operation the constructor and the
+    builder apply to a count or a size."""
+
+    def __init__(self, v):
+        self.v = v
+
+    def __le__(self, o):
+        return self.v <= o
+
+    def __mod__(self, o):
+        return self.v % o
+
+    def __floordiv__(self, o):
+        return self.v // o
+
+    def __rtruediv__(self, o):
+        return o / self.v
+
+    def __int__(self):
+        return int(self.v)
+
+    def __index__(self):
+        return int(self.v)
+
+    def __float__(self):
+        return float(self.v)
+
+    def __format__(self, spec):
+        return format(self.v, spec)
+
+    def __str__(self):
+        return f"<num {self.v}>"
+
+    __repr__ = __str__
+
+
+class _OnlyInt:
+    def __init__(self, v):
+        self.v = v
+
+    def __int__(self):
+        return self.v
+
+
+class _OnlyIndex:
+    def __init__(self, v):
+        self.v = v
+
+    def __index__(self):
+        return self.v
+
+
+class _OnlyFloat:
+    def __init__(self, v):
+        self.v = v
+
+    def __float__(self):
+        return self.v
+
+
+class _StrObj:
+    def __init__(self, v):
+        self.v = v
+
+    def __str__(self):
+        return self.v
+
+
+class _EqObj:
+    """Equal to a name, not a str."""
+
+    def __init__(self, v):
+        self.v = v
+
+    def __eq__(self, other):
+        return other == self.v
+
+    __hash__ = None
+
+    def __repr__(self):
+        return f"_EqObj({self.v!r})"
+
+
+class _FmtInt(int):
+    """An int whose str() / format() differ from its value."""
+
+    def __str__(self):
+        return "N"
+
+    def __format__(self, spec):
+        return "N"
+
+
+def _numbers():
+    return [
+        None,
+        True,
+        False,
+        0,
+        1,
+        -1,
+        2,
+        4,
+        8,
+        64,
+        2**31 - 1,
+        2**31,
+        -(2**31),
+        2**40,
+        10**400,
+        _Int(8),
+        _FmtInt(8),
+        4.0,
+        8.0,
+        0.5,
+        -2.0,
+        1e300,
+        math.nan,
+        math.inf,
+        -math.inf,
+        "4",
+        "8",
+        "abc",
+        "",
+        _Str("8"),
+        b"8",
+        [8],
+        (8,),
+        _Num(8),
+        _OnlyInt(8),
+        _OnlyIndex(8),
+        _OnlyFloat(8.0),
+        _StrObj("8"),
+        object(),
+    ]
+
+
+def _head_dims():
+    # No large value: a valid head_dim is unrolled at build time.
+    return [
+        v
+        for v in _numbers()
+        if not (isinstance(v, int) and not isinstance(v, bool) and abs(v) > 4096)
+    ]
+
+
+def _epsilons():
+    return _numbers() + [
+        "1e-6",
+        " 1e-6 ",
+        "nan",
+        "inf",
+        "1_0",
+        1e-45,
+        1e-300,
+        3.4028234663852886e38,
+        3.4028235677973366e38,
+        _Float(1e-5),
+        _Int(3),
+    ]
+
+
+def _strings():
+    return [
+        None,
+        1,
+        True,
+        b"bf16",
+        ["bf16"],
+        "",
+        "bf16",
+        "fp16",
+        "f16",
+        "BF16",
+        "bf16\n",
+        "bf16\0",
+        "half",
+        "interleaved",
+        "interleaved\0",
+        "Half",
+        _Str("fp16"),
+        _Str("interleaved"),
+        _EqObj("bf16"),
+        _EqObj("fp16"),
+        _EqObj("half"),
+        _EqObj("interleaved"),
+        _StrObj("bf16"),
+    ]
+
+
+def _names():
+    return [
+        None,
+        "",
+        0,
+        False,
+        5,
+        1.5,
+        b"ab",
+        ("a",),
+        "x",
+        _Str("sub"),
+        "a/b",
+        "/",
+        "tab\tq",
+        "q\nk",
+        "\u00e9\u2603",
+        "a\0b",
+        "\ud800",
+        "n" * 5000,
+        _StrObj("zz"),
+    ]
+
+
+def _arches():
+    return [
+        "gfx1250",
+        "gfx950",
+        "gfx942",
+        "gfx000",
+        "",
+        "GFX1250",
+        "gfx1250\0",
+        "gfx1250 ",
+        _Str("gfx1250"),
+        None,
+        5,
+        b"gfx1250",
+        ["gfx1250"],
+        ("gfx1250",),
+        object(),
+    ]
+
+
+def _matrix():
+    cases = []
+    for key, values in (
+        ("num_heads", _numbers()),
+        ("head_dim", _head_dims()),
+        ("block_size", _numbers()),
+        ("eps", _epsilons()),
+        ("dtype", _strings()),
+        ("rope_layout", _strings()),
+        ("name", _names()),
+    ):
+        for v in values:
+            cases.append((key, v))
+    for v in _arches():
+        cases.append(("arch", v))
+    return cases
+
+
+_MATRIX = _matrix()
+
+
+def _case_id(case):
+    key, v = case
+    return f"{key}={type(v).__name__}:{str(v)[:24]!r}"
+
+
+def _outcome(fn):
+    try:
+        return ("ok", fn())
+    except BaseException as e:  # noqa: BLE001 - every exception is an outcome
+        return ("err", type(e), str(e))
+
+
+def _kwargs_for(key, value):
+    kwargs = dict(num_heads=4, head_dim=8)
+    arch = "gfx1250"
+    if key == "arch":
+        arch = value
+    else:
+        kwargs[key] = value
+    return kwargs, arch
+
+
+def _carry_limit(spec):
+    """Why a C struct cannot carry a spec Python builds, or None."""
+    for key in ("num_heads", "block_size"):
+        v = int(getattr(spec, key))
+        if not -(2**31) <= v < 2**31:
+            return key
+    name = spec.kernel_name()
+    if "\0" in name:
+        return "kernel name NUL"
+    try:
+        name.encode("utf-8")
+    except UnicodeEncodeError:
+        return "kernel name not UTF-8"
+    return None
+
+
+def _python_entry(entry, kwargs, arch):
+    def run():
+        spec = Qwen3QkNormRopeSpec(**kwargs)
+        k = build_qwen3_qk_norm_rope(spec, arch=arch)
+        if entry == "serialize_ir":
+            return serialize(k)
+        if entry == "lower_llvm":
+            return lower_kernel_to_llvm(k, arch=arch, backend="python")
+        return [str(d) for d in verify(k)]
+
+    return _outcome(run)
+
+
+def _python_builds(kwargs, arch):
+    def run():
+        spec = Qwen3QkNormRopeSpec(**kwargs)
+        build_qwen3_qk_norm_rope(spec, arch=arch)
+        return _carry_limit(spec)
+
+    return _outcome(run)
+
+
+def _compare(python, got, limit):
+    """Native outcome `got` against Python's; `limit` is the carry limit of a
+    build Python completes (else None)."""
+    if python[0] == "ok" or limit is not None:
+        if limit is not None:
+            assert got[0] == "err" and got[1] is NotImplementedError, (python, got)
+            return "carry"
+        assert got == python, (python, got)
+        return "same"
+    assert got[0] == "err", (python, got)
+    assert got[1] is python[1], (python, got)
+    assert got[2] == python[2], (python, got)
+    return "same"
+
+
+@pytest.mark.parametrize("case", _MATRIX, ids=[_case_id(c) for c in _MATRIX])
+def test_matrix_native_outcome_equals_python_outcome(case):
+    key, value = case
+    kwargs, arch = _kwargs_for(*case)
+    built = _python_builds(kwargs, arch)
+    limit = built[1] if built[0] == "ok" else None
+    outcomes = []
+
+    # The direct binding, one entry at a time, from a dict of the raw values.
+    for entry in ("serialize_ir", "lower_llvm", "verify"):
+        python = _python_entry(entry, kwargs, arch)
+        got = _outcome(
+            lambda: getattr(native, f"qwen3_qk_norm_rope_{entry}")({**kwargs}, arch)
+        )
+        outcomes.append(_compare(python, got, limit if built[0] == "ok" else None))
+
+    # The routed paths, from a constructed spec: what the Python route does is
+    # the build, the lowering and the serialization.
+    ctor = _outcome(lambda: Qwen3QkNormRopeSpec(**kwargs))
+    if ctor[0] == "ok":
+        spec = ctor[1]
+
+        def routed(mode):
+            res = lower_qwen3_qk_norm_rope(spec, arch=arch, backend=mode, want_ir=True)
+            return (res.llvm_text, res.ir_text)
+
+        python = _outcome(lambda: routed("python"))
+        for mode in ("cpp", "both"):
+            got = _outcome(lambda: routed(mode))
+            outcomes.append(_compare(python, got, limit if built[0] == "ok" else None))
+    else:
+        # The constructor raised in Python before any route: the direct binding
+        # (above) had to raise the same error.
+        assert all(o == "same" for o in outcomes)
+
+
+def test_the_documented_carry_limits():
+    """Every case where the twin refuses a build Python completes, with the
+    limit: a count outside a C int, or a kernel name a C string cannot hold."""
+    carried = []
+    for key, value in _MATRIX:
+        kwargs, arch = _kwargs_for(key, value)
+        built = _python_builds(kwargs, arch)
+        if built[0] == "ok" and built[1] is not None:
+            carried.append((key, built[1]))
+    assert sorted(set(carried)) == [
+        ("block_size", "block_size"),
+        ("name", "kernel name NUL"),
+        ("name", "kernel name not UTF-8"),
+        ("num_heads", "num_heads"),
+    ]
+
+
+def test_the_matrix_is_large():
+    # Each case runs 3 direct-binding entries and, when the spec constructs, the
+    # routed cpp and both paths.
+    fields = {key for key, _ in _MATRIX}
+    assert len(fields) == 8
+    assert len(_MATRIX) >= 240
 
 
 @pytest.mark.parametrize(
@@ -582,53 +945,12 @@ def test_post_init_refusals_have_the_same_text_natively(kwargs):
     expected = _python_error(lambda: _spec(**kwargs))
     assert isinstance(expected, ValueError)
     fields = _fields(**kwargs)
-    non_str = [k for k in ("dtype", "rope_layout") if k in kwargs and kwargs[k] is None]
-    bool_int = [k for k in ("head_dim",) if kwargs.get(k) is True]
-    if non_str:
-        # A non-str string field is the same ValueError in Python and a
-        # TypeError in the binding (the struct holds a string).
-        with pytest.raises(TypeError, match=non_str[0]):
-            native.qwen3_qk_norm_rope_serialize_ir(fields, "gfx1250")
-        return
-    if bool_int:
-        with pytest.raises(TypeError, match=bool_int[0]):
-            native.qwen3_qk_norm_rope_serialize_ir(fields, "gfx1250")
-        return
     _same_error(
         _python_error(
             lambda: native.qwen3_qk_norm_rope_serialize_ir(fields, "gfx1250")
         ),
         expected,
     )
-
-
-@pytest.mark.parametrize(
-    "fields, field",
-    [
-        (dict(num_heads="4"), "num_heads"),
-        (dict(num_heads=None), "num_heads"),
-        (dict(num_heads=True), "num_heads"),
-        (dict(num_heads=4.0), "num_heads"),
-        (dict(head_dim="8"), "head_dim"),
-        (dict(head_dim=None), "head_dim"),
-        (dict(head_dim=8.0), "head_dim"),
-        (dict(block_size="64"), "block_size"),
-        (dict(block_size=None), "block_size"),
-        (dict(block_size=False), "block_size"),
-        (dict(eps="1e-6"), "eps"),
-        (dict(eps=None), "eps"),
-        (dict(eps=b"1"), "eps"),
-        (dict(dtype=b"fp16"), "dtype"),
-        (dict(dtype=16), "dtype"),
-        (dict(rope_layout=b"half"), "rope_layout"),
-        (dict(rope_layout=1), "rope_layout"),
-        (dict(name=5), "name"),
-        (dict(name=b"x"), "name"),
-    ],
-)
-def test_binding_rejects_a_wrong_type_with_a_type_error(fields, field):
-    with pytest.raises(TypeError, match=field):
-        native.qwen3_qk_norm_rope_serialize_ir(_fields(**fields), "gfx1250")
 
 
 @pytest.mark.parametrize("eps", [1e300, -1e300, 2**200])
@@ -696,15 +1018,16 @@ def test_binding_rejects_unexpected_fields():
         native.qwen3_qk_norm_rope_serialize_ir({"num_heads": 4, "extra": 1}, "gfx1250")
 
 
-def test_name_with_nul_is_refused_natively():
+def test_name_with_nul_is_a_carry_limit_natively():
     spec = _spec(name="a\0b")
     build_qwen3_qk_norm_rope(spec)  # Python builds it
-    with pytest.raises(TypeError, match="NUL"):
-        native.qwen3_qk_norm_rope_serialize_ir(
+    for fn in (
+        lambda: native.qwen3_qk_norm_rope_serialize_ir(
             qwen3_qk_norm_rope_spec_to_dict(spec), "gfx1250"
-        )
-    with pytest.raises(TypeError, match="NUL"):
-        lower_qwen3_qk_norm_rope(spec, backend="cpp")
+        ),
+        lambda: lower_qwen3_qk_norm_rope(spec, backend="cpp"),
+    ):
+        assert type(_python_error(fn)) is NotImplementedError
 
 
 @pytest.mark.parametrize("length", [1015, 3000, 100000])

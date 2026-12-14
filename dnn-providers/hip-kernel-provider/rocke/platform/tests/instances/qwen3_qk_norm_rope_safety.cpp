@@ -256,6 +256,36 @@ bool test_null_arguments()
     ok &= build_ok(
         b, rocke_build_qwen3_qk_norm_rope_new(&b, &null_name, "gfx1250"), "build NULL name");
 
+    // The named build entry (the Python binding's): NULL builder / spec / dtype
+    // refused; a NULL arch is the default; a NULL kernel name uses the
+    // generated one; a given name is used as it is and no validator runs.
+    ok &= check(rocke_build_qwen3_qk_norm_rope_named_new(nullptr, &spec, "gfx1250", "k") == nullptr,
+                "named build NULL builder");
+    ok &= check_builder_refusal(
+        b,
+        rocke_build_qwen3_qk_norm_rope_named_new(&b, nullptr, "gfx1250", "k"),
+        "named NULL spec");
+    ok &= check_builder_refusal(
+        b,
+        rocke_build_qwen3_qk_norm_rope_named_new(&b, &null_dtype, "gfx1250", "k"),
+        "named NULL dtype");
+    ok &= check_builder_refusal(b,
+                                rocke_build_qwen3_qk_norm_rope_named_new(&b, &spec, "gfx000", "k"),
+                                "named unknown arch",
+                                "unknown gfx target 'gfx000'");
+    ok &= build_ok(b,
+                   rocke_build_qwen3_qk_norm_rope_named_new(&b, &spec, nullptr, nullptr),
+                   "named NULL arch");
+    ok &= build_ok(
+        b, rocke_build_qwen3_qk_norm_rope_named_new(&b, &spec, "gfx1250", "hTrue_d64"), "named");
+    {
+        auto odd = spec;
+        odd.num_heads = 0; // the validator would refuse it; the named entry does not run it
+        ok &= build_ok(b,
+                       rocke_build_qwen3_qk_norm_rope_named_new(&b, &odd, "gfx1250", "h0.5"),
+                       "named no validator");
+    }
+
     // grid: NULL spec, NULL out.
     int out[3] = {-1, -1, -1};
     ok &= check(!rocke_qwen3_qk_norm_rope_grid(4, nullptr, out), "grid NULL spec");
@@ -494,6 +524,28 @@ bool test_allocation_failures()
             const bool whole = k != nullptr && rocke_ir_builder_ok(&g_builder);
             rocke_ir_builder_free(&g_builder);
             return check(whole, "build without a failed allocation succeeds");
+        });
+
+    // The named entry: the same, with the caller's kernel name.
+    ok &= sweep_allocation_failures(
+        "named build",
+        true,
+        [&]() {
+            std::memset(&g_builder, 0, sizeof(g_builder));
+            rocke_kernel_def_t* k = rocke_build_qwen3_qk_norm_rope_named_new(
+                &g_builder, &spec, "gfx1250", "hTrue_d2");
+            disarm();
+            return k;
+        },
+        [&](rocke_kernel_def_t* k) {
+            const bool reported = k == nullptr && !rocke_ir_builder_ok(&g_builder);
+            rocke_ir_builder_free(&g_builder);
+            return reported;
+        },
+        [&](rocke_kernel_def_t* k) {
+            const bool whole = k != nullptr && rocke_ir_builder_ok(&g_builder);
+            rocke_ir_builder_free(&g_builder);
+            return check(whole, "named build without a failed allocation succeeds");
         });
 
     // The same under a refusal that formats a long message.

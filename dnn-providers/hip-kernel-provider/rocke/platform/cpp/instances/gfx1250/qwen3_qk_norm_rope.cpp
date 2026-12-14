@@ -131,7 +131,8 @@ std::tuple<bool, const char*> py__require_supported(const char* arch)
 /* py: build_qwen3_qk_norm_rope (qwen3_qk_norm_rope.py:135) */
 rocke_kernel_def_t* py_build_qwen3_qk_norm_rope(rocke_ir_builder_t* b,
                                                 const rocke_qwen3_qk_norm_rope_spec_t* spec,
-                                                const char* arch)
+                                                const char* arch,
+                                                const char* kernel_name)
 {
     std::tuple<bool, const char*> require_supported_1 = py__require_supported(arch);
     bool ok = std::get<0>(require_supported_1);
@@ -145,7 +146,8 @@ rocke_kernel_def_t* py_build_qwen3_qk_norm_rope(rocke_ir_builder_t* b,
     int64_t half = py::floordiv(H, 2);
     int nh = spec->num_heads;
     int bs = spec->block_size;
-    std::string kernel_name_3 = py_Qwen3QkNormRopeSpec_kernel_name(spec);
+    std::string kernel_name_3 = kernel_name != nullptr ? std::string(kernel_name)
+                                                       : py_Qwen3QkNormRopeSpec_kernel_name(spec);
     py_adapt::init_builder(b, (kernel_name_3).c_str());
     [[maybe_unused]] const char* fence = nullptr;
     int seq_guards_count = 0;
@@ -383,7 +385,27 @@ rocke_kernel_def_t* rocke_build_qwen3_qk_norm_rope_new(rocke_ir_builder_t* b,
     return py_adapt::kernel_entry(b, [&]() -> rocke_kernel_def_t* {
         require_spec(spec);
         py_Qwen3QkNormRopeSpec___post_init__(spec);
-        return py_build_qwen3_qk_norm_rope(b, spec, arch != nullptr ? arch : "gfx1250");
+        return py_build_qwen3_qk_norm_rope(b, spec, arch != nullptr ? arch : "gfx1250", nullptr);
+    });
+}
+
+/* Hand-added entry: build_qwen3_qk_norm_rope for a caller that has already run
+ * the spec validator and the arch check with Python's own conversions (the
+ * Python binding, for values a C struct holds only after int() / float()), and
+ * that names the kernel itself: Python's name is built from the values'
+ * str() / format(), which a C int cannot reproduce (a bool or a float
+ * head count reads "hTrue" / "h4.0"). Neither the validator nor the generated
+ * name is run; `kernel_name` NULL falls back to the generated name. */
+rocke_kernel_def_t*
+    rocke_build_qwen3_qk_norm_rope_named_new(rocke_ir_builder_t* b,
+                                             const rocke_qwen3_qk_norm_rope_spec_t* spec,
+                                             const char* arch,
+                                             const char* kernel_name)
+{
+    return py_adapt::kernel_entry(b, [&]() -> rocke_kernel_def_t* {
+        require_spec(spec);
+        return py_build_qwen3_qk_norm_rope(
+            b, spec, arch != nullptr ? arch : "gfx1250", kernel_name);
     });
 }
 
