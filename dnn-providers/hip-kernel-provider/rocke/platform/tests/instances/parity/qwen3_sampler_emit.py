@@ -21,12 +21,14 @@
 # wall from the minimum to above the hardware thread cap) and the default
 # spec. Bare-spec configs build at the driver's home arch gfx1250
 # (run_emit's arch=), idx 12/13 pin gfx950/gfx942 explicitly to cover the
-# arch-swap paths. Configs 14..19 are rejected at spec construction (the
-# Python
-# validator, __post_init__, raises; the C side must refuse the same
-# spec-init conditions): an unsupported logits dtype, a non-power-of-two
-# block size, a zero block size, a negative block size, a logits dtype
-# carrying a control character and a kernel name carrying one.
+# arch-swap paths. Configs 14, 15, 17 and 18 are rejected at spec construction
+# (the Python validator, __post_init__, raises; the C side must refuse the same
+# spec-init conditions): an unsupported logits dtype, a non-power-of-two block
+# size, a negative block size and a logits dtype carrying a control character.
+# Configs 16 (block size 0: it passes the power-of-two mask, so both engines
+# build it and lower an empty `[0 x i8]` LDS pool), 19 (a kernel name carrying a
+# control character) and 20..23 (long and multi-byte names, a 2**30 block size)
+# build.
 import sys
 
 from rocke.instances.gfx1250.qwen3_sampler import (
@@ -77,8 +79,8 @@ def _spec(idx: int) -> Qwen3GreedySamplerSpec:
         # 3 is not a power of two.
         return Qwen3GreedySamplerSpec(block_size=3)
     if idx == 16:
-        # block_size 0 passes the power-of-two mask but allocates an empty
-        # LDS pool; the validator should reject it.
+        # block_size 0 passes the power-of-two mask: Python builds it and lowers
+        # an empty LDS pool; the twin must do the same.
         return Qwen3GreedySamplerSpec(block_size=0)
     if idx == 17:
         # Negative block size: 0 and -8 are both powers of two.

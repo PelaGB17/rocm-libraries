@@ -12,8 +12,8 @@
    ]
   }
  },
- "built": 16,
- "configs": 20,
+ "built": 20,
+ "configs": 24,
  "driver": {},
  "emit": "qwen3_sampler_emit",
  "funcs": {
@@ -21,7 +21,7 @@
    "args": [
     "self"
    ],
-   "calls": 20,
+   "calls": 24,
    "params": {
     "self": [
      "Qwen3GreedySamplerSpec"
@@ -36,7 +36,7 @@
    "args": [
     "self"
    ],
-   "calls": 16,
+   "calls": 20,
    "params": {
     "self": [
      "Qwen3GreedySamplerSpec"
@@ -51,7 +51,7 @@
    "args": [
     "dtype"
    ],
-   "calls": 16,
+   "calls": 20,
    "params": {
     "dtype": [
      "str"
@@ -66,7 +66,7 @@
    "args": [
     "arch"
    ],
-   "calls": 16,
+   "calls": 20,
    "params": {
     "arch": [
      "str"
@@ -82,7 +82,7 @@
     "spec",
     "arch"
    ],
-   "calls": 16,
+   "calls": 20,
    "params": {
     "arch": [
      "str"
@@ -98,5 +98,5 @@
   }
  },
  "rejected": 4,
- "seconds": 0.05
+ "seconds": 0.07
 }

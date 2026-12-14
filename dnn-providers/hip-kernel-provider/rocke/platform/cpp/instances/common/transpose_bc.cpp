@@ -435,7 +435,17 @@ rocke_kernel_def_t* rocke_build_transpose_bc_ex(rocke_ir_builder_t* b,
             refusal_code = ROCKE_ERR_OOM;
         }
     }
-    if(rocke_ir_builder_init(b, refusal != nullptr ? "" : name.c_str()) != ROCKE_OK)
+    /* Nothing may leave through the C boundary, the init included. */
+    rocke_status_t init_status = ROCKE_ERR_VALUE;
+    try
+    {
+        init_status = rocke_ir_builder_init(b, refusal != nullptr ? "" : name.c_str());
+    }
+    catch(...)
+    {
+        return nullptr;
+    }
+    if(init_status != ROCKE_OK)
         return nullptr;
     if(refusal != nullptr)
     {

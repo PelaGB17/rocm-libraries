@@ -454,10 +454,18 @@ rocke_kernel_def_t* rocke_build_batched_transpose2d_ex(rocke_ir_builder_t* b,
             refusal_code = ROCKE_ERR_OOM;
         }
     }
-    if(rocke_ir_builder_init(b, refusal != NULL ? "" : name.c_str()) != ROCKE_OK)
+    /* Nothing may leave through the C boundary, the init included. */
+    rocke_status_t init_status = ROCKE_ERR_VALUE;
+    try
+    {
+        init_status = rocke_ir_builder_init(b, refusal != NULL ? "" : name.c_str());
+    }
+    catch(...)
     {
         return NULL;
     }
+    if(init_status != ROCKE_OK)
+        return NULL;
     if(refusal != NULL)
     {
         rocke_i_set_err_msg(b, refusal_code, refusal);

@@ -352,7 +352,7 @@ def test_twin_is_selected_under_cpp_and_both(monkeypatch, engine_calls, mode):
     assert imports, "the engine was never imported"
     names = [n for n, _, _ in entries]
     assert "qwen3_token_embedding_lower_llvm" in names
-    assert "qwen3_token_embedding_serialize_ir" in names or mode == "cpp"
+    assert "qwen3_token_embedding_serialize_ir" in names  # want_ir=True: both modes
     assert all(s == qwen3_token_embedding_spec_to_dict(spec) for _, s, _ in entries)
     assert all(a == "gfx1250" for _, _, a in entries)
 
