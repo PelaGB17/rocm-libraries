@@ -1194,6 +1194,29 @@ if(ROCKE_INSTALL_TESTS)
         ENVIRONMENT "\${_rocke_platform_pytest_environment}"
         TIMEOUT ${ROCKE_TEST_TIMEOUT_TOOLCHAIN})
       string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES "${_rocke_pytest_entry}")
+      # The transpose bridge tests import rocke_engine at module level (a missing
+      # engine fails them; they never skip), so each runs in an entry of its own,
+      # registered only where the build makes the engine, and no part collects
+      # them.
+      list(APPEND _ROCKE_PLATFORM_PYTEST_IGNORE_instances_dispatch
+           instances/test_batched_transpose_cpp_bridge.py
+           instances/test_transpose_bc_cpp_bridge.py)
+      if(ROCKE_BUILD_PYBIND AND NOT WIN32)
+        rocke_installed_pytest_entry(_rocke_pytest_entry rocke_batched_transpose_bridge_pytest
+          TESTS "${ROCKE_TEST_CTEST_REL}tests/instances/test_batched_transpose_cpp_bridge.py"
+          ARGUMENTS -m "${_ROCKE_PLATFORM_PYTEST_MARKERS}" -v -rs ${_ROCKE_PLATFORM_PYTEST_ITEM_TIMEOUT}
+          LABELS ckc python host standard
+          ENVIRONMENT "\${_rocke_platform_pytest_environment}"
+          TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
+        string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES "${_rocke_pytest_entry}")
+        rocke_installed_pytest_entry(_rocke_pytest_entry rocke_transpose_bc_bridge_pytest
+          TESTS "${ROCKE_TEST_CTEST_REL}tests/instances/test_transpose_bc_cpp_bridge.py"
+          ARGUMENTS -m "${_ROCKE_PLATFORM_PYTEST_MARKERS}" -v -rs ${_ROCKE_PLATFORM_PYTEST_ITEM_TIMEOUT}
+          LABELS ckc python host standard
+          ENVIRONMENT "\${_rocke_platform_pytest_environment}"
+          TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
+        string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES "${_rocke_pytest_entry}")
+      endif()
       set(_rocke_pytest_other_arguments
           "${ROCKE_TEST_CTEST_REL}tests" --ignore "${ROCKE_TEST_CTEST_REL}tests/library")
       foreach(_rocke_pytest_group IN LISTS _ROCKE_PLATFORM_PYTEST_GROUPS)
