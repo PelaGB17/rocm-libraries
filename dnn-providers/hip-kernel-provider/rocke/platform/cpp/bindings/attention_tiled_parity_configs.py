@@ -4269,6 +4269,11 @@ GFX942_ATTENTION_TILED_2D += [
 GFX942_ATTENTION_TILED_2D += [dict(_GFX942_ALIBI_16X16)]
 # idx75: idx56 at block 64 (the 16x16 default arm, post_qk).
 GFX942_ATTENTION_TILED_2D += [{**GFX942_ATTENTION_TILED_2D[56], "block_size": 64}]
+# idx76-77: the K-sliced rings dispatch builds for ALiBi: idx26 (D64, the
+# pre_qk_invariant default) and idx27 (fp16 D128 depth 2, pre_qk).
+GFX942_ATTENTION_TILED_2D += [
+    {**GFX942_ATTENTION_TILED_2D[i], "use_alibi": True} for i in (26, 27)
+]
 
 # idx124-127: ALiBi at the slope sites idx16/17 miss (per-row hoist, transposed 32x32 slopes).
 GFX950_ATTENTION_TILED_2D += [

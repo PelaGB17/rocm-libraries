@@ -987,19 +987,23 @@ class AttentionSpec:
     # Additive bias appends four kernel params, so it is a distinct kernel too;
     # bias-off leaves kernel_name / spec_hash unchanged, like emit_lse.
     use_additive_bias: bool = False
+    # ALiBi is a compile-time kernel variant (a distinct kernel), so it must not
+    # collapse onto the ALiBi-off kernel_name / spec_hash; off leaves both unchanged.
+    use_alibi: bool = False
 
     def __post_init__(self) -> None:
         # identity() and kernel_name() branch on these, so a truthy non-bool
         # (1, "yes") would silently produce another identity: refuse it instead.
         require_bool("emit_lse", self.emit_lse)
         require_bool("use_additive_bias", self.use_additive_bias)
+        require_bool("use_alibi", self.use_alibi)
 
     def identity(self) -> dict:
-        """``spec_hash`` payload: every field, except ``emit_lse`` and
-        ``use_additive_bias`` when they are off, so such a spec keeps the hash
-        that stored caches already hold."""
+        """``spec_hash`` payload: every field, except ``emit_lse``,
+        ``use_additive_bias`` and ``use_alibi`` when they are off, so such a spec
+        keeps the hash that stored caches already hold."""
         payload = asdict(self)
-        for name in ("emit_lse", "use_additive_bias"):
+        for name in ("emit_lse", "use_additive_bias", "use_alibi"):
             if not payload[name]:
                 del payload[name]
         return payload
@@ -1029,6 +1033,8 @@ class AttentionSpec:
             parts.append("lse")
         if self.use_additive_bias:
             parts.append("addb")
+        if self.use_alibi:
+            parts.append("alibi")
         return kernel_name_join(*parts)
 
 

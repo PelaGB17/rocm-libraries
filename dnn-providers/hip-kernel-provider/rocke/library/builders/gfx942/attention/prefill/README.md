@@ -153,12 +153,13 @@ with the buffer passed as `tensors["lse"]` to `bind_torch`; hipDNN does not yet.
 
 ### Optional ALiBi
 
-`use_alibi=True` adds the ALiBi term `slope(h) * (k - q)` to the scaled scores before
+`use_alibi=True` adds the ALiBi term `slope(h) * (j - i)` to the scaled scores before
 the mask (hipDNN semantics). The kernel reads a caller FP32 `[Hq]` tensor passed as
 `alibi_slopes=` to `run_attention_dense_torch`, or, when none is passed (a null
 `alibi_slopes_ptr`), computes hipDNN's slopes from the query head count; one binary
 serves both.
-`q` and `k` are top-left positions; with `emit_lse=True` the LSE includes the term.
+`i` and `j` are the query and key token indices (top-left positions) and `h` the query
+head; with `emit_lse=True` the LSE includes the term.
 hipDNN defines ALiBi on the top-left diagonal only, so bottom-right causal with ALiBi
 refuses `emit_lse` (its LSE would depend on that choice; O does not). With the flag off the emitted kernel is
 unchanged. Sinks need a top-left causal mask; paged and packed (varlen) inputs

@@ -2086,6 +2086,27 @@ def cases():
             "alibi_bottom_right_sq256",
             {"use_alibi": True, "seqlen_q": 256, "causal_bottom_right": True},
         ),
+        # The modes "auto" does not pick for D128 causal: post_qk on both grids,
+        # pre_qk on the persistent one (full attention).
+        ("alibi_post_qk_sq512", {"use_alibi": True, "alibi_mode": "post_qk"}),
+        (
+            "persist_alibi_post_qk_sq512",
+            {
+                "persistent": True,
+                "num_persistent": 256,
+                "use_alibi": True,
+                "alibi_mode": "post_qk",
+            },
+        ),
+        (
+            "persist_alibi_full_sq512",
+            {
+                "persistent": True,
+                "num_persistent": 256,
+                "use_alibi": True,
+                "causal": False,
+            },
+        ),
     ):
         add(
             "attention_dense",
@@ -2322,6 +2343,13 @@ def cases():
                 "causal": False,
                 "emit_lse": True,
             },
+        ),
+        # D64 causal, where "auto" turns on the occupancy: pre_qk_invariant at
+        # the default, post_qk at waves_per_eu 4.
+        ("alibi_d64_fp16_sq512", {"use_alibi": True, "head_size": 64, "dtype": "fp16"}),
+        (
+            "alibi_d64_wpe4_sq512",
+            {"use_alibi": True, "head_size": 64, "waves_per_eu": 4},
         ),
     ):
         add(

@@ -203,7 +203,11 @@ def _bias_reject(req: SdpaRequest) -> tuple[bool, str] | None:
         # Out of scope: only the per-score add (alibi_mode post_score) composes
         # with a score bias, and nothing tests the pair on the paths that would
         # add both.
-        return False, "bias: ALiBi with an additive bias is not supported"
+        return (
+            False,
+            "bias: NOT_YET_IMPLEMENTED: ALiBi with an additive bias is not tested "
+            "on the unified kernels",
+        )
     bias = req.bias.tensor
     if bias.ragged_offset is not None:
         return False, "bias: a ragged bias is not carried by the unified kernels"

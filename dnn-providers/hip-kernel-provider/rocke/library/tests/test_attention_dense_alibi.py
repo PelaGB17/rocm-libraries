@@ -314,8 +314,8 @@ def test_slope_source_is_picked_at_run_time(arch):
     + [
         pytest.param("gfx950", dict(persistent=True, **over), id=f"persistent-{i}")
         for i, over in (
-            ("wide_dma", {}),
-            ("window", dict(wide_lds_dma=False, sliding_window=128)),
+            ("wide_dma", dict(wide_lds_dma=True)),
+            ("window", dict(sliding_window=128)),
         )
     ],
 )

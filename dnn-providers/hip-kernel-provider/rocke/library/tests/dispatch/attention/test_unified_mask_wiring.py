@@ -591,6 +591,18 @@ class TestBandDistinctIdentity(unittest.TestCase):
                 self.assertIn("tl", tl.spec.kernel_name().split("_"))
                 self.assertNotIn("tl", br.spec.kernel_name().split("_"))
 
+    def test_alibi_is_its_own_kernel_with_the_off_identity_unchanged(self):
+        # ALiBi-off specs must keep the identity (hash payload) stored caches hold.
+        on = dispatch_attention(_req(mask_type=TOP_LEFT, use_alibi=True)).spec
+        off = dispatch_attention(_req(mask_type=TOP_LEFT)).spec
+        self.assertTrue(on.use_alibi)
+        self.assertFalse(off.use_alibi)
+        self.assertNotEqual(on.identity(), off.identity())
+        self.assertIn("alibi", on.kernel_name().split("_"))
+        self.assertNotIn("alibi", off.kernel_name().split("_"))
+        self.assertNotIn("use_alibi", off.identity())
+        self.assertIn("use_alibi", on.identity())
+
     def test_top_left_at_equal_length_is_still_the_top_left_kernel(self):
         # The request's seqlen_q / seqlen_k are batch maxima for the unified family, so
         # a "square" TOP_LEFT request can still carry q != kv sequences (the PR's own

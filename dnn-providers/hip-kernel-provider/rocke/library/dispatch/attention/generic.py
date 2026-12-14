@@ -140,6 +140,7 @@ def _make_candidate(*, path: str, priority: int) -> KernelCandidate:
             sliding_window=problem.sliding_window,
             emit_lse=problem.emit_lse,
             use_additive_bias=problem.use_additive_bias,
+            use_alibi=problem.use_alibi,
         )
 
     candidate = KernelCandidate(

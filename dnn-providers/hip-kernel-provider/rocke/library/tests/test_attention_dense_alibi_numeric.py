@@ -371,3 +371,25 @@ def test_fp8_kv(dtype, causal):
     if _ARCH != "gfx950":
         pytest.skip("fp8 KV dense is gfx950-only")
     _check(_run_case(dtype=dtype, heads=(12, 4), causal=causal, fp8_kv=True), dtype)
+
+
+@pytest.mark.parametrize("mode", ["pre_qk", "post_qk", "pre_qk_invariant"])
+@pytest.mark.parametrize("lse", [True, False], ids=["lse", "nolse"])
+@pytest.mark.parametrize("causal", [True, False], ids=["causal", "full"])
+def test_wide_dma(mode, lse, causal):
+    # Dispatch serves ALiBi on the wide-DMA body, whose K/V staging differs
+    # from the narrow persistent body's.
+    if _ARCH != "gfx950":
+        pytest.skip("wide LDS DMA is gfx950-only")
+    case = _run_case(
+        dtype="bf16",
+        heads=(8, 2),
+        sq=256,
+        skv=512,
+        causal=causal,
+        lse=lse,
+        persistent=True,
+        wide_lds_dma=True,
+        alibi_mode=mode,
+    )
+    _check(case, "bf16", lse=lse)

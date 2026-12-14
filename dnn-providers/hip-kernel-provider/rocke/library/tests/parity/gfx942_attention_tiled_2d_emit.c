@@ -1217,6 +1217,13 @@ static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
         make_spec(56, s);
         s->block_size = 64;
         break;
+    /* cfg76-77: the K-sliced rings dispatch builds for ALiBi: cfg26 (D64, the
+     * pre_qk_invariant default) and cfg27 (fp16 D128 depth 2, pre_qk). */
+    case 76:
+    case 77:
+        make_spec(idx == 76 ? 26 : 27, s);
+        s->use_alibi = true;
+        break;
     default:
         return -1;
     }

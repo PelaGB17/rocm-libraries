@@ -111,8 +111,8 @@ builder `build_attention_dense`). Engine: `hipkernel:Gfx950AttentionDense`.
   derive from it. A new version is a new versioned name, one new row, and the row it
   supersedes turned `LEGACY`. The bias and ALiBi contracts are versioned with the current one, so a new
   current version needs a new bias and a new ALiBi version too: three new names, three new rows with the bias and ALiBi
-  rows after the current one (`isContractTable` refuses a table whose bias row comes first),
-  and both superseded rows turned `LEGACY`. A table holds at most 8 legacy rows
+  rows after the current one (`isContractTable` refuses a bias or ALiBi row before the current one),
+  and all three superseded rows turned `LEGACY`. A table holds at most 8 legacy rows
   (`ATTENTION_DENSE_MAX_LEGACY_CONTRACTS`). A change of the kernel arguments also needs the
   shared ABI code (`AttentionDenseAbi` and the argument builders in
   `packs/AttentionDenseCommon.hpp` and `packs/AttentionDenseNative.cpp`) and a saved-plan

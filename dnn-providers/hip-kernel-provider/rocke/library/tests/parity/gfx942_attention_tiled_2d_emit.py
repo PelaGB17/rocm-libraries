@@ -1228,6 +1228,10 @@ _CONFIGS[74] = dict(_ALIBI_16X16)
 # cfg75: cfg56 (16x16 at KV block 32, the per-score add) at block 64, where the
 # default is post_qk.
 _CONFIGS[75] = dict(_CONFIGS[56], block_size=64)
+# cfg76-77: the K-sliced rings dispatch builds for ALiBi: cfg26 (D64, the
+# pre_qk_invariant default) and cfg27 (fp16 D128 depth 2, pre_qk).
+_CONFIGS[76] = dict(_CONFIGS[26], use_alibi=True)
+_CONFIGS[77] = dict(_CONFIGS[27], use_alibi=True)
 
 
 def _kernel(idx: int):

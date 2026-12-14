@@ -59,6 +59,8 @@ rocke_value_t* rocke_attn_alibi_slope(rocke_ir_builder_t* b,
         rocke_value_t* num_bytes = rocke_b_mul(b, num_heads, rocke_b_const_i32(b, 4));
         rocke_value_t* rsrc = rocke_b_buffer_rsrc(b, slopes, num_bytes);
         rocke_value_t* voffset = rocke_b_mul(b, head, rocke_b_const_i32(b, 4));
+        // A raw buffer load at or past num_records returns 0: the out-of-range
+        // head of a padded row reads that instead of faulting.
         rocke_value_t* given
             = rocke_b_buffer_load(b, rsrc, voffset, rocke_b_const_i32(b, 0), rocke_f32());
         rocke_b_scf_yield(b, &given, 1);

@@ -242,7 +242,10 @@ def test_alibi_with_bias_is_declined_as_bias():
     req = _unified_request(
         alibi=True, right_bound=0, bias=SdpaBias(packed((2, 4, 8, 8)))
     )
-    assert _declined(req) == "bias: ALiBi with an additive bias is not supported"
+    assert _declined(req) == (
+        "bias: NOT_YET_IMPLEMENTED: ALiBi with an additive bias is not tested "
+        "on the unified kernels"
+    )
 
 
 def test_mma_core_mode_other_than_the_dtype_is_declined():
