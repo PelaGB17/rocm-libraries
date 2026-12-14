@@ -561,8 +561,9 @@ bool test_refusals_and_limits()
                     "a long unknown arch reason is carried whole");
     }
 
-    // The planned entries run the validating entries' checks (see the header):
-    // they refuse a dtype name the validator does not admit, with its text.
+    // The planned entries run no dtype validator (it ran on the caller's field
+    // objects): they build the dtype names they are given, and refuse a name
+    // `_dtype_ir` does not know.
     {
         const auto plan = default_plan();
         ok &= build_ok(b,
@@ -577,7 +578,7 @@ bool test_refusals_and_limits()
             b,
             rocke_build_qwen3_kv_append_rope_planned_new(&b, &odd, "gfx1250", &plan),
             "planned append unknown dtype name",
-            "kv_storage_dtype must be bf16/fp8e4m3/bf8e5m2");
+            "unsupported dtype 'f32'");
         auto odd_dq = dq;
         odd_dq.output_dtype = "f32";
         const rocke_qwen3_kv_cache_dequant_plan_t dplan = {nullptr, true};
@@ -585,7 +586,7 @@ bool test_refusals_and_limits()
             b,
             rocke_build_qwen3_kv_dequant_smoke_planned_new(&b, &odd_dq, "gfx1250", &dplan),
             "planned dequant unknown dtype name",
-            "output_dtype must be 'fp16' or 'bf16'");
+            "unsupported dtype 'f32'");
     }
 
     // Output buffers: undersized fails with ROCKE_ERR_VALUE, never truncates.
@@ -870,7 +871,8 @@ bool test_strides_and_plan_contract()
                                     "strides past a C int are refused, not wrapped",
                                     "outside a C int");
     }
-    // The planned entries refuse what the validating ones refuse, with its text.
+    // The planned entries take the caller's plan as given (the header says why),
+    // and refuse a dtype name the build does not know.
     auto spec = rocke_qwen3_kv_cache_append_rope_spec_default();
     rocke_qwen3_kv_cache_append_rope_plan_t plan{};
     plan.block_size = spec.block_size;
@@ -886,29 +888,14 @@ bool test_strides_and_plan_contract()
     ok &= build_ok(b,
                    rocke_build_qwen3_kv_append_rope_planned_new(&b, &spec, "gfx1250", &plan),
                    "plan builds");
-    rocke_qwen3_kv_cache_append_rope_plan_t odd = plan;
-    odd.head_dim = 63;
-    std::memset(&b, 0, sizeof b);
-    ok &= check_builder_refusal(
-        b,
-        rocke_build_qwen3_kv_append_rope_planned_new(&b, &spec, "gfx1250", &odd),
-        "plan head_dim is validated",
-        "fixed at d64 block16");
-    odd = plan;
-    odd.block_size = 17;
-    std::memset(&b, 0, sizeof b);
-    ok &= check_builder_refusal(
-        b,
-        rocke_build_qwen3_kv_append_rope_planned_new(&b, &spec, "gfx1250", &odd),
-        "plan block_size is validated");
     auto bad_dtype = spec;
     bad_dtype.input_dtype = "f32";
     std::memset(&b, 0, sizeof b);
     ok &= check_builder_refusal(
         b,
         rocke_build_qwen3_kv_append_rope_planned_new(&b, &bad_dtype, "gfx1250", &plan),
-        "spec dtype is validated",
-        "input_dtype must be 'fp16' or 'bf16'");
+        "spec dtype name is refused by the build",
+        "unsupported dtype 'f32'");
     auto dq = rocke_qwen3_kv_cache_dequant_spec_default();
     dq.kv_storage_dtype = "fp8e4m3";
     rocke_qwen3_kv_cache_dequant_plan_t dplan{};
@@ -922,8 +909,8 @@ bool test_strides_and_plan_contract()
     ok &= check_builder_refusal(
         b,
         rocke_build_qwen3_kv_dequant_smoke_planned_new(&b, &dq, "gfx1250", &dplan),
-        "dequant plan spec is validated",
-        "output_dtype must be 'fp16' or 'bf16'");
+        "dequant plan dtype name is refused by the build",
+        "unsupported dtype 'f32'");
     return ok;
 }
 
