@@ -32,7 +32,8 @@ set(ROCKE_WINDOWS_UNTIMED_ENTRIES
     rocke_library_attention_bwd_hipdnn_pytest
     rocke_library_attention_dense_bias_gpu_pytest
     rocke_library_attention_strided_gpu_pytest
-    rocke_native_golden_ll)
+    rocke_native_golden_ll
+    rocke_qwen3_sampler_safety)
 
 # Set <out_var> to TRUE when this configure registers the installed entry
 # <name>, else to FALSE and say why: Windows leaves out the entries of

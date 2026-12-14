@@ -27,13 +27,21 @@ namespace
 /* py: __post_init__ (qwen3_sampler.py:68) */
 void py_Qwen3GreedySamplerSpec___post_init__(const rocke_qwen3_sampler_spec_t* self)
 {
+    /* hand edit: a NULL spec is a refusal, not a crash. */
+    if(self == nullptr)
+    {
+        throw ckc::ValueError(std::string("null spec"));
+    }
     if(!(py::eq(self->logits_dtype, "f32") || py::eq(self->logits_dtype, "fp32")
          || py::eq(self->logits_dtype, "bf16") || py::eq(self->logits_dtype, "fp16")
          || py::eq(self->logits_dtype, "f16")))
     {
         throw ckc::ValueError(std::string("logits_dtype must be f32/bf16/fp16"));
     }
-    if((self->block_size & (self->block_size - 1)) != 0)
+    /* hand edit: Python ints do not wrap. In C `block_size - 1` overflows for
+     * INT_MIN (undefined; wrapped it would read as a power of two where Python's
+     * -2**31 & (-2**31 - 1) is nonzero), so the mask is formed in 64 bits. */
+    if(((int64_t)self->block_size & ((int64_t)self->block_size - 1)) != 0)
     {
         throw ckc::ValueError(std::string("block_size must be a power of two"));
     }
@@ -42,6 +50,16 @@ void py_Qwen3GreedySamplerSpec___post_init__(const rocke_qwen3_sampler_spec_t* s
 /* py: kernel_name (qwen3_sampler.py:74) */
 std::string py_Qwen3GreedySamplerSpec_kernel_name(const rocke_qwen3_sampler_spec_t* self)
 {
+    /* hand edit: NULL spec / dtype are refusals; std::string(nullptr) is
+     * undefined. */
+    if(self == nullptr)
+    {
+        throw ckc::ValueError(std::string("null spec"));
+    }
+    if(self->logits_dtype == nullptr)
+    {
+        throw ckc::ValueError(std::string("logits_dtype must be f32/bf16/fp16"));
+    }
     std::string e_2 = std::string("bs") + py::str(self->block_size);
     std::vector<std::string> parts_1;
     parts_1.push_back(std::string(self->logits_dtype));
@@ -242,6 +260,11 @@ bool rocke_qwen3_sampler_qwen3_greedy_sampler_grid(int num_tokens,
                                                    const rocke_qwen3_sampler_spec_t* spec,
                                                    int* out)
 {
+    /* hand edit: a NULL out is a failure, not a write through NULL. */
+    if(out == nullptr)
+    {
+        return false;
+    }
     const auto res_ = py_qwen3_greedy_sampler_grid(num_tokens, spec);
     for(int i = 0; i < 3; ++i)
         out[i] = (int)res_[(size_t)i];

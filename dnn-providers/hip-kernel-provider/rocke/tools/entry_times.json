@@ -1,6 +1,9 @@
 {
   "linux": {
     "sources": {
+      "Linux x64 host CTest (GCC 13.3), qwen3_sampler safety test, 2026-12-14": [
+        "rocke_qwen3_sampler_safety"
+      ],
       "Linux x64 host CTest (GCC 13.3 / Clang 18.1), unsharded gfx942 kda_chunkwise safety test, 2026-12-09": [
         "rocke_gfx942_kda_chunkwise_safety"
       ],
@@ -296,6 +299,7 @@
       "rocke_pytest_runtime_tools": 16.82,
       "rocke_python_import_smoke": 0.67,
       "rocke_qk_scale_spec_validate": 0.0,
+      "rocke_qwen3_sampler_safety": 0.0,
       "rocke_reference_common_pytest": 12.47,
       "rocke_scf_for_lowering_restores_names": 0.0,
       "rocke_scf_for_name_reuse": 0.0,
