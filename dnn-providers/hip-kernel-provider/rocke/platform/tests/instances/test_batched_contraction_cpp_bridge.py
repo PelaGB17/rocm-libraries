@@ -51,8 +51,8 @@ trait.pipeline, scheduler, epilogue
 trait.<flag>                  truthiness (``if trait.pad_m``): any object is
         carried as ``bool(value)``; a flag the builder never reads takes any.
 trait.<int>                   only where the builder reads it (chiplet_*, split_k
-        ...): a number is carried as ``int(value)`` when in range; unread, any
-        object.
+        ...): a number is carried as ``int(value)`` when it is a C int; unread,
+        any object.
 trait.waves_per_eu            ``int()`` in the lowering and a float / int attribute
         in the IR: a float is carried for ``.ll`` and refused for the IR.
 arch                          ``ArchTarget.from_gfx``: a dict lookup; unknown or
@@ -61,12 +61,12 @@ arch                          ``ArchTarget.from_gfx``: a dict lookup; unknown or
 
 The documented gap of the twin (a ``NotImplementedError`` ending "use the python
 backend") is only a value Python accepts that a C int or C string cannot carry
-without changing what Python emits: an integer outside the range the twin is held
-to parity on (tile / warp / wave 1..4096, block_size 0..2**20, the other trait
-ints 0..65536, ab_load_elem_bytes 1..1024, grid m / n 0..2**30), a float / bool
-dimension that is part of the kernel name, a NUL or a lone surrogate in a C string,
-a single-use iterator batch shape, a batch product beyond 2**62 and a launch grid
-whose z extent is outside a C int.
+without changing what Python emits: a float / bool dimension that is part of the
+kernel name, a NUL or a lone surrogate in a C string, a single-use iterator batch
+shape, an integer outside a C int where the builder reads it, a derived block size
+no C int holds, and a launch grid whose z extent is outside a C int. Every C int
+is carried over its whole domain (``test_batched_contraction_cpp_bounds.py`` probes
+each power-of-two boundary): the twin's 32-bit arithmetic does what Python does.
 """
 
 from __future__ import annotations
@@ -562,21 +562,24 @@ def test_a_launch_grid_past_a_c_int_is_not_carried():
         ({"tile": {"tile_m": 2**31}}, TypeError, "does not fit a C int"),
         (
             {"tile": {"tile_m": 5000}},
-            NotImplementedError,
-            "range the C++ engine is held",
+            ValueError,
+            "tile_m not divisible by warp_m * warp_tile_m",
         ),
-        ({"tile": {"warp_m": 0}}, NotImplementedError, "tile.warp_m=0 is outside"),
+        ({"tile": {"warp_m": 0}}, ZeroDivisionError, "integer modulo by zero"),
         ({"trait": {"pad_m": 1}}, TypeError, "trait.pad_m must be a bool"),
         ({"trait": {"pipeline": 1}}, TypeError, "trait.pipeline must be a str"),
         ({"trait": {"pipeline": "a\0b"}}, NotImplementedError, "C string cannot carry"),
         ({"trait": {"nope": 1}}, TypeError, "unexpected field in TraitSpec"),
         ({"batch_shape": "23"}, TypeError, "list or tuple of ints"),
         ({"batch_shape": [1 << 31]}, TypeError, "does not fit a C int"),
-        ({"batch_shape": [1 << 30] * 3}, NotImplementedError, "beyond 2**62"),
         ({"name": b"x"}, TypeError, "name must be a str"),
         ({"name": "a\0"}, NotImplementedError, "C string cannot carry"),
-        ({"wave_size": 0}, NotImplementedError, "wave_size=0 is outside"),
-        ({"block_size": -1}, NotImplementedError, "block_size=-1 is outside"),
+        (
+            {"wave_size": 0},
+            ValueError,
+            "spec wave_size 0 != gfx950 wave_size 64",
+        ),
+        ({"block_size": -1}, ValueError, "block_size -1 != warp_m*warp_n*wave_size"),
         ({"nope": 1}, TypeError, "unexpected field in BatchedContractionSpec"),
         ({"tile": 1}, TypeError, "tile must be a dict"),
     ],
@@ -594,6 +597,17 @@ def test_the_direct_binding_contract_for_a_raw_dict(fields, exc, text):
             d[key] = value
     with pytest.raises(exc, match=re.escape(text)):
         native.batched_contraction_serialize_ir(d, "gfx950")
+
+
+def test_a_huge_batch_product_is_carried_not_refused():
+    """A batch product past 2**62 is the builder's own business (the name and the
+    count saturate); the binding carries every C int dim."""
+    spec = _spec(batch_shape=(1 << 30, 1 << 30, 1 << 30))
+    d = batched_contraction_spec_to_dict(spec)
+    assert native.batched_contraction_kernel_name(d) == spec.kernel_name()
+    assert native.batched_contraction_is_valid(d, "gfx950") == is_valid_spec(
+        spec, "gfx950"
+    )
 
 
 def test_a_zero_warp_count_is_python_s_zero_division_not_a_crash():

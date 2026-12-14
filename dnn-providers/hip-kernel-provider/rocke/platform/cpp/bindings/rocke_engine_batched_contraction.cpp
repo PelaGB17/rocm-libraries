@@ -323,17 +323,6 @@ struct Spec
         dims.reserve(seq.size());
         for(size_t i = 0; i < seq.size(); ++i)
             dims.push_back(read_int("batch_shape[" + std::to_string(i) + "]", seq[i]));
-        /* The twin multiplies the dims in 64 bits where Python's product is
-         * unbounded. */
-        __int128 mag = 1;
-        for(int dim : dims)
-        {
-            mag *= dim < 0 ? -static_cast<__int128>(dim) : static_cast<__int128>(dim);
-            if(mag > (static_cast<__int128>(1) << 62))
-                raise(PyExc_NotImplementedError,
-                      "batch_shape's product is beyond 2**62, the range the C++ engine is held "
-                      "to parity on; use the python backend");
-        }
         if(dims.empty())
             return;
         int* p = static_cast<int*>(std::malloc(dims.size() * sizeof(int)));

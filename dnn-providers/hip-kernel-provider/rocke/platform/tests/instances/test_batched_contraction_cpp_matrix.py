@@ -215,7 +215,7 @@ def _stand_ins(field, value):
                 shape = tuple(value)
             except Exception:  # noqa: BLE001
                 dims, shape = (), ()
-            if len(dims) == len(shape) and bridge._batch_product_ok(dims):
+            if len(dims) == len(shape):
                 if all(bridge.INT32_MIN <= d <= bridge.INT32_MAX for d in dims):
                     out.append(dims)
     elif field in _RANGES:

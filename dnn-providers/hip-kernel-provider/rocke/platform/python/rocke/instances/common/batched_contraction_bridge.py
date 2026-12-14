@@ -24,7 +24,7 @@ pipeline, a name that is any object (it is only formatted), a batch shape that
 is any iterable of numbers. The bridge keeps what Python does:
 
 * a spec whose every field is in the twin's strict domain (an int that is not a
-  bool and lies in the range the twin is held to parity on, a bool for each
+  bool and is a C int, a bool for each
   flag, a str a C string can carry, a list or tuple of such ints for the batch
   shape) goes to the engine as it is, and the twin's own validator and builder
   decide;
@@ -39,7 +39,7 @@ is any iterable of numbers. The bridge keeps what Python does:
   field the builder never reads (``chiplet_wgm`` with the swizzle off) can hold
   any object this way; a value that decides what Python emits, but that a C int
   or C string cannot hold (a float dimension that is part of the kernel name, an
-  int outside the twin's range, a NUL in a name), is a ``NotImplementedError``,
+  int that is not a C int, a NUL in a name), is a ``NotImplementedError``,
   never a quiet narrowing. A refusal verdict of ``is_valid_spec`` for such a spec
   is Python's own: its text can quote the very objects the C struct cannot hold.
 
@@ -178,15 +178,8 @@ def _is_exact_bool(v: object) -> bool:
 
 
 def _core_int(v: object, rng: Tuple[int, int]) -> bool:
-    """A plain int (see :func:`is_c_int`) inside the range the twin is held to
-    parity on."""
+    """A plain int (see :func:`is_c_int`) inside ``rng`` (a C int)."""
     return is_c_int(v) and rng[0] <= v <= rng[1]
-
-
-def _batch_product_ok(shape) -> bool:
-    """The twin multiplies the batch dims with a saturating 64-bit product and
-    refuses a count past a C int where the count is the result (the grid)."""
-    return True
 
 
 def _tile_is_strict(tile: object) -> bool:
@@ -228,11 +221,7 @@ def _strict(spec: object, arch: object) -> bool:
     if not _plain_str(spec.name):
         return False
     shape = spec.batch_shape
-    return (
-        type(shape) in (tuple, list)
-        and all(is_c_int(d) for d in shape)
-        and _batch_product_ok(shape)
-    )
+    return type(shape) in (tuple, list) and all(is_c_int(d) for d in shape)
 
 
 def batched_contraction_spec_to_dict(spec: BatchedContractionSpec) -> dict:
@@ -281,8 +270,8 @@ def _to_c_int(what: str, v: object, rng: Tuple[int, int]) -> int:
         raise _not_carried(
             what,
             v,
-            f"its integer value {n} is outside [{rng[0]}, {rng[1]}], the range the "
-            "twin's 32-bit arithmetic is held to parity on",
+            f"its integer value {n} is outside [{rng[0]}, {rng[1]}], the range of a "
+            "C int",
         )
     return n
 
@@ -383,12 +372,6 @@ def _carried_spec(
         _to_c_int(f"batch_shape[{i}]", d, _C_INT)
         for i, d in enumerate(spec.batch_shape)
     )
-    if not _batch_product_ok(shape):
-        raise _not_carried(
-            "batch_shape",
-            spec.batch_shape,
-            "its product is beyond 2**62 (the twin's 64-bit range)",
-        )
     carried = BatchedContractionSpec(
         tile=tile,
         batch_shape=shape,
