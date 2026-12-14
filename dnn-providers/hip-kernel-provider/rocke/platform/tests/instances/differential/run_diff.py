@@ -803,6 +803,7 @@ NATIVE_REFUSAL_PREFIX = "builder error: "
 # failed:" or a status code today, so their refusals cannot be compared yet).
 REFUSAL_COMPARED_FAMILIES = frozenset(
     {
+        "batched_transpose",
         "buffer_atomic_fadd",
         "buffer_load_vN",
         "buffer_store_vN",
@@ -812,6 +813,7 @@ REFUSAL_COMPARED_FAMILIES = frozenset(
         "gfx950_kda_chunkwise",
         "img2col",
         "tensor_view_buffer",
+        "transpose_bc",
     }
 )
 
