@@ -297,11 +297,11 @@ rocke_value_t* py__quantize_for_kv_store(rocke_ir_builder_t* b,
 }
 
 /* py: build_qwen3_kv_append_rope (qwen3_kv_cache.py:176) */
-rocke_kernel_def_t* py_build_qwen3_kv_append_rope(
-    rocke_ir_builder_t* b,
-    const rocke_qwen3_kv_cache_append_rope_spec_t* spec,
-    const char* arch,
-    const rocke_qwen3_kv_cache_append_rope_plan_t* plan)
+rocke_kernel_def_t*
+    py_build_qwen3_kv_append_rope(rocke_ir_builder_t* b,
+                                  const rocke_qwen3_kv_cache_append_rope_spec_t* spec,
+                                  const char* arch,
+                                  const rocke_qwen3_kv_cache_append_rope_plan_t* plan)
 {
     std::tuple<bool, const char*> require_gfx1250_1 = py__require_gfx1250(arch);
     bool ok = std::get<0>(require_gfx1250_1);
@@ -443,12 +443,12 @@ rocke_kernel_def_t* py_build_qwen3_kv_append_rope(
         rocke_value_t* global_load_76 = rocke_b_global_load(b, key_in, in_base, in_dtype, 2);
         key_f = rocke_b_cast_to_f32(b, global_load_76);
     }
-    rocke_unified_attn_paged_kv_descriptor_t kv_desc = rocke_unified_attn_paged_kv_descriptor_t{
-        .block_size = pl.block_size,
-        .stride_0 = pl.stride_0,
-        .stride_1 = pl.stride_1,
-        .stride_2 = pl.head_dim,
-        .stride_3 = 1};
+    rocke_unified_attn_paged_kv_descriptor_t kv_desc
+        = rocke_unified_attn_paged_kv_descriptor_t{.block_size = pl.block_size,
+                                                   .stride_0 = pl.stride_0,
+                                                   .stride_1 = pl.stride_1,
+                                                   .stride_2 = pl.head_dim,
+                                                   .stride_3 = 1};
     rocke_value_t* out_idx = rocke_unified_attn_paged_kv_offset(
         b, &kv_desc, physical_block, token_in_block, kv_head, dim);
     rocke_value_t* k_store
@@ -565,11 +565,11 @@ rocke_kernel_def_t* rocke_build_qwen3_kv_append_rope_new(
 /* Hand-added entry: the dequant build with a plan (the kernel name and the fp8
  * branch) given by the caller (see the header). The caller has validated the
  * spec: `spec` holds the dtype names the build is made with. */
-rocke_kernel_def_t* rocke_build_qwen3_kv_dequant_smoke_planned_new(
-    rocke_ir_builder_t* b,
-    const rocke_qwen3_kv_cache_dequant_spec_t* spec,
-    const char* arch,
-    const rocke_qwen3_kv_cache_dequant_plan_t* plan)
+rocke_kernel_def_t*
+    rocke_build_qwen3_kv_dequant_smoke_planned_new(rocke_ir_builder_t* b,
+                                                   const rocke_qwen3_kv_cache_dequant_spec_t* spec,
+                                                   const char* arch,
+                                                   const rocke_qwen3_kv_cache_dequant_plan_t* plan)
 {
     return py_adapt::kernel_entry(b, [&]() -> rocke_kernel_def_t* {
         if(spec == nullptr)

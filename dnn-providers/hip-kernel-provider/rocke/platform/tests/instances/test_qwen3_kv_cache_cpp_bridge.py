@@ -301,7 +301,9 @@ def test_unknown_arch_reason_is_carried_whole(kind):
     spec = _spec(kind)
     expected = _python_error(lambda: k["build"](spec, arch="gfx000"))
     assert len(str(expected)) > 255
-    got = _python_error(lambda: _entry(kind, "serialize_ir")(k["to_dict"](spec), "gfx000"))
+    got = _python_error(
+        lambda: _entry(kind, "serialize_ir")(k["to_dict"](spec), "gfx000")
+    )
     _same_error(got, expected)
     assert str(got).endswith('Add a row to arch_specs.json."')
     # ... and through the routed entry under both backends.
@@ -504,14 +506,14 @@ def test_the_two_builders_have_their_own_entries(engine_calls):
     """The dequant router never reaches the append entries and the reverse."""
     _, entries = engine_calls
     lower_qwen3_kv_dequant_smoke(_spec("dequant"), backend="cpp", want_ir=True)
-    assert {n.split("_lower_llvm")[0].split("_serialize_ir")[0] for n, _, _ in entries} == {
-        "qwen3_kv_dequant"
-    }
+    assert {
+        n.split("_lower_llvm")[0].split("_serialize_ir")[0] for n, _, _ in entries
+    } == {"qwen3_kv_dequant"}
     entries.clear()
     lower_qwen3_kv_append_rope(_spec("append"), backend="cpp", want_ir=True)
-    assert {n.split("_lower_llvm")[0].split("_serialize_ir")[0] for n, _, _ in entries} == {
-        "qwen3_kv_append_rope"
-    }
+    assert {
+        n.split("_lower_llvm")[0].split("_serialize_ir")[0] for n, _, _ in entries
+    } == {"qwen3_kv_append_rope"}
 
 
 # ----------------------------------------------------- argument-type domain
@@ -1147,7 +1149,9 @@ def _check_outcomes_equal(kind, kwargs, arch):
         got_both = _outcome(lambda: routed("both"))
         # `both` runs Python first: a Python error is what it raises, whatever
         # the twin would have said.
-        outcomes.append(_compare(python, got_both, limit if python[0] == "ok" else None))
+        outcomes.append(
+            _compare(python, got_both, limit if python[0] == "ok" else None)
+        )
     else:
         # The constructor raised in Python before any route: the direct binding
         # (above) had to raise the same error.
@@ -1234,9 +1238,7 @@ def test_an_absent_field_keeps_the_python_default(kind):
 def test_python_refuses_in_the_build_router_gives_its_exact_error(kwargs):
     spec = _spec("append", **kwargs)
     # What the Python route raises: the build, then the lowering.
-    expected = _python_error(
-        lambda: lower_qwen3_kv_append_rope(spec, backend="python")
-    )
+    expected = _python_error(lambda: lower_qwen3_kv_append_rope(spec, backend="python"))
     for mode in ("cpp", "both"):
         _same_error(
             _python_error(lambda: lower_qwen3_kv_append_rope(spec, backend=mode)),
@@ -1256,7 +1258,9 @@ def test_python_refuses_in_the_build_router_gives_its_exact_error(kwargs):
 )
 def test_dequant_python_refuses_in_the_build_router_gives_its_exact_error(kwargs):
     spec = _spec("dequant", **kwargs)
-    expected = _python_error(lambda: lower_qwen3_kv_dequant_smoke(spec, backend="python"))
+    expected = _python_error(
+        lambda: lower_qwen3_kv_dequant_smoke(spec, backend="python")
+    )
     for mode in ("cpp", "both"):
         _same_error(
             _python_error(lambda: lower_qwen3_kv_dequant_smoke(spec, backend=mode)),

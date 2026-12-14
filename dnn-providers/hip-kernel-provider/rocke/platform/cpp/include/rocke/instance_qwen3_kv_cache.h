@@ -99,11 +99,11 @@ typedef struct rocke_qwen3_kv_cache_dequant_plan
  * objects): `spec` holds the dtype names `_dtype_ir` resolves them to. Returns
  * NULL with the builder's sticky error set, as the generated entry does. A
  * NULL `plan` is a refusal. */
-rocke_kernel_def_t* rocke_build_qwen3_kv_dequant_smoke_planned_new(
-    rocke_ir_builder_t* b,
-    const rocke_qwen3_kv_cache_dequant_spec_t* spec,
-    const char* arch,
-    const rocke_qwen3_kv_cache_dequant_plan_t* plan);
+rocke_kernel_def_t*
+    rocke_build_qwen3_kv_dequant_smoke_planned_new(rocke_ir_builder_t* b,
+                                                   const rocke_qwen3_kv_cache_dequant_spec_t* spec,
+                                                   const char* arch,
+                                                   const rocke_qwen3_kv_cache_dequant_plan_t* plan);
 
 /* Hand-added: what build_qwen3_kv_append_rope derives from the spec's field
  * objects with Python's operations: `int()` of block_size, num_kv_heads and

@@ -196,22 +196,20 @@ bool test_defaults()
     const auto a = rocke_qwen3_kv_cache_append_rope_spec_default();
     ok &= check(a.input_dtype != nullptr && std::strcmp(a.input_dtype, "bf16") == 0
                     && a.kv_storage_dtype != nullptr && std::strcmp(a.kv_storage_dtype, "bf16") == 0
-                    && a.head_dim == 64 && a.block_size == 16 && a.num_kv_heads == 4
-                    && a.use_rope,
+                    && a.head_dim == 64 && a.block_size == 16 && a.num_kv_heads == 4 && a.use_rope,
                 "append default numbers");
-    ok &= check(a.name != nullptr
-                    && std::strcmp(a.name, "rocke_gfx1250_qwen3_kv_append_rope") == 0,
+    ok &= check(a.name != nullptr && std::strcmp(a.name, "rocke_gfx1250_qwen3_kv_append_rope") == 0,
                 "append default name");
     ok &= check(rocke_qwen3_kv_cache_append_rope_spec_validate(&a, reason, sizeof(reason)),
                 "default append spec validates");
 
     ok &= check(rocke_qwen3_kv_cache_arch_supported("gfx1250", reason, sizeof(reason)),
                 "gfx1250 supported");
-    ok &= check(!rocke_qwen3_kv_cache_arch_supported("gfx950", reason, sizeof(reason))
-                    && std::strcmp(reason,
-                                   "Qwen3 gfx1250 KV kernels require arch='gfx1250', got 'gfx950'")
-                           == 0,
-                "a known foreign arch is refused with Python's text");
+    ok &= check(
+        !rocke_qwen3_kv_cache_arch_supported("gfx950", reason, sizeof(reason))
+            && std::strcmp(reason, "Qwen3 gfx1250 KV kernels require arch='gfx1250', got 'gfx950'")
+                   == 0,
+        "a known foreign arch is refused with Python's text");
     return ok;
 }
 
@@ -272,11 +270,11 @@ bool test_null_arguments()
                 "validate NULL name (Python None) accepted");
 
     // kernel_name.
-    ok &= check(rocke_qwen3_kv_cache_dequant_spec_kernel_name(nullptr, name, sizeof(name))
-                        != ROCKE_OK
-                    && rocke_qwen3_kv_cache_append_rope_spec_kernel_name(nullptr, name, sizeof(name))
-                           != ROCKE_OK,
-                "kernel_name NULL spec");
+    ok &= check(
+        rocke_qwen3_kv_cache_dequant_spec_kernel_name(nullptr, name, sizeof(name)) != ROCKE_OK
+            && rocke_qwen3_kv_cache_append_rope_spec_kernel_name(nullptr, name, sizeof(name))
+                   != ROCKE_OK,
+        "kernel_name NULL spec");
     ok &= check(rocke_qwen3_kv_cache_dequant_spec_kernel_name(&dq, nullptr, 0) != ROCKE_OK
                     && rocke_qwen3_kv_cache_append_rope_spec_kernel_name(&ap, nullptr, 0)
                            != ROCKE_OK,
@@ -316,22 +314,18 @@ bool test_null_arguments()
         b, rocke_build_qwen3_kv_dequant_smoke_new(&b, nullptr, "gfx1250"), "dequant NULL spec");
     ok &= check_builder_refusal(
         b, rocke_build_qwen3_kv_append_rope_new(&b, nullptr, "gfx1250"), "append NULL spec");
-    ok &= check_builder_refusal(
-        b,
-        rocke_build_qwen3_kv_dequant_smoke_new(&b, &empty_dq, "gfx1250"),
-        "dequant NULL kv_storage_dtype");
-    ok &= check_builder_refusal(
-        b,
-        rocke_build_qwen3_kv_dequant_smoke_new(&b, &null_out, "gfx1250"),
-        "dequant NULL output_dtype");
-    ok &= check_builder_refusal(
-        b,
-        rocke_build_qwen3_kv_append_rope_new(&b, &null_in, "gfx1250"),
-        "append NULL input_dtype");
-    ok &= check_builder_refusal(
-        b,
-        rocke_build_qwen3_kv_append_rope_new(&b, &null_kv, "gfx1250"),
-        "append NULL kv_storage_dtype");
+    ok &= check_builder_refusal(b,
+                                rocke_build_qwen3_kv_dequant_smoke_new(&b, &empty_dq, "gfx1250"),
+                                "dequant NULL kv_storage_dtype");
+    ok &= check_builder_refusal(b,
+                                rocke_build_qwen3_kv_dequant_smoke_new(&b, &null_out, "gfx1250"),
+                                "dequant NULL output_dtype");
+    ok &= check_builder_refusal(b,
+                                rocke_build_qwen3_kv_append_rope_new(&b, &null_in, "gfx1250"),
+                                "append NULL input_dtype");
+    ok &= check_builder_refusal(b,
+                                rocke_build_qwen3_kv_append_rope_new(&b, &null_kv, "gfx1250"),
+                                "append NULL kv_storage_dtype");
     // NULL arch is the Python default (gfx1250); NULL name is None.
     ok &= build_ok(
         b, rocke_build_qwen3_kv_dequant_smoke_new(&b, &dq, nullptr), "dequant NULL arch");
@@ -339,9 +333,8 @@ bool test_null_arguments()
     ok &= build_ok(b,
                    rocke_build_qwen3_kv_dequant_smoke_new(&b, &null_name_dq, "gfx1250"),
                    "dequant NULL name");
-    ok &= build_ok(b,
-                   rocke_build_qwen3_kv_append_rope_new(&b, &null_name_ap, "gfx1250"),
-                   "append NULL name");
+    ok &= build_ok(
+        b, rocke_build_qwen3_kv_append_rope_new(&b, &null_name_ap, "gfx1250"), "append NULL name");
 
     // The planned entries (the Python binding's): NULL builder / spec / plan /
     // dtype strings are refused; a NULL arch is the default; a NULL kernel
@@ -403,20 +396,18 @@ bool test_null_arguments()
         rocke_build_qwen3_kv_append_rope_planned_new(&b, &ap, "gfx000", &aplan),
         "planned append unknown arch",
         "unknown gfx target 'gfx000'");
-    ok &= build_ok(
-        b,
-        rocke_build_qwen3_kv_dequant_smoke_planned_new(&b, &dq, nullptr, &dplan),
-        "planned dequant NULL arch");
+    ok &= build_ok(b,
+                   rocke_build_qwen3_kv_dequant_smoke_planned_new(&b, &dq, nullptr, &dplan),
+                   "planned dequant NULL arch");
     ok &= build_ok(b,
                    rocke_build_qwen3_kv_append_rope_planned_new(&b, &ap, nullptr, &aplan),
                    "planned append NULL arch");
     {
         auto no_name = aplan;
         no_name.kernel_name = nullptr; // the generated name
-        ok &= build_ok(
-            b,
-            rocke_build_qwen3_kv_append_rope_planned_new(&b, &ap, "gfx1250", &no_name),
-            "planned append NULL kernel name");
+        ok &= build_ok(b,
+                       rocke_build_qwen3_kv_append_rope_planned_new(&b, &ap, "gfx1250", &no_name),
+                       "planned append NULL kernel name");
         const rocke_qwen3_kv_cache_dequant_plan_t no_dq_name = {nullptr, true};
         ok &= build_ok(
             b,
@@ -555,7 +546,8 @@ bool test_refusals_and_limits()
         const std::string arch(5000, 'g');
         std::vector<char> big(8 * arch.size() + 8192, '\0');
         ok &= check(!rocke_qwen3_kv_cache_arch_supported(arch.c_str(), big.data(), big.size())
-                        && std::strlen(big.data()) > arch.size() && big[std::strlen(big.data()) - 1] == '"',
+                        && std::strlen(big.data()) > arch.size()
+                        && big[std::strlen(big.data()) - 1] == '"',
                     "a long unknown arch reason is carried whole");
     }
 
@@ -563,10 +555,9 @@ bool test_refusals_and_limits()
     // are given, and refuse a name `_dtype_ir` does not know.
     {
         const auto plan = default_plan();
-        ok &= build_ok(
-            b,
-            rocke_build_qwen3_kv_append_rope_planned_new(&b, &ap, "gfx1250", &plan),
-            "planned append");
+        ok &= build_ok(b,
+                       rocke_build_qwen3_kv_append_rope_planned_new(&b, &ap, "gfx1250", &plan),
+                       "planned append");
     }
     {
         auto odd = ap;
@@ -610,8 +601,7 @@ bool test_refusals_and_limits()
     auto a2 = ap;
     a2.name = huge.c_str();
     ok &= check(rocke_qwen3_kv_cache_append_rope_spec_kernel_name(&a2, big, sizeof(big)) == ROCKE_OK
-                    && std::strlen(big)
-                           == 3000 + std::strlen("_d64_b16_kvh4_bf16_kvbf16_rope"),
+                    && std::strlen(big) == 3000 + std::strlen("_d64_b16_kvh4_bf16_kvbf16_rope"),
                 "append kernel_name long prefix");
     ok &= build_ok(b, rocke_build_qwen3_kv_append_rope_new(&b, &a2, "gfx1250"), "long append name");
     auto d2 = dq;
@@ -625,15 +615,13 @@ bool test_refusals_and_limits()
         // A planned kernel name of any length is used as it is.
         auto plan = default_plan();
         plan.kernel_name = huge.c_str();
-        ok &= build_ok(
-            b,
-            rocke_build_qwen3_kv_append_rope_planned_new(&b, &ap, "gfx1250", &plan),
-            "long planned append name");
+        ok &= build_ok(b,
+                       rocke_build_qwen3_kv_append_rope_planned_new(&b, &ap, "gfx1250", &plan),
+                       "long planned append name");
         const rocke_qwen3_kv_cache_dequant_plan_t dplan = {huge.c_str(), true};
-        ok &= build_ok(
-            b,
-            rocke_build_qwen3_kv_dequant_smoke_planned_new(&b, &dq, "gfx1250", &dplan),
-            "long planned dequant name");
+        ok &= build_ok(b,
+                       rocke_build_qwen3_kv_dequant_smoke_planned_new(&b, &dq, "gfx1250", &dplan),
+                       "long planned dequant name");
     }
     // A control character stays in the name.
     a2.name = "q\nk";
@@ -786,8 +774,8 @@ bool test_allocation_failures()
         "append kernel_name",
         [&]() {
             std::memset(name_out, 'x', sizeof(name_out));
-            const rocke_status_t st
-                = rocke_qwen3_kv_cache_append_rope_spec_kernel_name(&ap, name_out, sizeof(name_out));
+            const rocke_status_t st = rocke_qwen3_kv_cache_append_rope_spec_kernel_name(
+                &ap, name_out, sizeof(name_out));
             disarm();
             return st;
         },
@@ -805,7 +793,8 @@ bool test_allocation_failures()
         "dequant validate refusal",
         [&]() {
             reason[0] = '\0';
-            const bool v = rocke_qwen3_kv_cache_dequant_spec_validate(&bad_dq, reason, sizeof(reason));
+            const bool v
+                = rocke_qwen3_kv_cache_dequant_spec_validate(&bad_dq, reason, sizeof(reason));
             disarm();
             return v;
         },
@@ -818,17 +807,16 @@ bool test_allocation_failures()
         "append validate refusal",
         [&]() {
             reason[0] = '\0';
-            const bool v = rocke_qwen3_kv_cache_append_rope_spec_validate(&bad_ap, reason, sizeof(reason));
+            const bool v
+                = rocke_qwen3_kv_cache_append_rope_spec_validate(&bad_ap, reason, sizeof(reason));
             disarm();
             return v;
         },
         [&](bool v) { return !v && reason[0] != '\0'; },
         [&](bool v) {
-            return check(!v
-                             && std::strcmp(reason,
-                                            "Qwen3-30B-A3B KV scaffold is fixed at d64 block16")
-                                    == 0,
-                         "append validate refusal text");
+            return check(
+                !v && std::strcmp(reason, "Qwen3-30B-A3B KV scaffold is fixed at d64 block16") == 0,
+                "append validate refusal text");
         });
     ok &= sweep_allocation_failures(
         "arch_supported unknown arch",

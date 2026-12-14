@@ -255,7 +255,7 @@ def test_append_stores_are_typed_by_the_storage_dtype():
     ir = serialize(
         build_qwen3_kv_append_rope(Qwen3KvAppendRopeSpec(kv_storage_dtype="fp8e4m3"))
     )
-    assert 'global_store_typed ( %k_cache' in ir and 'elem_type = s:"fp8e4m3"' in ir
+    assert "global_store_typed ( %k_cache" in ir and 'elem_type = s:"fp8e4m3"' in ir
     ir = serialize(build_qwen3_kv_append_rope(Qwen3KvAppendRopeSpec()))
     assert 'elem_type = s:"bf16"' in ir and "fp8e4m3" not in ir
 

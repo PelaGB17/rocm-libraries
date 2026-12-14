@@ -444,8 +444,7 @@ AppendPrep prepare_append(const py::dict& d, const py::object& arch)
     py::object heads = fmt_prefixed("kvh", f.num_kv_heads);
     py::object kv = fmt_prefixed("kv", f.kv_storage_dtype);
     py::str rope_part(truth(f.use_rope) ? "rope" : "");
-    py::object kname
-        = join_kernel_name({f.name, head, block, heads, f.input_dtype, kv, rope_part});
+    py::object kname = join_kernel_name({f.name, head, block, heads, f.input_dtype, kv, rope_part});
 
     /* build: the integers, in the order the build converts them. */
     py::object block_a = to_int(f.block_size); /* logical_block */
@@ -462,9 +461,8 @@ AppendPrep prepare_append(const py::dict& d, const py::object& arch)
         half_i = to_int(half); /* trig_idx */
     }
     /* PagedKvDescriptor(stride_0=block_size * num_kv_heads * head_dim, ...) */
-    py::object stride_0 = binary(PyNumber_Multiply,
-                                 binary(PyNumber_Multiply, f.block_size, f.num_kv_heads),
-                                 f.head_dim);
+    py::object stride_0 = binary(
+        PyNumber_Multiply, binary(PyNumber_Multiply, f.block_size, f.num_kv_heads), f.head_dim);
     py::object stride_1 = binary(PyNumber_Multiply, f.num_kv_heads, f.head_dim);
     py::object stride_0_i = to_int(stride_0); /* offset(): const_i32(stride_0..2) */
     py::object stride_1_i = to_int(stride_1);
@@ -552,9 +550,9 @@ auto with_dequant(const py::dict& d, const py::object& arch_obj, const char* fn,
     rocke_ir_builder_t b;
     std::memset(&b, 0, sizeof b);
     rocke_kernel_def_t* k
-        = p.faithful ? rocke_build_qwen3_kv_dequant_smoke_new(&b, &p.spec, arch.c_str())
-                     : rocke_build_qwen3_kv_dequant_smoke_planned_new(
-                         &b, &p.spec, arch.c_str(), &p.plan);
+        = p.faithful
+              ? rocke_build_qwen3_kv_dequant_smoke_new(&b, &p.spec, arch.c_str())
+              : rocke_build_qwen3_kv_dequant_smoke_planned_new(&b, &p.spec, arch.c_str(), &p.plan);
     auto guard = rocke_bindings::own_builder(&b, rocke_ir_builder_free);
     if(!k || !rocke_ir_builder_ok(&b))
         builder_failed(&b, fn);
@@ -579,9 +577,9 @@ auto with_append(const py::dict& d, const py::object& arch_obj, const char* fn, 
     rocke_ir_builder_t b;
     std::memset(&b, 0, sizeof b);
     rocke_kernel_def_t* k
-        = p.faithful ? rocke_build_qwen3_kv_append_rope_new(&b, &p.spec, arch.c_str())
-                     : rocke_build_qwen3_kv_append_rope_planned_new(
-                         &b, &p.spec, arch.c_str(), &p.plan);
+        = p.faithful
+              ? rocke_build_qwen3_kv_append_rope_new(&b, &p.spec, arch.c_str())
+              : rocke_build_qwen3_kv_append_rope_planned_new(&b, &p.spec, arch.c_str(), &p.plan);
     auto guard = rocke_bindings::own_builder(&b, rocke_ir_builder_free);
     if(!k || !rocke_ir_builder_ok(&b))
         builder_failed(&b, fn);
@@ -600,9 +598,8 @@ std::string lower(rocke_kernel_def_t* k, const std::string& arch, const char* fn
 std::string dequant_lower_llvm(const py::dict& d, const py::object& arch)
 {
     const char* fn = "rocke_engine.qwen3_kv_dequant_lower_llvm";
-    return with_dequant(d, arch, fn, [&](rocke_kernel_def_t* k, const std::string& a) {
-        return lower(k, a, fn);
-    });
+    return with_dequant(
+        d, arch, fn, [&](rocke_kernel_def_t* k, const std::string& a) { return lower(k, a, fn); });
 }
 
 std::string dequant_serialize_ir(const py::dict& d, const py::object& arch)
@@ -615,20 +612,18 @@ std::string dequant_serialize_ir(const py::dict& d, const py::object& arch)
 
 std::vector<std::string> dequant_verify(const py::dict& d, const py::object& arch)
 {
-    return with_dequant(d,
-                        arch,
-                        "rocke_engine.qwen3_kv_dequant_verify",
-                        [](rocke_kernel_def_t* k, const std::string&) {
-                            return rocke_bind::verify_kernel(k);
-                        });
+    return with_dequant(
+        d,
+        arch,
+        "rocke_engine.qwen3_kv_dequant_verify",
+        [](rocke_kernel_def_t* k, const std::string&) { return rocke_bind::verify_kernel(k); });
 }
 
 std::string append_lower_llvm(const py::dict& d, const py::object& arch)
 {
     const char* fn = "rocke_engine.qwen3_kv_append_rope_lower_llvm";
-    return with_append(d, arch, fn, [&](rocke_kernel_def_t* k, const std::string& a) {
-        return lower(k, a, fn);
-    });
+    return with_append(
+        d, arch, fn, [&](rocke_kernel_def_t* k, const std::string& a) { return lower(k, a, fn); });
 }
 
 std::string append_serialize_ir(const py::dict& d, const py::object& arch)
@@ -641,12 +636,11 @@ std::string append_serialize_ir(const py::dict& d, const py::object& arch)
 
 std::vector<std::string> append_verify(const py::dict& d, const py::object& arch)
 {
-    return with_append(d,
-                       arch,
-                       "rocke_engine.qwen3_kv_append_rope_verify",
-                       [](rocke_kernel_def_t* k, const std::string&) {
-                           return rocke_bind::verify_kernel(k);
-                       });
+    return with_append(
+        d,
+        arch,
+        "rocke_engine.qwen3_kv_append_rope_verify",
+        [](rocke_kernel_def_t* k, const std::string&) { return rocke_bind::verify_kernel(k); });
 }
 
 } // namespace
@@ -654,15 +648,9 @@ std::vector<std::string> append_verify(const py::dict& d, const py::object& arch
 void register_qwen3_kv_cache(py::module_& m)
 {
     m.def("qwen3_kv_dequant_lower_llvm", &dequant_lower_llvm, py::arg("spec"), py::arg("arch"));
-    m.def("qwen3_kv_dequant_serialize_ir",
-          &dequant_serialize_ir,
-          py::arg("spec"),
-          py::arg("arch"));
+    m.def("qwen3_kv_dequant_serialize_ir", &dequant_serialize_ir, py::arg("spec"), py::arg("arch"));
     m.def("qwen3_kv_dequant_verify", &dequant_verify, py::arg("spec"), py::arg("arch"));
-    m.def("qwen3_kv_append_rope_lower_llvm",
-          &append_lower_llvm,
-          py::arg("spec"),
-          py::arg("arch"));
+    m.def("qwen3_kv_append_rope_lower_llvm", &append_lower_llvm, py::arg("spec"), py::arg("arch"));
     m.def("qwen3_kv_append_rope_serialize_ir",
           &append_serialize_ir,
           py::arg("spec"),

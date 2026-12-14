@@ -28,9 +28,9 @@ the same order, what the constructor and the builder do with each value
 truth value, ``int()``), so a value Python accepts or refuses is accepted or
 refused with the same exception type and text. The only builds it refuses that
 Python completes are the ones a C struct cannot carry, each a
-``NotImplementedError``: an integer the build derives outside a C ``int``, a
-kernel name that holds a NUL or is not UTF-8 encodable, and a dtype object whose
-equality tests disagree. The binding's header lists them.
+``NotImplementedError``: an integer the build derives outside a C ``int``, and a
+kernel name that holds a NUL or is not UTF-8 encodable. The binding's header
+lists them.
 """
 
 from __future__ import annotations
