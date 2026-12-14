@@ -207,14 +207,25 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 def platform_instance(
-    module: str, prefix: str, class_prefix: str = "", arch: str = "common"
+    module: str,
+    prefix: str,
+    class_prefix: str = "",
+    arch: str = "common",
+    siblings: tuple[str, ...] = (),
 ) -> Package:
     """A kernel instance of the platform (platform/python/rocke/instances/<arch>/
     <module>.py, imported as rocke.instances.<arch>.<module>): its C++ twin goes
     to platform/cpp/instances/<arch>/, its header is instance_<module>.h (the
     platform convention), and its parity driver is platform/tests/instances/
     parity/<module>_emit.py. One module per package: each instance has its own
-    C prefix (rocke_<prefix>_*)."""
+    C prefix (rocke_<prefix>_*).
+
+    siblings are instances of the same directory this one calls (a wrapper
+    over batched_gemm): their Python module, header and C++ source are read by
+    the code maps too, so a call into one finds its C twin. They are not
+    modules of the package: nothing of them is translated, and the package's C
+    naming stays its own."""
+    names = (module, *siblings)
     return Package(
         name=module,
         prefix=prefix,
@@ -226,9 +237,11 @@ def platform_instance(
         cpp_dir=f"platform/cpp/instances/{arch}",
         header="instance_{m}.h",
         parity_dir="platform/tests/instances/parity",
-        py_globs=(f"{module}.py",),
-        h_globs=(f"instance_{module}.h", f"instance_{module}_*.h"),
-        cpp_globs=(f"{module}.cpp", f"{module}_*.cpp"),
+        py_globs=tuple(f"{n}.py" for n in names),
+        h_globs=tuple(
+            g for n in names for g in (f"instance_{n}.h", f"instance_{n}_*.h")
+        ),
+        cpp_globs=tuple(g for n in names for g in (f"{n}.cpp", f"{n}_*.cpp")),
         parity_globs=(f"{module}_emit.c",),
         ok_reason_abi=True,
     )
@@ -282,7 +295,10 @@ for _p in (
     platform_instance("batched_transpose", "batched_transpose", "BatchedTranspose2D"),
     platform_instance("transpose_bc", "transpose_bc", "TransposeBc"),
     platform_instance(
-        "batched_contraction", "batched_contraction", "BatchedContraction"
+        "batched_contraction",
+        "batched_contraction",
+        "BatchedContraction",
+        siblings=("batched_gemm",),
     ),
     platform_instance("qwen3_kv_cache", "qwen3_kv_cache", "Qwen3Kv", "gfx1250"),
     platform_instance(

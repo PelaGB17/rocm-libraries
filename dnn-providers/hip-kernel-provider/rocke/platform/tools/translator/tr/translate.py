@@ -696,6 +696,29 @@ def documented_fail(env: Env, cf) -> tuple[str, str, list[str]] | None:
     return m.group(1), f"Returns {m.group(1)} {cond}", guards
 
 
+def post_init_pre(mod: Module, sig, args: list[str], cf) -> tuple[list[str], list[str]]:
+    """A kernel entry validates the spec arguments as Python does at
+    construction: their __post_init__ runs first. It stores into the spec, so
+    a spec the header takes by const pointer is finalized on a local copy
+    (the copy shares the lists the spec owns) that the call then uses.
+    Returns the statements and the arguments with those copies."""
+    pre, out = [], list(args)
+    ctys = {n: t for t, n in cf.params}
+    for i, (pname, t) in enumerate(sig.params):
+        st_ = T.struct_of(t)
+        cls_ = mod.struct_class.get(st_[0]) if st_ else None
+        if not (cls_ and f"{cls_}.__post_init__" in mod.sigs):
+            continue
+        post = mod.sigs[f"{cls_}.__post_init__"].name
+        if ctys.get(args[i], "").startswith("const "):
+            local = f"{args[i]}_final"
+            pre.append(f"{st_[0]} {local} = *{args[i]}; {post}(&{local});")
+            out[i] = f"&{local}"
+        else:
+            pre.append(f"{post}({args[i]});")
+    return pre, out
+
+
 def make_shim(
     env: Env,
     mod: Module,
@@ -761,14 +784,8 @@ def make_shim(
     ctys = {n: t for t, n in cf.params}
     if sig.ret == "rocke_kernel_def_t*":
         # kernel entry: validate the spec (Python checks it at construction), then build
-        pre = []
-        for pname, t in sig.params:
-            st_ = T.struct_of(t)
-            cls_ = mod.struct_class.get(st_[0]) if st_ else None
-            if cls_ and f"{cls_}.__post_init__" in mod.sigs:
-                pre.append(
-                    f"{mod.sigs[cls_ + '.__post_init__'].name}({args[[p for p, _ in sig.params].index(pname)]});"
-                )
+        pre, args = post_init_pre(mod, sig, args, cf)
+        call = f"{sig.name}({', '.join(args)})"
         inner = " ".join(pro + pre) + f" return {call};"
         ps = [f"{t} {n}" for t, n in cf.params]
         return [
@@ -1022,14 +1039,8 @@ def make_gen_shim(
     owned = [n for n in cnames if roles.get(n) == "owned_out"]
     fixed = next((n for n in cnames if roles.get(n, "").startswith("fixed_out")), None)
     if cf.ret == "rocke_kernel_def_t*":
-        pre = []
-        for pname, t in sig.params:
-            st_ = T.struct_of(t)
-            cls_ = mod.struct_class.get(st_[0]) if st_ else None
-            if cls_ and f"{cls_}.__post_init__" in mod.sigs:
-                pre.append(
-                    f"{mod.sigs[cls_ + '.__post_init__'].name}({args[[p for p, _ in sig.params].index(pname)]});"
-                )
+        pre, args = post_init_pre(mod, sig, args, cf)
+        call = f"{sig.name}({', '.join(args)})"
         inner = " ".join(body + pre) + f" return {call};"
         wrap = ("kernel", inner)
     elif "out" in roles and roles["out"] == "str_out":
