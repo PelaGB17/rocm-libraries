@@ -23,6 +23,7 @@ Standard library only.
 from __future__ import annotations
 
 import json
+import threading
 from typing import Any, Dict, List, Optional
 
 from .intexpr import relation_error, relation_json, renamed_relation
@@ -45,6 +46,15 @@ from .param_facts import FACT_WORDS
 
 FORMAT_NAME = "ckdsl.ir"
 FORMAT_VERSION = "v1"
+# v2 adds two encodings v1 readers cannot decode: the `\r` string escape and the
+# quoted kernel name (§1.1, §8). A writer emits it only for an artifact that
+# needs one of them, so every other artifact is the same v1 bytes as ever.
+FORMAT_VERSION_V2 = "v2"
+SUPPORTED_VERSIONS = (FORMAT_VERSION, FORMAT_VERSION_V2)
+
+# Per-thread: whether the serialization in progress used a v2 encoding, and which
+# version the parse in progress reads.
+_state = threading.local()
 
 _INDENT = "  "
 
@@ -55,6 +65,8 @@ _INDENT = "  "
 
 
 def _escape(s: str) -> str:
+    if "\r" in s:
+        _state.needs_v2 = True  # a carriage return is escaped: a v2 encoding
     out = []
     for ch in s:
         if ch == "\\":
@@ -88,7 +100,7 @@ def _unescape(s: str) -> str:
                 out.append("\n")
             elif nxt == "t":
                 out.append("\t")
-            elif nxt == "r":
+            elif nxt == "r" and getattr(_state, "parse_v2", True):
                 out.append("\r")
             else:
                 out.append(nxt)
@@ -357,11 +369,24 @@ def _read_quoted(sc: _Scanner) -> str:
 
 def serialize(kernel: KernelDef) -> str:
     """Render ``kernel`` as ``ck.dsl.ir/v1`` text. Deterministic."""
-    lines: List[str] = [f"{FORMAT_NAME} {FORMAT_VERSION}"]
-    if _kernel_name_needs_quote(kernel.name):
-        lines.append(f'kernel @"{_escape(kernel.name)}" {{')
-    else:
-        lines.append(f"kernel @{kernel.name} {{")
+    previous = getattr(_state, "needs_v2", False)
+    _state.needs_v2 = False
+    try:
+        lines: List[str] = [""]  # the header, written once the body says its version
+        if _kernel_name_needs_quote(kernel.name):
+            _state.needs_v2 = True
+            lines.append(f'kernel @"{_escape(kernel.name)}" {{')
+        else:
+            lines.append(f"kernel @{kernel.name} {{")
+        _serialize_kernel_body(kernel, lines)
+        version = FORMAT_VERSION_V2 if _state.needs_v2 else FORMAT_VERSION
+    finally:
+        _state.needs_v2 = previous
+    lines[0] = f"{FORMAT_NAME} {version}"
+    return "\n".join(lines) + "\n"
+
+
+def _serialize_kernel_body(kernel: KernelDef, lines: List[str]) -> None:
     if kernel.attrs:
         lines.append(f"{_INDENT}attrs {_encode_attr_map(kernel.attrs)}")
     # params block (always emitted)
@@ -374,7 +399,6 @@ def serialize(kernel: KernelDef) -> str:
     lines.append(f"{_INDENT}}}")
     _serialize_region(kernel.body, 1, lines)
     lines.append("}")
-    return "\n".join(lines) + "\n"
 
 
 def _serialize_region(region: Region, depth: int, lines: List[str]) -> None:
@@ -440,13 +464,17 @@ def parse(text: str) -> KernelDef:
     parts = header.split()
     if len(parts) != 2 or parts[0] != FORMAT_NAME:
         raise ValueError(f"bad header {header!r}; expected '{FORMAT_NAME} <ver>'")
-    if parts[1] != FORMAT_VERSION:
+    if parts[1] not in SUPPORTED_VERSIONS:
         raise ValueError(f"unsupported IR format version {parts[1]!r}")
+    v2 = parts[1] == FORMAT_VERSION_V2
 
     kline = src.next()
     if not (kline.startswith("kernel @") and kline.endswith("{")):
         raise ValueError(f"bad kernel line {kline!r}")
-    name = _split_kernel_name(kline)
+    # v1 reads the name as it always did (stripped, no quoted form); v2 also
+    # reads the quoted form.
+    name = _split_kernel_name(kline) if v2 else kline[len("kernel @") : -1].strip()
+    _state.parse_v2 = v2
 
     # value table: name -> Value (parsed-in order; defining-first)
     values: Dict[str, Value] = {}

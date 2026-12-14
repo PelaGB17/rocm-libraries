@@ -39,6 +39,15 @@
 
 #define SER_FORMAT_NAME "ckdsl.ir"
 #define SER_FORMAT_VERSION "v1"
+/* v2 adds the `\r` string escape and the quoted kernel name, which v1 readers
+ * cannot decode. A document is v2 only when it uses one; every other is the same
+ * v1 bytes as before. */
+#define SER_FORMAT_VERSION_V2 "v2"
+
+/* Per thread: whether the serialization in progress used a v2 encoding, and
+ * which version the parse in progress reads. */
+static thread_local bool ser_needs_v2 = false;
+static thread_local bool ser_parse_v2 = true;
 #define SER_INDENT "  "
 
 /* ====================================================================== *
@@ -74,6 +83,7 @@ static void ser_escape(rocke_strbuf_t* out, const char* s)
         }
         else if(ch == '\r')
         {
+            ser_needs_v2 = true;
             rocke_strbuf_append(out, "\\r");
         }
         else
@@ -184,7 +194,7 @@ static char* ser_unescape(rocke_arena_t* arena, const char* s, size_t n)
             {
                 buf[o++] = '\t';
             }
-            else if(nxt == 'r')
+            else if(nxt == 'r' && ser_parse_v2)
             {
                 buf[o++] = '\r';
             }
@@ -416,12 +426,18 @@ rocke_status_t rocke_ir_serialize(const rocke_kernel_def_t* k, char** out_text)
         return ROCKE_ERR_OOM;
     }
 
+    /* The header is written as v1 and made v2 below if the body used a v2
+     * encoding (the version digit is its last character before the newline). */
+    const bool prev_needs_v2 = ser_needs_v2;
+    ser_needs_v2 = false;
+    const size_t version_at = strlen(SER_FORMAT_NAME " v");
     rocke_strbuf_append(&sb, SER_FORMAT_NAME " " SER_FORMAT_VERSION "\n");
     rocke_strbuf_append(&sb, "kernel @");
     {
         const char* kn = k->name ? k->name : "";
         if(ser_kernel_name_needs_quote(kn))
         {
+            ser_needs_v2 = true;
             rocke_strbuf_append(&sb, "\"");
             ser_escape(&sb, kn);
             rocke_strbuf_append(&sb, "\"");
@@ -465,10 +481,16 @@ rocke_status_t rocke_ir_serialize(const rocke_kernel_def_t* k, char** out_text)
     serialize_region(&sb, k->body, 1);
     rocke_strbuf_append(&sb, "}\n");
 
+    const bool used_v2 = ser_needs_v2;
+    ser_needs_v2 = prev_needs_v2;
     if(sb.oom)
     {
         rocke_strbuf_free(&sb);
         return ROCKE_ERR_OOM;
+    }
+    if(used_v2)
+    {
+        sb.data[version_at] = SER_FORMAT_VERSION_V2[1];
     }
     char* s = rocke_strbuf_detach(&sb);
     rocke_strbuf_free(&sb);
@@ -2305,11 +2327,12 @@ static rocke_status_t
             rocke_i_set_err(b, ROCKE_ERR_VALUE, "bad header format name");
             return b->status;
         }
-        if(strcmp(ver, SER_FORMAT_VERSION) != 0)
+        if(strcmp(ver, SER_FORMAT_VERSION) != 0 && strcmp(ver, SER_FORMAT_VERSION_V2) != 0)
         {
             rocke_i_set_err(b, ROCKE_ERR_VALUE, "unsupported IR format version '%s'", ver);
             return b->status;
         }
+        ser_parse_v2 = strcmp(ver, SER_FORMAT_VERSION_V2) == 0;
     }
 
     /* kernel line */
@@ -2340,9 +2363,9 @@ static rocke_status_t
         return b->status;
     }
     char* kname = NULL;
-    if(nn > 0 && ns[0] == '"')
+    if(ser_parse_v2 && nn > 0 && ns[0] == '"')
     {
-        /* The quoted form (§1.1): `@"<escaped>"`, closed by an unescaped quote
+        /* The quoted form (v2 only) (§1.1): `@"<escaped>"`, closed by an unescaped quote
          * that ends the name. */
         size_t q = 1;
         while(q < nn && ns[q] != '"')

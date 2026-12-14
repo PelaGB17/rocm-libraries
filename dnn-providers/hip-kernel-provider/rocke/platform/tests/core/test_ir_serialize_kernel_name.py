@@ -1,13 +1,13 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""The kernel name round-trips through ``ckdsl.ir v1`` whatever it holds.
+"""The kernel name round-trips through ``ckdsl.ir`` whatever it holds.
 
-A name the line reader reads back as written stays bare on the kernel line, so
-every kernel's text is unchanged; one with a newline or carriage return, a
-leading quote or whitespace at either end is written as a quoted, escaped
-string (``dsl_docs/architecture/ir_serialization_format.md`` 1.1). The table
-below is the one ``ir_serialize_roundtrip.cpp`` checks for the C++ writer, so
-both engines write the same line for each name.
+A name the line reader reads back as written stays bare on the kernel line and
+the document stays ``v1``, byte for byte as ever; one with a newline or carriage
+return, a leading quote or whitespace at either end is written as a quoted,
+escaped string and the document is ``v2`` (``ir_serialization_format.md`` 1.1,
+8). The table below is the one ``ir_serialize_roundtrip.cpp`` checks for the C++
+writer, so both engines write the same lines for each name.
 """
 
 from __future__ import annotations
@@ -42,6 +42,10 @@ _NAMES = [
 ]
 
 
+def _version(line: str) -> str:
+    return "v2" if line.startswith('kernel @"') else "v1"
+
+
 def _text(name: str) -> str:
     b = IRBuilder(name)
     b.ret()
@@ -51,6 +55,7 @@ def _text(name: str) -> str:
 @pytest.mark.parametrize("name, line", _NAMES, ids=[repr(n[:24]) for n, _ in _NAMES])
 def test_kernel_line_and_round_trip(name, line):
     text = _text(name)
+    assert text.split("\n")[0] == f"ckdsl.ir {_version(line)}"
     assert text.split("\n")[1] == line
     kernel = parse(text)
     assert kernel.name == name
@@ -86,9 +91,56 @@ def test_a_malformed_quoted_name_is_refused(line):
 
 
 def test_carriage_return_in_a_string_attr_round_trips():
-    # The escape set gained \r so a CR in any string survives the reader's
-    # CRLF folding.
+    # v2 gained the \r escape so a CR in any string survives the reader's CRLF
+    # folding.
     b = IRBuilder("k")
     b.ret()
     b.kernel.attrs["note"] = "a\r\nb\rc"
     assert parse(serialize(b.kernel)).attrs["note"] == "a\r\nb\rc"
+
+
+def test_an_ordinary_kernel_is_the_same_v1_bytes_as_ever():
+    b = IRBuilder("plain")
+    b.ret()
+    assert serialize(b.kernel) == (
+        "ckdsl.ir v1\n"
+        "kernel @plain {\n"
+        "  params {\n"
+        "  }\n"
+        "  region @entry {\n"
+        "    cf.return (  )\n"
+        "  }\n"
+        "}\n"
+    )
+
+
+def test_a_carriage_return_in_a_string_makes_the_document_v2():
+    b = IRBuilder("k")
+    b.ret()
+    b.kernel.attrs["note"] = "a\rb"
+    assert serialize(b.kernel).startswith("ckdsl.ir v2\n")
+    b.kernel.attrs["note"] = "a\\rb"  # a backslash then r: no new encoding
+    assert serialize(b.kernel).startswith("ckdsl.ir v1\n")
+
+
+def test_a_v1_document_reads_with_the_v1_rules():
+    # v1 has no \r escape: the old reader decoded `\r` as the letter r, and a
+    # v1 reader must keep doing so (the artifact says which rules apply).
+    b = IRBuilder("k")
+    b.ret()
+    b.kernel.attrs["note"] = "xay"
+    text = serialize(b.kernel).replace('s:"xay"', 's:"x\\ray"')
+    assert text.startswith("ckdsl.ir v1\n")
+    assert parse(text).attrs["note"] == "xray"
+    assert parse(text.replace("ckdsl.ir v1", "ckdsl.ir v2")).attrs["note"] == "x\ray"
+
+
+def test_a_quoted_kernel_name_is_not_read_under_v1():
+    text = _text("a\nb").replace("ckdsl.ir v2", "ckdsl.ir v1")
+    assert parse(text).name == '"a\\nb"'  # v1 reads the bare text, quotes and all
+
+
+@pytest.mark.parametrize("version", ["v0", "v3", "v10", "V1", ""])
+def test_an_unknown_version_is_refused(version):
+    with pytest.raises(ValueError, match="version|header"):
+        parse(_text("k").replace("ckdsl.ir v1", f"ckdsl.ir {version}".rstrip()))

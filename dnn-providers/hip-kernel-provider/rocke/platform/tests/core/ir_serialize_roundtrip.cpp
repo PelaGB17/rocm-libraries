@@ -288,6 +288,16 @@ static int check_kernel_name(const char* name, const char* want_line)
     rocke_b_ret(&b0);
     if(rocke_ir_serialize(rocke_ir_builder_kernel(&b0), &s0) == ROCKE_OK && s0)
     {
+        /* the document is v2 exactly when the name is written quoted */
+        const char* want_header
+            = strncmp(want_line, "kernel @\"", 9) == 0 ? "ckdsl.ir v2\n" : "ckdsl.ir v1\n";
+        if(strncmp(s0, want_header, strlen(want_header)) != 0)
+        {
+            fprintf(stderr, "FAIL header for %.40s...: want [%s]\n", name, want_header);
+            free(s0);
+            rocke_ir_builder_free(&b0);
+            return 1;
+        }
         const char* nl = strchr(s0, '\n'); /* the "ckdsl.ir v1" header ends here */
         const char* line = nl ? nl + 1 : "";
         const char* end = strstr(line, "\n  ");
@@ -324,6 +334,62 @@ static int check_kernel_name(const char* name, const char* want_line)
     return rc;
 }
 
+/* Versions: an ordinary document is v1 byte for byte; a v1 reader rules apply to
+ * a v1 header (the quoted form is the bare text); an unknown version is refused. */
+static int run_versions(void)
+{
+    int rc = 0;
+    rocke_ir_builder_t b;
+    rocke_kernel_def_t* k = NULL;
+    char* t = NULL;
+    if(rocke_ir_builder_init(&b, "plain") != ROCKE_OK)
+    {
+        return 1;
+    }
+    rocke_b_ret(&b);
+    if(rocke_ir_serialize(rocke_ir_builder_kernel(&b), &t) != ROCKE_OK || !t
+       || strcmp(t,
+                 "ckdsl.ir v1\nkernel @plain {\n  params {\n  }\n  region @entry {\n    "
+                 "cf.return (  )\n  }\n}\n")
+              != 0)
+    {
+        fprintf(stderr, "FAIL an ordinary kernel is not the v1 text it always was\n");
+        rc = 1;
+    }
+    free(t);
+    rocke_ir_builder_free(&b);
+
+    static const char* const doc_tail
+        = "\n  params {\n  }\n  region @entry {\n    cf.return (  )\n  }\n}\n";
+    char doc[512];
+    snprintf(doc, sizeof doc, "ckdsl.ir v1\nkernel @\"a\\nb\" {%s", doc_tail);
+    if(rocke_ir_builder_init(&b, "x") == ROCKE_OK)
+    {
+        if(rocke_ir_parse(doc, &b, &k) != ROCKE_OK || !k || strcmp(k->name, "\"a\\nb\"") != 0)
+        {
+            fprintf(stderr, "FAIL a v1 document reads the name as the bare text\n");
+            rc = 1;
+        }
+        rocke_ir_builder_free(&b);
+    }
+    const char* const bad[] = {"v0", "v3", "v10", "V1"};
+    for(size_t i = 0; i < sizeof bad / sizeof bad[0]; ++i)
+    {
+        snprintf(doc, sizeof doc, "ckdsl.ir %s\nkernel @k {%s", bad[i], doc_tail);
+        k = NULL;
+        if(rocke_ir_builder_init(&b, "x") == ROCKE_OK)
+        {
+            if(rocke_ir_parse(doc, &b, &k) == ROCKE_OK)
+            {
+                fprintf(stderr, "FAIL version %s is accepted\n", bad[i]);
+                rc = 1;
+            }
+            rocke_ir_builder_free(&b);
+        }
+    }
+    return rc;
+}
+
 static int run_kernel_names(void)
 {
     static char long_name[5001];
@@ -356,7 +422,7 @@ static int run_kernel_names(void)
         {"a{ b }", "kernel @a{ b } {"},
         {long_name, long_line},
     };
-    int rc = 0;
+    int rc = run_versions();
     for(size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i)
     {
         rc |= check_kernel_name(cases[i].name, cases[i].kernel_line);
