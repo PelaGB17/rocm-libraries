@@ -20,21 +20,27 @@
  * arch, then the name at kernel_name()) and every refusal carries the text
  * Python raises:
  *
- *   logits_dtype  str (subclasses too) naming one of f32/fp32/bf16/fp16/f16.
- *                 Anything else, an embedded NUL and a non-str included, is not
- *                 a member: ValueError "logits_dtype must be f32/bf16/fp16".
+ *   logits_dtype  Python's own `in` test (== on each member), so a str
+ *                 subclass passes and anything else, NUL and non-str included,
+ *                 is ValueError "logits_dtype must be f32/bf16/fp16". A non-str
+ *                 that compares equal to a member fails later in kernel_name()
+ *                 with join's TypeError, as in Python.
  *   block_size    an int (subclasses too) in (INT_MIN, INT_MAX] that Python's
  *                 `bs & (bs - 1)` leaves zero (0 and the powers of two, the
  *                 negative ones excepted: -8 & -9 != 0). Not an int: the
  *                 TypeError of Python's `-` / `&`. A nonzero result:
- *                 ValueError "block_size must be a power of two". A value
- *                 Python accepts but the C struct cannot hold (a bool, an int
- *                 outside the C int range, a numpy integer) is a
- *                 NotImplementedError: it is never silently narrowed.
- *   name          str or None. A falsy value is dropped by kernel_name_join,
- *                 so None, "" (and any other falsy object) is the empty name.
- *                 A truthy non-str raises join's TypeError. A str holding NUL
- *                 or a lone surrogate is a NotImplementedError (C string).
+ *                 ValueError "block_size must be a power of two".
+ *   name, dtype, block_size together: kernel_name() is evaluated on the objects
+ *                 (f"bs{block_size}", then "_".join of the truthy parts), so
+ *                 formatting and join errors are Python's. A falsy name is
+ *                 dropped.
+ *   Not carriable: a value the Python constructor accepts that the C struct
+ *                 cannot hold (an int block_size outside the C int range, a
+ *                 bool, a str name with NUL or a lone surrogate). The Python
+ *                 builder is asked first; whatever it raises (a numpy integer's
+ *                 missing bit_length, an object that int() refuses, ...) is the
+ *                 outcome. When it builds, the value is a NotImplementedError:
+ *                 never narrowed.
  *   arch          str. Unknown: NotImplementedError carrying
  *                 str(KeyError(...)) of ArchTarget.from_gfx, written into a
  *                 caller-owned buffer (the builder's 256-byte error record
@@ -75,12 +81,18 @@ using rocke_bind::refuse_not_implemented;
 
 constexpr size_t kReasonCap = 8192;
 
-/* The C struct plus the storage its strings point into. */
+/* The C struct plus the storage its strings point into, and the Python objects
+ * the dict held (Python's kernel_name() formats and joins them as they are). */
 struct SamplerSpec
 {
     rocke_qwen3_sampler_spec_t spec = rocke_qwen3_sampler_spec_default();
     std::string logits_dtype;
     std::string name;
+    py::object dtype_obj;
+    py::object bs_obj;
+    py::object name_obj;
+    bool dtype_carried = true; /* the object is a str the C struct can hold */
+    bool bs_carried = true; /* the object is an int in (INT_MIN, INT_MAX] */
 };
 
 /* The UTF-8 bytes of `v` when it is a str that a C string can carry (no NUL, no
@@ -134,8 +146,10 @@ bool power_of_two_residue(py::handle v)
 /* block_size into the C int. The C validator then judges every value that fits;
  * a value that does not fit is judged here the way Python judges it. INT_MIN is
  * outside the range handed to C: its `bs - 1` overflows a C int, where Python's
- * `bs & (bs - 1)` is nonzero (a reject). */
-int read_block_size(py::handle v)
+ * `bs & (bs - 1)` is nonzero (a reject). Returns false for a value the Python
+ * constructor accepts and the C int cannot carry (`out` is then a placeholder
+ * power of two). */
+bool read_block_size(py::handle v, int& out)
 {
     if(PyLong_Check(v.ptr()) && !PyBool_Check(v.ptr()))
     {
@@ -144,13 +158,28 @@ int read_block_size(py::handle v)
         if(x == -1 && PyErr_Occurred())
             throw py::error_already_set();
         if(overflow == 0 && x > INT_MIN && x <= INT_MAX)
-            return static_cast<int>(x);
+        {
+            out = static_cast<int>(x);
+            return true;
+        }
     }
     if(power_of_two_residue(v))
-        return 3; /* not a power of two: the C validator words the ValueError */
-    refuse_not_implemented("block_size " + py::repr(v).cast<std::string>()
-                           + " is valid for the Python builder but the C++ twin holds an int "
-                             "block_size in (INT_MIN, INT_MAX]");
+    {
+        out = 3; /* not a power of two: the C validator words the ValueError */
+        return true;
+    }
+    out = 1;
+    return false;
+}
+
+/* Python's `logits_dtype in ("f32", "fp32", "bf16", "fp16", "f16")` (== on each). */
+bool dtype_is_member(py::handle v)
+{
+    py::tuple members = py::make_tuple("f32", "fp32", "bf16", "fp16", "f16");
+    const int r = PySequence_Contains(members.ptr(), v.ptr());
+    if(r < 0)
+        throw py::error_already_set();
+    return r != 0;
 }
 
 SamplerSpec read_spec(const py::dict& d)
@@ -162,51 +191,89 @@ SamplerSpec read_spec(const py::dict& d)
             throw py::type_error("unexpected field in Qwen3GreedySamplerSpec: " + key);
     }
     SamplerSpec s;
-    /* Python's __post_init__: logits_dtype first, then block_size. A dtype that
-     * is not a str, holds NUL or is not a member is the dtype ValueError. */
-    if(d.contains("logits_dtype"))
+    const rocke_qwen3_sampler_spec_t defaults = rocke_qwen3_sampler_spec_default();
+    s.dtype_obj = d.contains("logits_dtype") ? d["logits_dtype"] : py::object(py::str("f32"));
+    s.bs_obj = d.contains("block_size") ? d["block_size"] : py::object(py::int_(256));
+    s.name_obj = d.contains("name") ? d["name"] : py::object(py::str(defaults.name));
+    /* Python's __post_init__: logits_dtype first, then block_size. */
+    if(!dtype_is_member(s.dtype_obj))
     {
-        if(!c_string_of(d["logits_dtype"], s.logits_dtype))
-            s.logits_dtype = "";
-        s.spec.logits_dtype = s.logits_dtype.c_str();
+        s.logits_dtype = ""; /* the C validator words the dtype ValueError */
     }
+    else if(!c_string_of(s.dtype_obj, s.logits_dtype) || !dtype_is_member(py::str(s.logits_dtype)))
+    {
+        /* equal to a member without being a str of that text */
+        s.logits_dtype = "f32";
+        s.dtype_carried = false;
+    }
+    s.spec.logits_dtype = s.logits_dtype.c_str();
     rocke_qwen3_sampler_spec_t probe = s.spec;
     probe.block_size = 1;
     validate_or_raise(probe);
-    if(d.contains("block_size"))
-        s.spec.block_size = read_block_size(d["block_size"]);
+    s.bs_carried = read_block_size(s.bs_obj, s.spec.block_size);
     validate_or_raise(s.spec);
     return s;
 }
 
-/* The name is read where Python reads it: kernel_name(), after the arch check. */
-void read_name(const py::dict& d, SamplerSpec& s)
+/* kernel_name(): f"bs{block_size}", then "_".join of the truthy parts. Run on
+ * the objects themselves so a bool formats as "True", an unformattable object
+ * raises its own error, and a truthy non-str name or dtype raises join's
+ * TypeError, as Python does at this point of the build. The name then goes to
+ * the C struct. */
+void read_name(SamplerSpec& s)
 {
-    if(!d.contains("name"))
-        return;
-    py::object v = d["name"];
-    if(v.is_none() || (!PyUnicode_Check(v.ptr()) && PyObject_IsTrue(v.ptr()) == 0))
+    PyObject* fmt = PyObject_Format(s.bs_obj.ptr(), py::str("").ptr());
+    if(fmt == nullptr)
+        throw py::error_already_set();
+    py::object fmt_obj = py::reinterpret_steal<py::object>(fmt);
+    PyObject* bs_part = PyUnicode_Concat(py::str("bs").ptr(), fmt_obj.ptr());
+    if(bs_part == nullptr)
+        throw py::error_already_set();
+    py::object bs_part_obj = py::reinterpret_steal<py::object>(bs_part);
+    py::list parts;
+    for(py::handle p : {py::handle(s.name_obj), py::handle(s.dtype_obj), py::handle(bs_part_obj)})
     {
-        s.name.clear();
-    }
-    else if(!PyUnicode_Check(v.ptr()))
-    {
-        /* "_".join(p for p in (name, ...) if p): item 0 is not a str. */
-        py::list parts;
-        parts.append(v);
-        parts.append(py::str("x"));
-        PyObject* joined = PyUnicode_Join(py::str("_").ptr(), parts.ptr());
-        if(joined == nullptr)
+        const int truthy = PyObject_IsTrue(p.ptr());
+        if(truthy < 0)
             throw py::error_already_set();
-        Py_DECREF(joined);
-        refuse_not_implemented("name is not a str");
+        if(truthy != 0)
+            parts.append(p);
     }
-    else if(!c_string_of(v, s.name))
+    PyObject* joined = PyUnicode_Join(py::str("_").ptr(), parts.ptr());
+    if(joined == nullptr)
+        throw py::error_already_set();
+    Py_DECREF(joined);
+    const int name_truthy = PyObject_IsTrue(s.name_obj.ptr());
+    if(name_truthy == 0)
+    {
+        s.name.clear(); /* dropped by kernel_name_join */
+    }
+    else if(!c_string_of(s.name_obj, s.name))
     {
         refuse_not_implemented(
             "name holds a NUL or a lone surrogate, which a C string cannot carry");
     }
     s.spec.name = s.name.c_str();
+}
+
+/* The Python builder accepts a spec the C struct cannot carry: take its outcome.
+ * Whatever it raises is the outcome (so an object whose later use fails, such as
+ * a numpy integer's missing bit_length, fails as in Python); when it builds, the
+ * value is refused as not carriable, never narrowed. */
+[[noreturn]] void
+    outcome_of_python_builder(const py::dict& d, py::handle arch, const SamplerSpec& s)
+{
+    py::module_ mod = py::module_::import("rocke.instances.gfx1250.qwen3_sampler");
+    py::object spec = mod.attr("Qwen3GreedySamplerSpec")(**d);
+    mod.attr("build_qwen3_greedy_sampler")(spec, py::arg("arch") = arch);
+    std::string why = "the Python builder accepts this spec but the C++ twin cannot carry it: ";
+    if(!s.bs_carried)
+        why += "block_size " + py::repr(s.bs_obj).cast<std::string>()
+               + " must be an int in (INT_MIN, INT_MAX] (Python builds it; a bool even names "
+                 "the kernel '..._bsTrue')";
+    else
+        why += "logits_dtype " + py::repr(s.dtype_obj).cast<std::string>() + " must be a str";
+    refuse_not_implemented(why);
 }
 
 /* ArchTarget.from_gfx(arch): Python's own refusal text. */
@@ -264,7 +331,9 @@ auto with_kernel(const py::dict& d, py::handle arch_obj, const char* fn, Consume
 {
     SamplerSpec s = read_spec(d);
     const std::string arch = read_arch(arch_obj);
-    read_name(d, s);
+    read_name(s);
+    if(!s.bs_carried || !s.dtype_carried)
+        outcome_of_python_builder(d, arch_obj, s);
     rocke_ir_builder_t b;
     rocke_kernel_def_t* k = rocke_build_qwen3_greedy_sampler_new(&b, &s.spec, arch.c_str());
     auto guard = rocke_bindings::own_builder(&b, rocke_ir_builder_free);

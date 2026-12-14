@@ -51,6 +51,11 @@ dict key not a field  (no dict in Python)                       TypeError
 
 The checks run in the order Python meets them: logits_dtype, block_size, arch,
 name.
+
+The table is a summary. ``test_qwen3_sampler_cpp_matrix.py`` checks every value
+of ``qwen3_sampler_matrix.MATRIX`` (160 values over the four fields) against
+Python for the direct binding and for routed ``cpp`` and ``both``; the values the
+C struct cannot carry are listed there with their reasons.
 """
 
 from __future__ import annotations

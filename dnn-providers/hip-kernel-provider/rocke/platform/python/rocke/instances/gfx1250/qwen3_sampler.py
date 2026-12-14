@@ -178,6 +178,13 @@ def lower_qwen3_greedy_sampler(
     and raises ``BackendMismatch`` on any difference. Returns a
     ``GemmLowerResult`` (``backend``, ``llvm_text``, ``ir_text``; the IR text
     only with ``want_ir``).
+
+    The spec's field values reach the engine as they are: the binding repeats the
+    conversions Python makes (the ``in`` test, ``bs & (bs - 1)``, ``f"bs{...}"``
+    and ``"_".join``), so every refusal has Python's exception type and text. The
+    one carve-out is a value Python builds that the C spec struct cannot carry (a
+    bool or an int past INT_MAX as ``block_size``; a NUL or lone surrogate in
+    ``name``): the engine raises ``NotImplementedError`` for it, and nothing else.
     """
     from ...core.backend import (
         BACKEND_PYTHON,

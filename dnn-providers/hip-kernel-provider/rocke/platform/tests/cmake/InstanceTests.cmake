@@ -491,6 +491,7 @@ if(ROCKE_BUILD_PYBIND AND Python3_EXECUTABLE)
   add_test(NAME rocke_qwen3_sampler_bridge_pytest
            COMMAND "${Python3_EXECUTABLE}" -m pytest
                    "${CMAKE_CURRENT_SOURCE_DIR}/instances/test_qwen3_sampler_cpp_bridge.py"
+                   "${CMAKE_CURRENT_SOURCE_DIR}/instances/test_qwen3_sampler_cpp_matrix.py"
                    -q -p no:cacheprovider)
   set_tests_properties(rocke_qwen3_sampler_bridge_pytest
                        PROPERTIES LABELS "ckc;python;host"
