@@ -701,3 +701,85 @@ def test_native_args_for_a_strict_spec_are_the_spec_itself():
     spec = _spec()
     d, arch = batched_contraction_native_args(spec, "gfx950")
     assert d == batched_contraction_spec_to_dict(spec) and arch == "gfx950"
+
+
+def _random_spec(rng):
+    """A spec drawn from the values a tuner would try (mostly valid, some not):
+    several fields at once, which the single-field matrix cannot reach."""
+    atoms = [(32, 32, 16), (16, 16, 16), (32, 32, 8), (16, 16, 32), (16, 16, 8)]
+    wtm, wtn, wtk = rng.choice(atoms)
+    warp_m, warp_n = rng.choice([1, 2, 4]), rng.choice([1, 2, 4])
+    tile = TileSpec(
+        tile_m=warp_m * wtm * rng.choice([1, 2]),
+        tile_n=warp_n * wtn * rng.choice([1, 2]),
+        tile_k=wtk * rng.choice([1, 2, 4]),
+        warp_m=warp_m,
+        warp_n=warp_n,
+        warp_k=rng.choice([1, 1, 1, 2]),
+        warp_tile_m=wtm,
+        warp_tile_n=wtn,
+        warp_tile_k=wtk,
+    )
+    trait = TraitSpec(
+        pipeline=rng.choice(["mem", "compv3", "compv4", "wsp3"]),
+        scheduler=rng.choice(["intrawave", "interwave"]),
+        epilogue=rng.choice(["default", "cshuffle"]),
+        pad_m=rng.random() < 0.2,
+        pad_n=rng.random() < 0.2,
+        pad_k=rng.random() < 0.2,
+        preshuffle_b=rng.random() < 0.1,
+        direct_to_lds=rng.random() < 0.15,
+        dtl_prefetch=rng.random() < 0.1,
+        lds_swizzle=rng.random() < 0.15,
+        cshuffle_no_alias=rng.random() < 0.15,
+        chiplet_swizzle=rng.random() < 0.15,
+        split_k=rng.choice([1, 1, 1, 2, 4]),
+        lds_k_pad=rng.choice([0, 0, 4, 8, 16]),
+        waves_per_eu=rng.choice([None, None, 1, 2]),
+        emit_sched_hints=rng.choice([None, None, True, False]),
+        ab_load_elem_bytes=rng.choice([None, None, 2]),
+    )
+    shape = tuple(rng.choice([1, 2, 3, 4]) for _ in range(rng.choice([0, 1, 2, 3])))
+    return BatchedContractionSpec(
+        tile=tile,
+        batch_shape=shape,
+        trait=trait,
+        wave_size=rng.choice([64, 64, 64, 32]),
+        name=rng.choice(["rocke_batched_contraction", "bc", "k" * 40]),
+    )
+
+
+def test_random_multi_field_specs_native_equals_python(engine_calls):
+    """500 seeded specs, every (spec, arch): the routed cpp backend and the
+    host-side entries give Python's outcome, success or refusal."""
+    import random
+
+    rng = random.Random(20261214)
+    built = refused = 0
+    for _ in range(500):
+        spec = _random_spec(rng)
+        arch = rng.choice(["gfx950", "gfx950", "gfx942"])
+        py = _outcome(
+            lambda: (
+                serialize(build_batched_contraction(spec, arch)),
+                lower_kernel_to_llvm(
+                    build_batched_contraction(spec, arch), arch=arch, backend="python"
+                ),
+            )
+        )
+        got = _outcome(
+            lambda: (
+                lower_batched_contraction(
+                    spec, arch=arch, backend="cpp", want_ir=True
+                ).ir_text,
+                lower_batched_contraction(spec, arch=arch, backend="cpp").llvm_text,
+            )
+        )
+        assert got == py, (spec, arch, py, got)
+        assert batched_contraction_is_valid(spec, arch, backend="cpp") == is_valid_spec(
+            spec, arch
+        )
+        assert batched_contraction_kernel_name(spec, backend="cpp") == spec.kernel_name()
+        built += py[0] == "ok"
+        refused += py[0] == "err"
+    assert built > 50 and refused > 50, (built, refused)

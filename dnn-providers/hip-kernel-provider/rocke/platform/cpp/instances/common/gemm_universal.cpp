@@ -520,10 +520,13 @@ rocke_kernel_def_t* rocke_build_wsp3_gemm(rocke_ir_builder_t* b,
     /* Python: gfx950-only; fp16 A/B only. */
     if(strcmp(arch, "gfx950") != 0)
     {
+        rocke_i_set_err(
+            b, ROCKE_ERR_VALUE, "wsp3 pipeline is gfx950-only for now (got '%s')", arch);
         return NULL;
     }
     if(strcmp(spec->data.dtype_a, "fp16") != 0 || strcmp(spec->data.dtype_b, "fp16") != 0)
     {
+        rocke_i_set_err(b, ROCKE_ERR_VALUE, "wsp3 Phase 1 supports fp16 inputs only");
         return NULL;
     }
 
@@ -531,6 +534,7 @@ rocke_kernel_def_t* rocke_build_wsp3_gemm(rocke_ir_builder_t* b,
     op = rocke_gemm_resolve_mma_op(spec, arch, target);
     if(op == NULL)
     {
+        rocke_i_set_err(b, ROCKE_ERR_VALUE, "no MMA atom for wsp3 spec on %s", arch);
         return NULL;
     }
     rocke_gemm_atom_frag_lengths(op, &a_per_lane, &b_per_lane, &c_per_lane);
@@ -1014,6 +1018,7 @@ rocke_kernel_def_t* rocke_build_universal_gemm(rocke_ir_builder_t* b,
     /* is_valid_spec(spec, arch). Python raises ValueError on reject. */
     if(!rocke_gemm_universal_is_valid_spec(spec, arch, reason, sizeof(reason)))
     {
+        rocke_i_set_err(b, ROCKE_ERR_VALUE, "invalid GEMM spec: %s", reason);
         return NULL;
     }
 
@@ -1027,6 +1032,7 @@ rocke_kernel_def_t* rocke_build_universal_gemm(rocke_ir_builder_t* b,
     if(ctx.op == NULL)
     {
         /* is_valid_spec already rejects this; mirror the Python guard. */
+        rocke_i_set_err(b, ROCKE_ERR_VALUE, "no MMA atom for spec on %s", arch);
         return NULL;
     }
     ctx.is_wmma = (ctx.op->family != NULL && strcmp(ctx.op->family, "wmma") == 0);
