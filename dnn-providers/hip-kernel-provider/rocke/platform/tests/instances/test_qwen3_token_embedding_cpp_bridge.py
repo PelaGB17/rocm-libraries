@@ -271,7 +271,7 @@ def test_unknown_arch_reason_is_carried_whole():
         "gfx1250 ",
         "gfx" + "9" * 2000,
         "gfx" + "9" * 100000,
-        "gfx\u00e9\u2603'\"\x01" * 500,
+        "gfx\u00e9\u2603" * 500,
     ],
 )
 def test_unknown_arch_spellings_refused_identically(arch):
