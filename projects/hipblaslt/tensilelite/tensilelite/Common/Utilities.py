@@ -149,17 +149,22 @@ def storeCachelineAlignEnabled(kernel) -> bool:
     address temp, a per-store address add) for no aligned store.
 
     An fp8 operand takes it only inside mxfp8Gfx950SubtileStore -- gfx950, both operands
-    MX-scaled fp8 -- where it was built and verified; any other kernel with an fp8 operand
-    is held off, as before. What decides whether it pays is the store, not the operand. A
-    non-temporal paired store (NonTemporalD 4) sends each half line to memory on its own,
-    2.5 to 3.2 write requests per line where a full-line store needs 2; a cached store is
-    merged by the L2 and has nothing for the align to remove, so there it is a small cost.
-    The parameter is part of the kernel name on the MXF4 path only (Naming.py), so two fp8
-    solutions that differ in nothing but StoreCachelineAlign would share a name.
+    MX-scaled fp8 -- where it was built and verified, and there it follows the store: on
+    with a non-temporal D store (the nt bit of NonTemporalD), off with a cached one. A
+    non-temporal paired store sends each half line to memory on its own, 2.5 to 3.2 write
+    requests per line where a full-line store needs 2, and the align removes that. A cached
+    store is merged by the L2 and has nothing to remove, so there the align is only its own
+    cost (2 to 5% on large shallow shapes). Any other kernel with an fp8 operand is held
+    off, as before. NonTemporalD is part of the kernel name, so an fp8 kernel's name says
+    which it is; StoreCachelineAlign itself is in the name on the MXF4 path only (Naming.py).
+
+    MXF4 is not asked: its kernels take the align whatever their store, as they always
+    have, so no fp4 kernel moves.
     """
     if not kernel.get("StoreCachelineAlign", False):
         return False
-    if plsinFp8Operand(kernel) and not mxfp8Gfx950SubtileStore(kernel):
+    if plsinFp8Operand(kernel) and not (
+            mxfp8Gfx950SubtileStore(kernel) and int(kernel.get("NonTemporalD", 0) or 0) & 0x4):
         return False
     miWaveTile = kernel.get("MIWaveTile")
     return miWaveTile is None or miWaveTile[0] >= 4
