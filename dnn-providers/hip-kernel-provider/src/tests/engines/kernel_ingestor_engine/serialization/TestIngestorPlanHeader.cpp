@@ -3,6 +3,7 @@
 
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -19,12 +20,15 @@
 
 #include <flatbuffers/flatbuffer_builder.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
+#include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
+#include <hipdnn_plugin_sdk/ingestor/GenericPlan.hpp>
 #include <hipdnn_plugin_sdk/ingestor/IDeviceResolver.hpp>
 #include <hipdnn_plugin_sdk/ingestor/IKernelDispatchHandler.hpp>
 
 #include "engines/kernel_ingestor_engine/IngestorPlanCapture.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPlanRestore.hpp"
+#include "engines/kernel_ingestor_engine/KernelIngestorEngine.hpp"
 #include "engines/kernel_ingestor_engine/SlottedDispatchSerialization.hpp"
 #include "engines/kernel_ingestor_engine/serialization/IngestorPlanCodec.hpp"
 #include "engines/kernel_ingestor_engine/serialization/IngestorPlanHeader.hpp"
@@ -563,6 +567,473 @@ TEST(TestIngestorPlanHeader, RestoreSlotProgramRefusesNullPreparedDispatch)
         },
         HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE,
         "null prepared dispatch");
+}
+
+struct SlotLaunchRecord
+{
+    std::string slotName;
+    const void* workspace = nullptr;
+    size_t alignedSharedBytes = 0;
+    size_t scratchBytes = 0;
+};
+
+class RecordingPreparedSlotDispatch final : public hipdnn_plugin_sdk::ingestor::PreparedDispatch
+{
+public:
+    RecordingPreparedSlotDispatch(std::string slotName,
+                                  size_t alignedSharedBytes,
+                                  size_t scratchBytes)
+        : _slotName(std::move(slotName))
+        , _alignedSharedBytes(alignedSharedBytes)
+        , _scratchBytes(scratchBytes)
+    {
+    }
+
+    const std::string& slotName() const
+    {
+        return _slotName;
+    }
+
+    size_t alignedSharedBytes() const
+    {
+        return _alignedSharedBytes;
+    }
+
+    size_t scratchBytes() const
+    {
+        return _scratchBytes;
+    }
+
+private:
+    std::string _slotName;
+    size_t _alignedSharedBytes;
+    size_t _scratchBytes;
+};
+
+class RecordingSlotHandler final
+    : public hipdnn_plugin_sdk::ingestor::IKernelDispatchHandler<Handle>,
+      public ISlottedDispatchSerialization
+{
+public:
+    RecordingSlotHandler(std::string slotName,
+                         std::string dispatchSymbol,
+                         size_t scratchBytes,
+                         size_t alignedSharedBytes,
+                         std::vector<SlotLaunchRecord>* log)
+        : _slotName(std::move(slotName))
+        , _dispatchSymbol(std::move(dispatchSymbol))
+        , _scratchBytes(scratchBytes)
+        , _alignedSharedBytes(alignedSharedBytes)
+        , _log(log)
+    {
+    }
+
+    size_t workspaceBytes(
+        const hipdnn_plugin_sdk::ingestor::MatchContext& /*context*/,
+        const hipdnn_plugin_sdk::ingestor::BoundTokens& /*bound*/,
+        const hipdnn_plugin_sdk::ingestor::KernelDefinition& /*kernel*/) const override
+    {
+        return _scratchBytes;
+    }
+
+    std::unique_ptr<hipdnn_plugin_sdk::ingestor::PreparedDispatch>
+        prepare(const hipdnn_plugin_sdk::ingestor::MatchContext& /*context*/,
+                const hipdnn_plugin_sdk::ingestor::BoundTokens& /*bound*/,
+                const hipdnn_plugin_sdk::ingestor::KernelDefinition& /*kernel*/) const override
+    {
+        return std::make_unique<RecordingPreparedSlotDispatch>(
+            _slotName, _alignedSharedBytes, _scratchBytes);
+    }
+
+    void launch(const Handle& /*handle*/,
+                const hipdnn_plugin_sdk::ingestor::PreparedDispatch& prepared,
+                const hipdnnPluginDeviceBuffer_t* /*deviceBuffers*/,
+                uint32_t /*numDeviceBuffers*/,
+                void* workspace) const override
+    {
+        if(_log != nullptr)
+        {
+            const auto& recorded = dynamic_cast<const RecordingPreparedSlotDispatch&>(prepared);
+            _log->push_back(SlotLaunchRecord{
+                recorded.slotName(),
+                workspace,
+                recorded.alignedSharedBytes(),
+                recorded.scratchBytes(),
+            });
+        }
+    }
+
+    std::string_view savedSlotName() const override
+    {
+        return _slotName;
+    }
+
+    SlotStagePayload captureSlot(const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel,
+                                 const hipdnn_plugin_sdk::ingestor::PreparedDispatch& /*prepared*/,
+                                 size_t scratchBytes) const override
+    {
+        SlotStagePayload stage;
+        stage.name = _slotName;
+        stage.kernelId = kernel.kernelId;
+        stage.dispatch.dispatchSymbol = _dispatchSymbol;
+        stage.scratchBytes = scratchBytes;
+
+        hipdnn_plugin_sdk::ingestor::SavedKernelCode code;
+        code.sourceKind = hipdnn_plugin_sdk::ingestor::KernelSourceKind::KPACK;
+        code.symbol = "k_" + _slotName;
+        code.target = "gfx1250";
+        code.codeObject = {42};
+        code.sha256 = detail::ingestorPlanDigestToHex(
+            detail::computeIngestorPlanBodyDigest(code.codeObject.data(), code.codeObject.size()));
+        stage.launches.emplace_back("l0", std::move(code));
+        return stage;
+    }
+
+    std::unique_ptr<hipdnn_plugin_sdk::ingestor::PreparedDispatch>
+        restoreSlot(const hipdnn_plugin_sdk::ingestor::MatchContext& context,
+                    SlotStagePayload stage) const override
+    {
+        return std::make_unique<RecordingPreparedSlotDispatch>(
+            stage.name, alignedSharedBytes(context), static_cast<size_t>(stage.scratchBytes));
+    }
+
+    size_t alignedSharedBytes(
+        const hipdnn_plugin_sdk::ingestor::MatchContext& /*context*/) const override
+    {
+        return _alignedSharedBytes;
+    }
+
+private:
+    std::string _slotName;
+    std::string _dispatchSymbol;
+    size_t _scratchBytes;
+    size_t _alignedSharedBytes;
+    std::vector<SlotLaunchRecord>* _log;
+};
+
+class NonSerializableSlotHandler final
+    : public hipdnn_plugin_sdk::ingestor::IKernelDispatchHandler<Handle>
+{
+public:
+    size_t workspaceBytes(
+        const hipdnn_plugin_sdk::ingestor::MatchContext& /*context*/,
+        const hipdnn_plugin_sdk::ingestor::BoundTokens& /*bound*/,
+        const hipdnn_plugin_sdk::ingestor::KernelDefinition& /*kernel*/) const override
+    {
+        return 0;
+    }
+
+    std::unique_ptr<hipdnn_plugin_sdk::ingestor::PreparedDispatch>
+        prepare(const hipdnn_plugin_sdk::ingestor::MatchContext& /*context*/,
+                const hipdnn_plugin_sdk::ingestor::BoundTokens& /*bound*/,
+                const hipdnn_plugin_sdk::ingestor::KernelDefinition& /*kernel*/) const override
+    {
+        return std::make_unique<StubSlotPreparedDispatch>();
+    }
+
+    void launch(const Handle& /*handle*/,
+                const hipdnn_plugin_sdk::ingestor::PreparedDispatch& /*prepared*/,
+                const hipdnnPluginDeviceBuffer_t* /*deviceBuffers*/,
+                uint32_t /*numDeviceBuffers*/,
+                void* /*workspace*/) const override
+    {
+    }
+};
+
+std::vector<uint8_t> makeValidGraphBytes()
+{
+    flatbuffers::FlatBufferBuilder builder;
+    const auto graphOffset = hipdnn_flatbuffers_sdk::data_objects::CreateGraph(builder);
+    builder.Finish(graphOffset);
+    return {builder.GetBufferPointer(), builder.GetBufferPointer() + builder.GetSize()};
+}
+
+struct ThreeStageSlotTestFixture
+{
+    static constexpr const char* PREP_SYMBOL = "test.slot_program.prep";
+    static constexpr const char* DKDV_SYMBOL = "test.slot_program.dkdv";
+    static constexpr const char* DQ_SYMBOL = "test.slot_program.dq";
+    static constexpr size_t ALIGNED_SHARED_BYTES = 64;
+    static constexpr size_t PREP_SCRATCH_BYTES = 32;
+    static constexpr size_t DKDV_SCRATCH_BYTES = 128;
+    static constexpr size_t DQ_SCRATCH_BYTES = 64;
+    static constexpr size_t TOTAL_WORKSPACE_BYTES = ALIGNED_SHARED_BYTES + DKDV_SCRATCH_BYTES;
+
+    static std::vector<SlotLaunchRecord>& launchLog()
+    {
+        static std::vector<SlotLaunchRecord> s_log;
+        return s_log;
+    }
+
+    static const RecordingSlotHandler& prepHandler()
+    {
+        static const RecordingSlotHandler s_handler(
+            "prep", PREP_SYMBOL, PREP_SCRATCH_BYTES, ALIGNED_SHARED_BYTES, &launchLog());
+        return s_handler;
+    }
+
+    static const RecordingSlotHandler& dkdvHandler()
+    {
+        static const RecordingSlotHandler s_handler(
+            "dkdv", DKDV_SYMBOL, DKDV_SCRATCH_BYTES, ALIGNED_SHARED_BYTES, &launchLog());
+        return s_handler;
+    }
+
+    static const RecordingSlotHandler& dqHandler()
+    {
+        static const RecordingSlotHandler s_handler(
+            "dq", DQ_SYMBOL, DQ_SCRATCH_BYTES, ALIGNED_SHARED_BYTES, &launchLog());
+        return s_handler;
+    }
+
+    static void registerHandlers()
+    {
+        using Registry = hipdnn_plugin_sdk::ingestor::DispatchRegistry<Handle>;
+        if(!Registry::isRegistered(PREP_SYMBOL))
+        {
+            Registry::registerSymbol(PREP_SYMBOL, &prepHandler());
+        }
+        if(!Registry::isRegistered(DKDV_SYMBOL))
+        {
+            Registry::registerSymbol(DKDV_SYMBOL, &dkdvHandler());
+        }
+        if(!Registry::isRegistered(DQ_SYMBOL))
+        {
+            Registry::registerSymbol(DQ_SYMBOL, &dqHandler());
+        }
+    }
+
+    static hipdnn_plugin_sdk::ingestor::SlotProgramPlan<Handle>
+        makePlan(std::shared_ptr<const std::vector<uint8_t>> savedGraph)
+    {
+        const std::vector<uint8_t> graphBytes = makeValidGraphBytes();
+        const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(graphBytes.data(),
+                                                                               graphBytes.size());
+        const FixedDeviceResolver resolver;
+        const hipdnn_plugin_sdk::ingestor::MatchContext context{
+            graph, 0, resolver.deviceProperties(0)};
+        const hipdnn_plugin_sdk::ingestor::BoundTokens bound{};
+
+        const auto makeStage = [&](const std::string& slotName,
+                                   uint8_t idByte,
+                                   const RecordingSlotHandler& handler) {
+            hipdnn_plugin_sdk::ingestor::KernelDispatcher<Handle> dispatcher;
+            dispatcher.kernel.kernelId = hipdnn_plugin_sdk::ingestor::DescriptorId{idByte};
+            dispatcher.handler = &handler;
+            auto plan = std::make_shared<hipdnn_plugin_sdk::ingestor::GenericPlan<Handle>>(
+                std::move(dispatcher), context, bound);
+            return hipdnn_plugin_sdk::ingestor::SlotStage<Handle>{slotName, std::move(plan)};
+        };
+
+        std::vector<hipdnn_plugin_sdk::ingestor::SlotStage<Handle>> stages;
+        stages.push_back(makeStage("prep", 1U, prepHandler()));
+        stages.push_back(makeStage("dkdv", 2U, dkdvHandler()));
+        stages.push_back(makeStage("dq", 3U, dqHandler()));
+        return {std::move(stages), ALIGNED_SHARED_BYTES, std::move(savedGraph)};
+    }
+};
+
+TEST(TestIngestorPlanHeader, CaptureSlotProgramEmitsKindThreePayloadAndRefusesEmptyGraph)
+{
+    const auto graphBytes = std::make_shared<const std::vector<uint8_t>>(makeValidGraphBytes());
+    const auto program = ThreeStageSlotTestFixture::makePlan(graphBytes);
+    const Handle handle;
+
+    const IngestorSavedPlan captured = captureIngestorPlan(program, handle);
+    ASSERT_TRUE(std::holds_alternative<SlotProgramPayload>(captured));
+    const auto& payload = std::get<SlotProgramPayload>(captured);
+    EXPECT_EQ(payload.graph, *graphBytes);
+    EXPECT_EQ(payload.alignedSharedBytes, ThreeStageSlotTestFixture::ALIGNED_SHARED_BYTES);
+    EXPECT_EQ(payload.workspaceBytes, ThreeStageSlotTestFixture::TOTAL_WORKSPACE_BYTES);
+    ASSERT_EQ(payload.stages.size(), 3U);
+    EXPECT_EQ(payload.stages[0].name, "prep");
+    EXPECT_EQ(payload.stages[0].scratchBytes, ThreeStageSlotTestFixture::PREP_SCRATCH_BYTES);
+    EXPECT_EQ(payload.stages[1].name, "dkdv");
+    EXPECT_EQ(payload.stages[1].scratchBytes, ThreeStageSlotTestFixture::DKDV_SCRATCH_BYTES);
+    EXPECT_EQ(payload.stages[2].name, "dq");
+    EXPECT_EQ(payload.stages[2].scratchBytes, ThreeStageSlotTestFixture::DQ_SCRATCH_BYTES);
+
+    const EncodedIngestorPlan encoded = saveIngestorPlan(program, handle);
+    const IngestorPlanHeader header
+        = decodeIngestorPlanHeader(encoded.bytes.get(), encoded.size);
+    EXPECT_EQ(header.kind, IngestorPlanKind::SLOT_PROGRAM);
+    EXPECT_EQ(header.formatMinor, ingestorPlanMinorOf(IngestorPlanKind::SLOT_PROGRAM));
+
+    const IngestorSavedPlan decoded = decodeIngestorSavedPlan(encoded.bytes.get(), encoded.size);
+    ASSERT_TRUE(std::holds_alternative<SlotProgramPayload>(decoded));
+    EXPECT_EQ(std::get<SlotProgramPayload>(decoded).stages.size(), 3U);
+
+    const auto programWithoutGraph = ThreeStageSlotTestFixture::makePlan({});
+    expectIngestorPlanSaveRefusal(
+        [&] { static_cast<void>(captureIngestorPlan(programWithoutGraph, handle)); },
+        HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE,
+        "no saved graph");
+}
+
+TEST(TestIngestorPlanHeader, RestoreSlotProgramSucceedsForMultiStageAndExecutesInOrder)
+{
+    ThreeStageSlotTestFixture::registerHandlers();
+    ThreeStageSlotTestFixture::launchLog().clear();
+
+    const auto graphBytes = std::make_shared<const std::vector<uint8_t>>(makeValidGraphBytes());
+    const auto program = ThreeStageSlotTestFixture::makePlan(graphBytes);
+    const Handle handle;
+    const EncodedIngestorPlan encoded = saveIngestorPlan(program, handle);
+
+    const FixedDeviceResolver resolver;
+    const IngestorPlanRestoreEnvironment env{&resolver};
+    const auto restored = restoreIngestorPlan(encoded.bytes.get(), encoded.size, handle, env);
+    ASSERT_NE(restored, nullptr);
+    EXPECT_EQ(restored->getWorkspaceSize(handle), ThreeStageSlotTestFixture::TOTAL_WORKSPACE_BYTES);
+
+    expectPluginException([&] { restored->execute(handle, nullptr, 0, nullptr); },
+                          HIPDNN_PLUGIN_STATUS_INVALID_VALUE,
+                          "",
+                          "requires workspace");
+
+    uint8_t workspaceStorage = 0;
+    restored->execute(handle, nullptr, 0, &workspaceStorage);
+
+    const auto& log = ThreeStageSlotTestFixture::launchLog();
+    ASSERT_EQ(log.size(), 3U);
+    EXPECT_EQ(log[0].slotName, "prep");
+    EXPECT_EQ(log[0].workspace, &workspaceStorage);
+    EXPECT_EQ(log[0].alignedSharedBytes, ThreeStageSlotTestFixture::ALIGNED_SHARED_BYTES);
+    EXPECT_EQ(log[0].scratchBytes, ThreeStageSlotTestFixture::PREP_SCRATCH_BYTES);
+    EXPECT_EQ(log[1].slotName, "dkdv");
+    EXPECT_EQ(log[1].workspace, &workspaceStorage);
+    EXPECT_EQ(log[1].alignedSharedBytes, ThreeStageSlotTestFixture::ALIGNED_SHARED_BYTES);
+    EXPECT_EQ(log[1].scratchBytes, ThreeStageSlotTestFixture::DKDV_SCRATCH_BYTES);
+    EXPECT_EQ(log[2].slotName, "dq");
+    EXPECT_EQ(log[2].workspace, &workspaceStorage);
+    EXPECT_EQ(log[2].alignedSharedBytes, ThreeStageSlotTestFixture::ALIGNED_SHARED_BYTES);
+    EXPECT_EQ(log[2].scratchBytes, ThreeStageSlotTestFixture::DQ_SCRATCH_BYTES);
+}
+
+TEST(TestIngestorPlanHeader, RestoreSlotProgramRejectsBadOrderTargetAndSharedWorkspace)
+{
+    ThreeStageSlotTestFixture::registerHandlers();
+
+    const auto graphBytes = std::make_shared<const std::vector<uint8_t>>(makeValidGraphBytes());
+    const auto program = ThreeStageSlotTestFixture::makePlan(graphBytes);
+    const Handle handle;
+    const auto basePayload = std::get<SlotProgramPayload>(captureIngestorPlan(program, handle));
+
+    const FixedDeviceResolver resolver;
+    const IngestorPlanRestoreEnvironment env{&resolver};
+
+    // Mismatched stage order
+    {
+        SlotProgramPayload payload = basePayload;
+        std::swap(payload.stages[0], payload.stages[1]);
+        expectIngestorPlanRefusal(
+            [&] {
+                static_cast<void>(
+                    restoreIngestorSavedPlan(IngestorSavedPlan{std::move(payload)}, handle, env));
+            },
+            HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE,
+            "out of order");
+    }
+
+    // Incompatible device target
+    {
+        SlotProgramPayload payload = basePayload;
+        payload.stages[1].launches[0].second.target = "gfx942";
+        expectIngestorPlanRefusal(
+            [&] {
+                static_cast<void>(
+                    restoreIngestorSavedPlan(IngestorSavedPlan{std::move(payload)}, handle, env));
+            },
+            HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE,
+            "target does not match device");
+    }
+
+    // Shared workspace mismatch against handler's alignedSharedBytes(context)
+    {
+        SlotProgramPayload payload = basePayload;
+        payload.alignedSharedBytes = ThreeStageSlotTestFixture::ALIGNED_SHARED_BYTES * 2;
+        payload.workspaceBytes
+            = payload.alignedSharedBytes + ThreeStageSlotTestFixture::DKDV_SCRATCH_BYTES;
+        expectIngestorPlanRefusal(
+            [&] {
+                static_cast<void>(
+                    restoreIngestorSavedPlan(IngestorSavedPlan{std::move(payload)}, handle, env));
+            },
+            HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE,
+            "shared workspace does not match");
+    }
+}
+
+TEST(TestIngestorPlanHeader, SupportsExecutionPlanSerializationChecksSlottedHandlers)
+{
+    ThreeStageSlotTestFixture::registerHandlers();
+    constexpr const char* NON_SERIALIZABLE_SYMBOL = "test.slot_program.non_serializable";
+    static const NonSerializableSlotHandler s_nonSerializableHandler;
+    if(!hipdnn_plugin_sdk::ingestor::DispatchRegistry<Handle>::isRegistered(
+           NON_SERIALIZABLE_SYMBOL))
+    {
+        hipdnn_plugin_sdk::ingestor::DispatchRegistry<Handle>::registerSymbol(
+            NON_SERIALIZABLE_SYMBOL, &s_nonSerializableHandler);
+    }
+
+    const auto makeSlotSet = [&](const char* dqSymbol, const std::string& engineName) {
+        hipdnn_plugin_sdk::ingestor::DescriptorSet set;
+        set.engine.name = engineName;
+
+        const auto addSlot
+            = [&](const std::string& slotName, uint8_t idByte, const char* dispatchSymbol) {
+                  const hipdnn_plugin_sdk::ingestor::DescriptorId dispatchId{idByte};
+                  hipdnn_plugin_sdk::ingestor::DispatchDescriptor dispatch;
+                  dispatch.id = dispatchId;
+                  dispatch.dispatchSymbol = dispatchSymbol;
+                  set.dispatches.push_back(std::move(dispatch));
+
+                  hipdnn_plugin_sdk::ingestor::KernelDescriptor kernel;
+                  kernel.id = hipdnn_plugin_sdk::ingestor::DescriptorId{
+                      static_cast<uint8_t>(idByte + 16U)};
+                  kernel.source.kind = hipdnn_plugin_sdk::ingestor::KernelSourceKind::KPACK;
+
+                  hipdnn_plugin_sdk::ingestor::KernelDescriptorPack pack;
+                  pack.dispatchId = dispatchId;
+                  pack.slot = slotName;
+                  pack.kernels.push_back(std::move(kernel));
+
+                  hipdnn_plugin_sdk::ingestor::SlotDescriptorSet slot;
+                  slot.name = slotName;
+                  slot.packs.push_back(std::move(pack));
+                  set.slots.push_back(std::move(slot));
+              };
+
+        addSlot("prep", 1U, ThreeStageSlotTestFixture::PREP_SYMBOL);
+        addSlot("dkdv", 2U, ThreeStageSlotTestFixture::DKDV_SYMBOL);
+        addSlot("dq", 3U, dqSymbol);
+        return set;
+    };
+
+    constexpr auto SERIALIZATION_NOTE
+        = static_cast<int32_t>(HIPDNN_BEHAVIOR_NOTE_SUPPORTS_EXECUTION_PLAN_SERIALIZATION);
+
+    const auto supportedSet = makeSlotSet(
+        ThreeStageSlotTestFixture::DQ_SYMBOL, "hipkernel:flydsl_sdpa_bwd_split");
+    EXPECT_TRUE(supportsExecutionPlanSerialization(supportedSet));
+    const auto supportedEngine = engineWithComputedBehaviorNotes(supportedSet);
+    EXPECT_NE(std::find(supportedEngine.behaviorNotes.begin(),
+                        supportedEngine.behaviorNotes.end(),
+                        SERIALIZATION_NOTE),
+              supportedEngine.behaviorNotes.end());
+
+    const auto unsupportedHandlerSet
+        = makeSlotSet(NON_SERIALIZABLE_SYMBOL, "hipkernel:flydsl_sdpa_bwd_split");
+    EXPECT_FALSE(supportsExecutionPlanSerialization(unsupportedHandlerSet));
+    const auto unsupportedHandlerEngine = engineWithComputedBehaviorNotes(unsupportedHandlerSet);
+    EXPECT_EQ(std::find(unsupportedHandlerEngine.behaviorNotes.begin(),
+                        unsupportedHandlerEngine.behaviorNotes.end(),
+                        SERIALIZATION_NOTE),
+              unsupportedHandlerEngine.behaviorNotes.end());
+
+    const auto wrongEngineSet
+        = makeSlotSet(ThreeStageSlotTestFixture::DQ_SYMBOL, "hipkernel:other_slotted_engine");
+    EXPECT_FALSE(supportsExecutionPlanSerialization(wrongEngineSet));
 }
 
 TEST(TestIngestorPlanHeader, RejectsABadHeaderSize)

@@ -10952,6 +10952,284 @@ TEST(TestFlydslSdpaRdnaCuSeqLenMatch, DeclinesDenseOneSidedCuSeqLenKvWithoutQLen
                      .has_value());
 }
 
+TEST(TestFlydslSdpaRdnaCuSeqLenMatch, DeclinesCuSeqLenWhenAllowCuSeqLenIsFalse)
+{
+    const GraphFixture fixture(buildCuSeqLenGraph(/*withCuSeqLenQ=*/true, /*withCuSeqLenKv=*/true));
+    EXPECT_FALSE(flydsl_sdpa_rdna::flydslSdpaRdnaGraphMatchesFor(
+                     fixture.context(),
+                     /*servesF32=*/false,
+                     flydsl_sdpa_rdna::BiasAccess::LEGACY_TILE_LOAD,
+                     /*allowCuSeqLen=*/false)
+                     .has_value());
+}
+
+TEST(TestFlydslSdpaRdnaBiasAccess, ComputesBiasAccessElementLimitByDtypeAndMode)
+{
+    using flydsl_sdpa_rdna::BiasAccess;
+    using flydsl_sdpa_rdna::biasAccessElementLimit;
+    using flydsl_sdpa_rdna::biasSliceElementLimit;
+
+    EXPECT_EQ(biasAccessElementLimit(DataType::FLOAT, BiasAccess::LEGACY_TILE_LOAD),
+              biasSliceElementLimit(DataType::FLOAT));
+    EXPECT_EQ(biasAccessElementLimit(DataType::BFLOAT16, BiasAccess::LEGACY_TILE_LOAD),
+              biasSliceElementLimit(DataType::BFLOAT16));
+    EXPECT_EQ(biasAccessElementLimit(DataType::HALF, BiasAccess::LEGACY_TILE_LOAD),
+              biasSliceElementLimit(DataType::HALF));
+
+    const int64_t expectedFloatScalar = flydsl_sdpa::INT32_LIMIT / 4 - 1;
+    const int64_t expectedHalfScalar = flydsl_sdpa::INT32_LIMIT / 2 - 1;
+    EXPECT_EQ(biasAccessElementLimit(DataType::FLOAT, BiasAccess::PREDICATED_SCALAR),
+              expectedFloatScalar);
+    EXPECT_EQ(biasAccessElementLimit(DataType::FLOAT, BiasAccess::QUERY_TILE_SCALAR),
+              expectedFloatScalar);
+    EXPECT_EQ(biasAccessElementLimit(DataType::BFLOAT16, BiasAccess::PREDICATED_SCALAR),
+              expectedHalfScalar);
+    EXPECT_EQ(biasAccessElementLimit(DataType::HALF, BiasAccess::QUERY_TILE_SCALAR),
+              expectedHalfScalar);
+}
+
+TEST(TestFlydslSdpaRdnaBiasAccess, ComputesBiasSliceReachForScalarAndQueryTileModes)
+{
+    using flydsl_sdpa_rdna::BiasAccess;
+    using flydsl_sdpa_rdna::BiasStrides;
+    using flydsl_sdpa_rdna::biasSliceReach;
+
+    const BiasStrides strides{0, 0, 1000, 1};
+    const auto legacy
+        = biasSliceReach(strides, /*seqLenQ=*/128, /*seqLenKv=*/64, BiasAccess::LEGACY_TILE_LOAD);
+    const auto scalar
+        = biasSliceReach(strides, /*seqLenQ=*/128, /*seqLenKv=*/64, BiasAccess::PREDICATED_SCALAR);
+    const auto tile = biasSliceReach(strides,
+                                     /*seqLenQ=*/128,
+                                     /*seqLenKv=*/64,
+                                     BiasAccess::QUERY_TILE_SCALAR,
+                                     /*queryTileRows=*/16);
+
+    ASSERT_TRUE(legacy.has_value());
+    ASSERT_TRUE(scalar.has_value());
+    ASSERT_TRUE(tile.has_value());
+    EXPECT_EQ(*legacy, int64_t{127} * 1000 + (63 + flydsl_sdpa_rdna::KV_TILE_OVERREAD));
+    EXPECT_EQ(*scalar, 127 * 1000 + 63);
+    EXPECT_EQ(*tile, 15 * 1000 + 63);
+}
+
+TEST(TestFlydslSdpaRdnaBiasAccess, AcceptsExpandedBroadcastBiasOnlyForScalarModes)
+{
+    SdpaGraphSpec spec;
+    spec.withBias = true;
+    spec.biasDims = {spec.batch, spec.heads, spec.seqLenQ, spec.seqLenKv};
+    // Expanded broadcast on the query axis: dim > 1 with stride 0.
+    spec.biasStrides = {spec.heads * spec.seqLenKv, spec.seqLenKv, 0, 1};
+    const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+
+    EXPECT_FALSE(flydsl_sdpa_rdna::flydslSdpaRdnaGraphMatchesFor(
+                     fixture.context(),
+                     /*servesF32=*/false,
+                     flydsl_sdpa_rdna::BiasAccess::LEGACY_TILE_LOAD)
+                     .has_value());
+    EXPECT_TRUE(flydsl_sdpa_rdna::flydslSdpaRdnaGraphMatchesFor(
+                    fixture.context(),
+                    /*servesF32=*/false,
+                    flydsl_sdpa_rdna::BiasAccess::PREDICATED_SCALAR)
+                    .has_value());
+    EXPECT_TRUE(flydsl_sdpa_rdna::flydslSdpaRdnaGraphMatchesFor(
+                    fixture.context(),
+                    /*servesF32=*/false,
+                    flydsl_sdpa_rdna::BiasAccess::QUERY_TILE_SCALAR)
+                    .has_value());
+}
+
+TEST(TestFlydslSdpaRdnaBiasAccess,
+     QueryTileScalarAcceptsLargeQuerySpanThatPredicatedScalarDeclines)
+{
+    SdpaGraphSpec spec;
+    spec.batch = 1;
+    spec.heads = 1;
+    spec.kvHeads = 1;
+    spec.seqLenQ = 64;
+    spec.seqLenKv = 64;
+    spec.withBias = true;
+    spec.biasDims = {1, 1, spec.seqLenQ, spec.seqLenKv};
+    // One query row fits well inside the 32-bit element limit, while 64 query rows exceed it.
+    const int64_t largeQueryStride = 16000000;
+    spec.biasStrides = {largeQueryStride * spec.seqLenQ, largeQueryStride * spec.seqLenQ,
+                        largeQueryStride, 1};
+    const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+
+    EXPECT_FALSE(flydsl_sdpa_rdna::flydslSdpaRdnaGraphMatchesFor(
+                     fixture.context(),
+                     /*servesF32=*/false,
+                     flydsl_sdpa_rdna::BiasAccess::PREDICATED_SCALAR)
+                     .has_value());
+    EXPECT_TRUE(flydsl_sdpa_rdna::flydslSdpaRdnaGraphMatchesFor(
+                    fixture.context(),
+                    /*servesF32=*/false,
+                    flydsl_sdpa_rdna::BiasAccess::QUERY_TILE_SCALAR)
+                    .has_value());
+}
+
+TEST(TestFlydslSdpaRdnaPairTier, PairServesEqualWidthsControlsEqualHeadDimMatch)
+{
+    SdpaGraphSpec spec;
+    spec.headDim = 64;
+    spec.valueHeadDim = 64;
+    const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+    const auto bound = matchesGraph(FLYDSL_SDPA_RDNA, fixture.context());
+    ASSERT_TRUE(bound.has_value());
+
+    const auto pairKernel = makeFlydslSdpaRdnaKernel("bf16",
+                                                     /*headDim=*/0,
+                                                     /*causal=*/0,
+                                                     /*blockM=*/128,
+                                                     /*blockN=*/32,
+                                                     /*dvSplit=*/1,
+                                                     /*hasBias=*/0,
+                                                     /*headDimMax=*/128,
+                                                     /*decode=*/0,
+                                                     /*hdPair=*/0,
+                                                     /*biasQ=*/0,
+                                                     /*headDimV=*/0,
+                                                     /*hasSink=*/0,
+                                                     /*vMask=*/1);
+
+    flydsl_sdpa_rdna::SdpaProblem problem;
+    EXPECT_FALSE(flydsl_sdpa_rdna::familyMatches(
+        fixture.context(), *bound, pairKernel, problem, /*pairServesEqualWidths=*/false));
+    EXPECT_TRUE(flydsl_sdpa_rdna::familyMatches(
+        fixture.context(), *bound, pairKernel, problem, /*pairServesEqualWidths=*/true));
+}
+
+TEST(TestFlydslSdpaHeadPadUseOriginal, BypassesHeadPadWorkspaceAndPrepareWhenUseOriginalReturnsTrue)
+{
+    constexpr size_t SENTINEL_WORKSPACE_BYTES = 128;
+    class RecordingDispatchHandler final : public IKernelDispatchHandler<Handle>
+    {
+    public:
+        size_t workspaceBytes(const MatchContext& context,
+                              const BoundTokens& /*bound*/,
+                              const KernelDefinition& /*kernel*/) const override
+        {
+            lastWorkspaceHeadDim = readQHeadDim(context);
+            return SENTINEL_WORKSPACE_BYTES;
+        }
+
+        std::unique_ptr<PreparedDispatch> prepare(const MatchContext& context,
+                                                  const BoundTokens& /*bound*/,
+                                                  const KernelDefinition& /*kernel*/) const override
+        {
+            lastPrepareHeadDim = readQHeadDim(context);
+            ++prepareCalls;
+            return nullptr;
+        }
+
+        void launch(const Handle& /*handle*/,
+                    const PreparedDispatch& /*prepared*/,
+                    const hipdnnPluginDeviceBuffer_t* /*deviceBuffers*/,
+                    uint32_t /*numDeviceBuffers*/,
+                    void* /*workspace*/) const override
+        {
+        }
+
+        mutable int64_t lastWorkspaceHeadDim = -1;
+        mutable int64_t lastPrepareHeadDim = -1;
+        mutable int prepareCalls = 0;
+
+    private:
+        static int64_t readQHeadDim(const MatchContext& context)
+        {
+            const auto* attrs = flydsl_sdpa::sdpaNode(context);
+            const auto* q = flydsl_sdpa::findTensor(context, attrs->q_tensor_uid());
+            return q->dims()->Get(flydsl_sdpa::HEAD_DIM_AXIS);
+        }
+    };
+
+    SdpaGraphSpec spec;
+    spec.headDim = 60;
+    spec.valueHeadDim = 60;
+    const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+    ASSERT_TRUE(flydsl_sdpa::needsHeadPad(fixture.context()));
+
+    const BoundTokens bound;
+    KernelDefinition bypassKernel;
+    bypassKernel.name = "use_original_kernel";
+    KernelDefinition paddedKernel;
+    paddedKernel.name = "pad_me_kernel";
+
+    const auto useOriginal = [](const KernelDefinition& kernel) {
+        return kernel.name == "use_original_kernel";
+    };
+
+    const RecordingDispatchHandler inner;
+    compilation::KpackModuleCache moduleCache;
+    const compilation::KpackKernelLoader kpackLoader(moduleCache);
+    const flydsl_sdpa::HeadPadDispatchHandler handler(inner, kpackLoader, useOriginal);
+
+    EXPECT_EQ(handler.workspaceBytes(fixture.context(), bound, bypassKernel),
+              SENTINEL_WORKSPACE_BYTES);
+    EXPECT_EQ(inner.lastWorkspaceHeadDim, 60);
+
+    EXPECT_EQ(handler.prepare(fixture.context(), bound, bypassKernel), nullptr);
+    EXPECT_EQ(inner.prepareCalls, 1);
+    EXPECT_EQ(inner.lastPrepareHeadDim, 60);
+
+    const size_t paddedBytes = handler.workspaceBytes(fixture.context(), bound, paddedKernel);
+    EXPECT_GT(paddedBytes, SENTINEL_WORKSPACE_BYTES);
+    EXPECT_EQ(inner.lastWorkspaceHeadDim, 64);
+}
+
+TEST(TestFlydslSdpaHelperPackPath, HonorsMetadataOverridesAndFallsBackToDefaults)
+{
+    KernelDefinition attention;
+    attention.originDirectory = "/staged/FlyDSL/sdpa_rdna/gfx1201";
+
+    EXPECT_EQ(flydsl_sdpa::helperPackPath(
+                  attention, flydsl_sdpa::HEAD_PAD_OP, flydsl_sdpa::HEAD_PAD_PACK_FILE),
+              std::filesystem::path(
+                  "/staged/FlyDSL/sdpa_head_pad/gfx1201/flydsl_sdpa_head_pad.kdp.json"));
+    EXPECT_EQ(flydsl_sdpa::helperPackPath(
+                  attention, flydsl_sdpa::DROPOUT_MASK_OP, flydsl_sdpa::DROPOUT_MASK_PACK_FILE),
+              std::filesystem::path(
+                  "/staged/FlyDSL/sdpa_dropout_mask/gfx1201/flydsl_sdpa_dropout_mask.kdp.json"));
+
+    attention.metadata["head_pad_op"] = std::string("sdpa_head_pad_alt");
+    EXPECT_EQ(flydsl_sdpa::helperPackPath(
+                  attention, flydsl_sdpa::HEAD_PAD_OP, flydsl_sdpa::HEAD_PAD_PACK_FILE),
+              std::filesystem::path(
+                  "/staged/FlyDSL/sdpa_head_pad_alt/gfx1201/flydsl_sdpa_head_pad_alt.kdp.json"));
+    EXPECT_EQ(flydsl_sdpa::helperPackPath(
+                  attention, flydsl_sdpa::DROPOUT_MASK_OP, flydsl_sdpa::DROPOUT_MASK_PACK_FILE),
+              std::filesystem::path(
+                  "/staged/FlyDSL/sdpa_dropout_mask/gfx1201/flydsl_sdpa_dropout_mask.kdp.json"));
+
+    attention.metadata["dropout_mask_op"] = std::string("sdpa_dropout_mask_alt");
+    EXPECT_EQ(
+        flydsl_sdpa::helperPackPath(
+            attention, flydsl_sdpa::DROPOUT_MASK_OP, flydsl_sdpa::DROPOUT_MASK_PACK_FILE),
+        std::filesystem::path(
+            "/staged/FlyDSL/sdpa_dropout_mask_alt/gfx1201/flydsl_sdpa_dropout_mask_alt.kdp.json"));
+}
+
+TEST(TestFlydslSdpaHelperPackPath, RejectsInvalidMetadataOverrides)
+{
+    KernelDefinition attention;
+    attention.originDirectory = "/staged/FlyDSL/sdpa_rdna/gfx1201";
+
+    attention.metadata["head_pad_op"] = std::string("../escape");
+    EXPECT_TRUE(flydsl_sdpa::helperPackPath(
+                    attention, flydsl_sdpa::HEAD_PAD_OP, flydsl_sdpa::HEAD_PAD_PACK_FILE)
+                    .empty());
+
+    attention.metadata["head_pad_op"] = std::string("");
+    EXPECT_TRUE(flydsl_sdpa::helperPackPath(
+                    attention, flydsl_sdpa::HEAD_PAD_OP, flydsl_sdpa::HEAD_PAD_PACK_FILE)
+                    .empty());
+
+    attention.metadata["dropout_mask_op"] = int64_t{42};
+    EXPECT_TRUE(flydsl_sdpa::helperPackPath(
+                    attention, flydsl_sdpa::DROPOUT_MASK_OP, flydsl_sdpa::DROPOUT_MASK_PACK_FILE)
+                    .empty());
+}
+
 } // namespace
 
 // The same key-side form through the aiw engine, which declines a rebased query side: K's
