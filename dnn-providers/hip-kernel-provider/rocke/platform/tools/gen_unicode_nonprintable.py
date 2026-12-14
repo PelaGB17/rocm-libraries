@@ -11,9 +11,9 @@ version is written into the file). Refresh with::
 
     python3 platform/tools/gen_unicode_nonprintable.py
 
-A bridge test (``test_*_cpp_bridge.py``, unknown-arch spellings) compares the
-engine's text with the running Python's for the characters that matter, so a
-Python whose Unicode version differs from the table's shows up there.
+``tests/tools/test_unicode_nonprintable.py`` compares this script's output with
+the checked-in table over every code point, so a Python whose Unicode database
+differs from the table's fails there, with this command as the fix.
 """
 
 from __future__ import annotations

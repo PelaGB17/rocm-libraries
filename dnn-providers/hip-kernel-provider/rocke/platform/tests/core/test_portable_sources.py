@@ -16,7 +16,8 @@ from pathlib import Path
 
 import pytest
 
-_CPP = Path(__file__).resolve().parents[2] / "cpp"
+_PLATFORM = Path(__file__).resolve().parents[2]
+_CPP = _PLATFORM / "cpp"
 
 _FILES = [
     "core/lower_llvm/core.cpp",
@@ -39,6 +40,26 @@ _FILES = [
     "instances/common/gemm_spec.cpp",
     "helpers/spec.cpp",
     "bindings/rocke_engine_batched_contraction.cpp",
+    "instances/gfx1250/qwen3_kv_cache.cpp",
+    "bindings/rocke_engine_qwen3_kv_cache.cpp",
+    "include/rocke/instance_qwen3_kv_cache.h",
+    "include/rocke/instance_batched_contraction.h",
+    "include/rocke/checked_arith.h",
+    "include/rocke/exact_int.h",
+    "include/rocke/lower_llvm_internal.h",
+    "core/ir/core_types.cpp",
+    "core/ir/serialize.cpp",
+    "core/arch/query.cpp",
+    "instances/common/gemm_universal.cpp",
+    "instances/common/batched_gemm.cpp",
+]
+
+# The translator's prelude is the master the runtime headers are copied from.
+_ROOT_FILES = [
+    "tools/translator/tr/prelude/rocke_py.hpp",
+    "tools/translator/tr/prelude/rocke_py_adapters.hpp",
+    "../library/cpp/instances/common/rocke_py.hpp",
+    "../library/cpp/instances/common/rocke_py_adapters.hpp",
 ]
 
 _BUILTIN = re.compile(r"__builtin_\w+|__int128|_BitInt")
@@ -49,9 +70,13 @@ def _code(text: str) -> str:
     return re.sub(r"//[^\n]*", "", text)
 
 
-@pytest.mark.parametrize("rel", _FILES)
-def test_no_compiler_builtin(rel):
-    path = _CPP / rel
+@pytest.mark.parametrize(
+    "path",
+    [_CPP / r for r in _FILES] + [_PLATFORM / r for r in _ROOT_FILES],
+    ids=lambda p: str(p.relative_to(_PLATFORM.parent) if p.exists() else p),
+)
+def test_no_compiler_builtin(path):
+    rel = path.name
     assert path.exists(), f"{rel} is gone: update the list"
     hits = _BUILTIN.findall(_code(path.read_text(encoding="utf-8")))
     assert not hits, f"{rel} uses {sorted(set(hits))}: use rocke/checked_arith.h"
