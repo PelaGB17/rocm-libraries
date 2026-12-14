@@ -36,7 +36,7 @@ namespace hipblaslt_py
     struct ProblemType
     {
         std::array<int64_t, 13> values{};
-        bool operator==(const ProblemType& o) const
+        bool                    operator==(const ProblemType& o) const
         {
             return values == o.values;
         }
