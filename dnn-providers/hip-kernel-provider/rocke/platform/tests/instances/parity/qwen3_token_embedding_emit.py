@@ -25,16 +25,18 @@
 # validated) and a non-default kernel name. Few stress combinations beyond
 # that: the kernel is one flat gather loop.
 #
-# Configs 23..30 are rejected: an unknown arch, an unsupported dtype, a vec
+# Configs 23..29 are rejected: an unknown arch, an unsupported dtype, a vec
 # outside {1, 2, 4, 8} that survives __post_init__ but fails the builder's
 # global_load_vN width check, a hidden that is not a positive multiple of
 # vec, a hidden that is a multiple of the rejected vec (the message must not
-# change), a vec the spec validator refuses, a dtype carrying a control
-# character and a name carrying one. Python refuses the first six from the
-# builder (NotImplementedError/ValueError) and the last two build on the
-# Python side, where the control character only truncates the emitted symbol
-# name; the C twin refuses a non-identifier name outright, so the corpus
-# pins the Python side's behavior without promising a refusal on both sides.
+# change), a vec the spec validator refuses and a dtype carrying a control
+# character. Python refuses each one (NotImplementedError/ValueError from the
+# builder and __post_init__); the C twin must refuse the same condition.
+#
+# Config 30 (a kernel name carrying a control character) is NOT a refusal: it
+# is valid in Python -- the validator admits it, kernel_name_join joins the
+# newline into the name and the emitted symbol truncates at the newline -- so
+# the twin must build the same kernel, not refuse it.
 from rocke.instances.gfx1250.qwen3_token_embedding import (
     Qwen3TokenEmbeddingSpec,
     build_qwen3_token_embedding,
@@ -115,10 +117,10 @@ def _spec(idx: int) -> "Qwen3TokenEmbeddingSpec | tuple":
         # value before anything else looks at it.
         return Qwen3TokenEmbeddingSpec(dtype="fp16\n")
     if idx == 30:
-        # A name carrying a control character: Python's kernel_name_join
-        # accepts it and the emitted symbol truncates at the newline; the
-        # C twin refuses a non-identifier name, so this config documents
-        # the divergence the corpus must not paper over.
+        # Valid in Python: builds with a truncated symbol. A name carrying a
+        # control character passes __post_init__ and kernel_name_join, and
+        # the emitted symbol truncates at the newline; the twin must build
+        # the same kernel.
         return Qwen3TokenEmbeddingSpec(name="rocke_qwen3_embed\nx")
     raise SystemExit(f"unknown config index {idx}")
 
