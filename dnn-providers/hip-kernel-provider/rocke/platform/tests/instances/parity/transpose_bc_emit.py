@@ -16,15 +16,13 @@
 # Configs 10..17 are rejected: a block below one wave, a block that is not a
 # whole number of wave32 waves, an unknown arch, a vec outside {2, 4, 8}, a
 # non-square per-lane sub-tile, an unsupported dtype, a tile that is not a
-# multiple of vec and a block over the hardware thread cap. A rejected config
-# prints "invalid spec: <reason>" to stdout and exits 1 on both sides, so the
-# gate compares the reject reasons byte for byte.
-import sys
-
+# multiple of vec and a block over the hardware thread cap. Both engines refuse
+# them from the build entry (Python raises ValueError, the native emitter
+# reports "builder error: <message>") with no stdout, so the gate compares the
+# refusal messages themselves and _EXPECTED_REJECTIONS pins the reason of each.
 from rocke.instances.common.transpose_bc import (
     TransposeBcSpec,
     build_transpose_bc,
-    is_valid_spec,
 )
 from _emit_common import run_emit
 
@@ -83,11 +81,22 @@ def _spec(idx: int):
     raise SystemExit(f"unknown config index {idx}")
 
 
+# Configs both engines must reject, with the reason each one pins: run_diff
+# requires the regex in both engines' stderr (BOTH_REJECTED alone accepts any
+# reason, a typo included).
+_EXPECTED_REJECTIONS = {
+    10: r"invalid transpose_bc spec: block_size 4 < 64; use a larger tile",
+    11: r"invalid transpose_bc spec: block_size 36 must be a multiple of wave32",
+    12: r"invalid transpose_bc spec: \"unknown gfx target 'gfx000'; known: ",
+    13: r"invalid transpose_bc spec: vec must be in \{2, 4, 8\} \(got 3\)",
+    14: r"invalid transpose_bc spec: per-lane sub-tile must be square",
+    15: r"invalid transpose_bc spec: unsupported dtype 'f32'",
+    16: r"invalid transpose_bc spec: tile_m and tile_n must be multiples of vec",
+    17: r"invalid transpose_bc spec: block_size 4096 > 1024 hardware cap on gfx950",
+}
+
+
 def _build(spec, arch="gfx950"):
-    ok, why = is_valid_spec(spec, arch)
-    if not ok:
-        sys.stdout.write(f"invalid spec: {why}\n")
-        raise SystemExit(1)
     return build_transpose_bc(spec, arch)
 
 
