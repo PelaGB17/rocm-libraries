@@ -1151,7 +1151,7 @@ std::unique_ptr<Plan>
     {
         return plan;
     }
-    if(auto problem = matchSingleVisible(context))
+    if(const auto problem = matchSingleVisible(context))
     {
         const device::ScopedDevice bind(context.deviceId);
         if(!bind.bound())
@@ -1161,7 +1161,7 @@ std::unique_ptr<Plan>
         checkHip(single::resolveKernels(problem->g), "resolve one-visible-key backward kernels");
         return std::make_unique<SingleVisiblePlan>(*problem, context.deviceId);
     }
-    if(auto problem = matchGrouped(context, cap))
+    if(const auto problem = matchGrouped(context, cap))
     {
         const device::ScopedDevice bind(context.deviceId);
         if(!bind.bound())

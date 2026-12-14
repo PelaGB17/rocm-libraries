@@ -240,7 +240,7 @@ void applyLengthFixture(BwdCase& c, ObjectSlot slot, int64_t policy)
         int64_t policy, batch, heads, kvHeads, q, k;
         bool bf16, causal;
     };
-    constexpr Witness witnesses[] = {
+    constexpr std::array<Witness, 18> WITNESSES = {{
         {5001, 4, 8, 1, 128, 217, false, true},
         {5002, 4, 9, 9, 113, 211, false, false},
         {5005, 1, 8, 1, 2048, 2048, true, true},
@@ -259,7 +259,7 @@ void applyLengthFixture(BwdCase& c, ObjectSlot slot, int64_t policy)
         {51, 4, 8, 1, 128, 217, true, false},
         {52, 4, 8, 1, 128, 217, true, false},
         {6005, 4, 8, 8, 1024, 1024, true, false},
-    };
+    }};
     if(policy == 5028 && slot == ObjectSlot::DKDV)
     {
         c.batch = 4;
@@ -279,10 +279,10 @@ void applyLengthFixture(BwdCase& c, ObjectSlot slot, int64_t policy)
     else
     {
         const auto witness
-            = std::find_if(std::begin(witnesses), std::end(witnesses), [&](const Witness& row) {
+            = std::find_if(WITNESSES.begin(), WITNESSES.end(), [&](const Witness& row) {
                   return row.policy == policy && row.bf16 == bf16 && row.causal == causal;
               });
-        if(witness == std::end(witnesses))
+        if(witness == WITNESSES.end())
         {
             return;
         }
@@ -317,7 +317,7 @@ void applyDenseFixture(BwdCase& c, ObjectSlot slot, int64_t policy)
         bool causal;
         int64_t width = 0; // Zero matches either width if the policy uses the same shape.
     };
-    constexpr Witness witnesses[] = {
+    constexpr std::array<Witness, 46> WITNESSES = {{
         {1, 1, 32, 32, 512, 512, true},         {2, 1, 28, 4, 2048, 2048, true},
         {3, 1, 28, 4, 2048, 2048, true},        {4, 1, 32, 8, 32768, 32768, true},
         {5, 2, 64, 64, 8192, 8192, false},      {5, 2, 64, 64, 8192, 8192, true},
@@ -341,13 +341,12 @@ void applyDenseFixture(BwdCase& c, ObjectSlot slot, int64_t policy)
         {57, 2, 64, 64, 32768, 32768, true},    {58, 1, 32, 8, 512, 512, true},
         {59, 1, 32, 8, 4096, 4096, true},       {64, 1, 16, 2, 512, 512, false},
         {64, 1, 16, 2, 512, 512, true},         {65, 1, 16, 2, 512, 512, false},
-    };
-    const auto witness
-        = std::find_if(std::begin(witnesses), std::end(witnesses), [&](const Witness& row) {
-              return row.policy == policy && row.causal == causal
-                     && (row.width == 0 || row.width == c.headDim);
-          });
-    if(witness == std::end(witnesses) || slot == ObjectSlot::PREP)
+    }};
+    const auto witness = std::find_if(WITNESSES.begin(), WITNESSES.end(), [&](const Witness& row) {
+        return row.policy == policy && row.causal == causal
+               && (row.width == 0 || row.width == c.headDim);
+    });
+    if(witness == WITNESSES.end() || slot == ObjectSlot::PREP)
     {
         return;
     }
@@ -872,7 +871,7 @@ void expectPaddedDropoutRepeatLaunch(ObjectSlot slot)
 
     const auto& set = loadedSet(SPLIT_ENGINE_NAME);
     const auto device = packedArchDeviceProperties();
-    auto cases = objectCases(slot, *selected, ObjectSelection::REPRESENTATIVE);
+    const auto cases = objectCases(slot, *selected, ObjectSelection::REPRESENTATIVE);
     ASSERT_FALSE(cases.empty());
     auto c = cases.front();
     c.repeatLaunches = PADDED_DROPOUT_REPEAT_LAUNCHES;

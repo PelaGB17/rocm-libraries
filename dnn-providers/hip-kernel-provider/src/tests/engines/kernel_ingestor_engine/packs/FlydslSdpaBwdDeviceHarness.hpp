@@ -961,7 +961,8 @@ inline void periodicForwardRow(
     for(int64_t j = 0; j < std::min(count, KEY_PERIOD); ++j)
     {
         auto& weight = weights[static_cast<size_t>(j)];
-        const auto copies = static_cast<double>((count - 1 - j) / KEY_PERIOD + 1);
+        const int64_t copyCount = (count - 1 - j) / KEY_PERIOD + 1;
+        const auto copies = static_cast<double>(copyCount);
         weight = copies * std::exp(scoreOf(c, in, b, h, row, j));
         sum += weight;
     }

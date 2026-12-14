@@ -3,6 +3,7 @@
 
 #if defined(HIPDNN_ENABLE_KERNEL_INGESTOR) && defined(HIPDNN_ENGINE_FLYDSL)
 
+#include <algorithm>
 #include <array>
 #include <limits>
 #include <optional>
@@ -34,13 +35,27 @@ KernelDefinition generalCandidate(const SdpaGraphSpec& spec)
     const bool f32 = spec.dataType == DataType::FLOAT;
     const bool drops = spec.dropoutProbability.value_or(0.0F) > 0;
     const bool wide = !f32 && !drops && spec.headDim > 512;
-    const int64_t width = wide ? 1024 : (f32 || drops ? 256 : 512);
+    int64_t width = 512;
+    if(wide)
+    {
+        width = 1024;
+    }
+    else if(f32 || drops)
+    {
+        width = 256;
+    }
+    std::string dtype = "bf16";
+    if(f32)
+    {
+        dtype = "f32";
+    }
+    else if(spec.dataType == DataType::HALF)
+    {
+        dtype = "f16";
+    }
     KernelDefinition kernel;
     kernel.metadata = {
-        {"dtype",
-         std::string(f32                               ? "f32"
-                     : spec.dataType == DataType::HALF ? "f16"
-                                                       : "bf16")},
+        {"dtype", dtype},
         {"head_dim", int64_t{0}},
         {"head_dim_v", wide ? int64_t{512} : int64_t{0}},
         {"head_dim_max", width},
@@ -149,7 +164,7 @@ TEST(TestFlydslSdpaGfx1250Graph, WideTransportGeneralizesAcrossBatchGqaLayoutSca
     spec.stats = SdpaStats::LSE;
     spec.statsSequenceMajor = true;
     spec.scale = 0.0625F;
-    auto incumbent = generalCandidate(spec);
+    const auto incumbent = generalCandidate(spec);
     auto candidate = incumbent;
     candidate.metadata["head_dim_max"] = int64_t{256};
     candidate.metadata["dv_split"] = int64_t{1};
@@ -984,22 +999,23 @@ TEST(TestFlydslSdpaGfx1250Graph, CuSeqLenAdmitsValidShapesAndComputesWorkspace)
     const auto makeCuSeqLenGraph = [](SdpaGraphSpec spec,
                                       bool addCuQ,
                                       bool addCuKv,
-                                      std::vector<int64_t> cuDims,
+                                      const std::vector<int64_t>& cuDims,
                                       DataType cuType = DataType::INT32) {
-        constexpr int64_t kCuQUid = 191;
-        constexpr int64_t kCuKvUid = 192;
+        constexpr int64_t CU_Q_UID = 191;
+        constexpr int64_t CU_KV_UID = 192;
         spec.extraAttributes = [=](auto& attributes) {
             if(addCuQ)
             {
-                attributes.add_cu_seq_len_q_tensor_uid(kCuQUid);
+                attributes.add_cu_seq_len_q_tensor_uid(CU_Q_UID);
             }
             if(addCuKv)
             {
-                attributes.add_cu_seq_len_kv_tensor_uid(kCuKvUid);
+                attributes.add_cu_seq_len_kv_tensor_uid(CU_KV_UID);
             }
         };
-        auto buffer = buildFlydslSdpaRdnaGraph(spec);
-        auto graph = hipdnn_flatbuffers_sdk::data_objects::UnPackGraph(buffer.GetBufferPointer());
+        const auto buffer = buildFlydslSdpaRdnaGraph(spec);
+        const auto graph
+            = hipdnn_flatbuffers_sdk::data_objects::UnPackGraph(buffer.GetBufferPointer());
         const auto appendCuTensor = [&](int64_t uid, const char* name) {
             auto tensor
                 = std::make_unique<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT>();
@@ -1012,11 +1028,11 @@ TEST(TestFlydslSdpaGfx1250Graph, CuSeqLenAdmitsValidShapesAndComputesWorkspace)
         };
         if(addCuQ)
         {
-            appendCuTensor(kCuQUid, "cu_seq_len_q");
+            appendCuTensor(CU_Q_UID, "cu_seq_len_q");
         }
         if(addCuKv)
         {
-            appendCuTensor(kCuKvUid, "cu_seq_len_kv");
+            appendCuTensor(CU_KV_UID, "cu_seq_len_kv");
         }
         flatbuffers::FlatBufferBuilder builder;
         builder.Finish(hipdnn_flatbuffers_sdk::data_objects::Graph::Pack(builder, graph.get()));
@@ -1468,12 +1484,12 @@ TEST(TestGpuFlydslSdpaGfx1250Dispatch, FloatAsymmetricWidthsUseFullMantissasWith
     {
         GTEST_SKIP() << "the gfx1250 objects require gfx1250";
     }
-    constexpr std::array widths{std::pair{64, 32},
+    constexpr std::array WIDTHS{std::pair{64, 32},
                                 std::pair{128, 64},
                                 std::pair{64, 128},
                                 std::pair{248, 256},
                                 std::pair{256, 248}};
-    for(const auto& [qk, v] : widths)
+    for(const auto& [qk, v] : WIDTHS)
     {
         SCOPED_TRACE(::testing::Message() << "QK=" << qk << " V=" << v);
         SdpaGraphSpec spec;
@@ -1589,20 +1605,21 @@ TEST(TestFlydslSdpaGfx1250Graph, OneSidedCumulativeSequenceLengthIsDeclined)
         spec.seqLenQ = 64;
         spec.seqLenKv = 64;
         spec.paddingMask = true;
-        constexpr int64_t kCuQUid = 191;
-        constexpr int64_t kCuKvUid = 192;
+        constexpr int64_t CU_Q_UID = 191;
+        constexpr int64_t CU_KV_UID = 192;
         spec.extraAttributes = [=](auto& attributes) {
             if(addCuQ)
             {
-                attributes.add_cu_seq_len_q_tensor_uid(kCuQUid);
+                attributes.add_cu_seq_len_q_tensor_uid(CU_Q_UID);
             }
             if(addCuKv)
             {
-                attributes.add_cu_seq_len_kv_tensor_uid(kCuKvUid);
+                attributes.add_cu_seq_len_kv_tensor_uid(CU_KV_UID);
             }
         };
-        auto buffer = buildFlydslSdpaRdnaGraph(spec);
-        auto graph = hipdnn_flatbuffers_sdk::data_objects::UnPackGraph(buffer.GetBufferPointer());
+        const auto buffer = buildFlydslSdpaRdnaGraph(spec);
+        const auto graph
+            = hipdnn_flatbuffers_sdk::data_objects::UnPackGraph(buffer.GetBufferPointer());
         const auto appendCu = [&](int64_t uid, const char* name) {
             auto tensor
                 = std::make_unique<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT>();
@@ -1615,11 +1632,11 @@ TEST(TestFlydslSdpaGfx1250Graph, OneSidedCumulativeSequenceLengthIsDeclined)
         };
         if(addCuQ)
         {
-            appendCu(kCuQUid, "cu_seq_len_q");
+            appendCu(CU_Q_UID, "cu_seq_len_q");
         }
         if(addCuKv)
         {
-            appendCu(kCuKvUid, "cu_seq_len_kv");
+            appendCu(CU_KV_UID, "cu_seq_len_kv");
         }
         flatbuffers::FlatBufferBuilder builder;
         builder.Finish(hipdnn_flatbuffers_sdk::data_objects::Graph::Pack(builder, graph.get()));
