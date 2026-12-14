@@ -26,15 +26,13 @@ std::unique_ptr<Plan> makeShortMhaBackwardPlan(const MatchContext& context, size
 
 enum class BackwardTier
 {
-    GROUPED,
     ROW_DELTA,
     SCALAR,
     SINGLE_VISIBLE_KEY,
     PADDED_SINGLE_VISIBLE_KEY,
     SHORT_MHA
 };
-// A rocBLAS-free preview. Grouped is a preference, not a guarantee that
-// rocBLAS's exact scratch requirement will fit the cap.
+// Preview of the pure-HIP backward tiers.
 struct BackwardPreview
 {
     BackwardTier preferredTier;

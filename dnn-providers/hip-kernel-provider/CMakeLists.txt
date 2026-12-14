@@ -81,15 +81,6 @@ option(HIPDNN_ENABLE_KERNEL_INGESTOR "Enable the generic kernel ingestor" ON)
 # HIPDNN_ENABLE_KERNEL_INGESTOR OFF it builds nothing.
 option(HIPKERNELPROVIDER_ENABLE_FLYDSL
        "Pack the prebuilt FlyDSL kernels for the kernel ingestor" OFF)
-# Optional local rocBLAS-backed FP32 SDPA overlay for gfx1250. OFF by default because it is a
-# developer fallback/debug overlay rather than part of the default shipping path.
-option(HIPKERNELPROVIDER_ENABLE_GFX1250_MATERIALIZED_SDPA
-       "Enable the local rocBLAS-backed gfx1250 FP32 SDPA overlay" OFF)
-# Optional workspace-bounded native HIP SDPA algorithm engines for gfx1250 (split-KV forward and
-# grouped/short-MHA/FP32 backward). OFF by default because it requires rocBLAS and compiles
-# gfx1250-specific HIP sources unconditionally on Linux; enable explicitly for gfx1250 builds.
-option(HIPKERNELPROVIDER_ENABLE_GFX1250_SDPA_ALGORITHMS
-       "Build the workspace-bounded native gfx1250 SDPA algorithm engines from HIP source" OFF)
 option(ENABLE_ASM_SDPA_ENGINE "Build the ASM SDPA engine" ON)
 
 # ENABLE_HIP_MLOPS_ENGINE and HIPKERNELPROVIDER_MLOPS_ENABLE_INGESTOR chose between the

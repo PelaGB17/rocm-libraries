@@ -382,7 +382,6 @@ if(HIPKERNELPROVIDER_FLYDSL_ACTIVE)
     foreach(_flydsl_op rmsnorm rmsnorm_bwd sdpa_cdna sdpa_cdna_dualwave sdpa_cdna_decode
                        sdpa_rdna sdpa_rdna_decode sdpa_aiw sdpa_dropout_mask
                        sdpa_gfx1250 sdpa_gfx1250_prefill
-                       sdpa_gfx1250_head_pad sdpa_gfx1250_dropout_mask
                        sdpa_head_pad sdpa_bwd_merged sdpa_bwd_prep sdpa_bwd_dkdv
                        sdpa_bwd_dq)
         string(REPLACE ";" "," _flydsl_archs

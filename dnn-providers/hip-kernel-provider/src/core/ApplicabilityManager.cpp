@@ -18,10 +18,6 @@
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #endif
 
-#ifdef HIPDNN_GFX1250_SDPA_ALGORITHMS
-#include "engines/gfx1250_sdpa_engine/AlgorithmEngine.hpp"
-#endif
-
 namespace hip_kernel_provider::core
 {
 
@@ -161,9 +157,6 @@ std::vector<int64_t> ApplicabilityManager::getApplicableEngineIds(Handle& handle
     std::sort(ids.begin(), ids.end());
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
     applyEngineOrderRules(ids);
-#endif
-#ifdef HIPDNN_GFX1250_SDPA_ALGORITHMS
-    gfx1250_sdpa_engine::orderApplicableSdpa(handle, opGraph, ids);
 #endif
     return ids;
 }

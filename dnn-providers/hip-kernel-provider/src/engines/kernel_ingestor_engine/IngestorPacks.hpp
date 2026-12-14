@@ -116,27 +116,11 @@ void resetFlydslSdpaAiwModuleCache();
 /// @see packs/FlydslSdpaGfx1250Native.cpp
 void registerFlydslSdpaGfx1250Symbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
 void resetFlydslSdpaGfx1250ModuleCache();
-/// Prefer general forward only when the qualified wide-transport object is installed.
-bool shouldPreferWideTransportGfx1250(
-    const hipdnn_plugin_sdk::ingestor::MatchContext& context,
-    const std::vector<hipdnn_plugin_sdk::ingestor::DescriptorSet>& sets);
 
 /// @see packs/FlydslSdpaGfx1250PrefillNative.cpp
 void registerFlydslSdpaGfx1250PrefillSymbols(
     hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
 void resetFlydslSdpaGfx1250PrefillModuleCache();
-/// Only prefer the new route when this graph has a matching installed carry-zero row.
-bool shouldPreferCarryZeroGfx1250Prefill(
-    const hipdnn_plugin_sdk::ingestor::MatchContext& context,
-    const std::vector<hipdnn_plugin_sdk::ingestor::DescriptorSet>& sets);
-/// Graph-only eligibility; callers must separately require an installed aligned object.
-bool shouldPreferAlignedGfx1250Prefill(const hipdnn_plugin_sdk::ingestor::MatchContext& context);
-/// Ranking preference for the measured dense, unmasked BF16 BSHD prefill cohort.
-bool shouldPreferDenseGfx1250Prefill(const hipdnn_plugin_sdk::ingestor::MatchContext& context);
-/// Prefer split backward only for measured graphs with the specialized installed row.
-bool shouldPreferQualifiedGfx1250SplitBackward(
-    const hipdnn_plugin_sdk::ingestor::MatchContext& context,
-    const std::vector<hipdnn_plugin_sdk::ingestor::DescriptorSet>& sets);
 
 /// @see packs/FlydslSdpaCdnaNative.cpp
 void registerFlydslSdpaCdnaSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
@@ -361,10 +345,30 @@ struct EngineOrderRule
 ///     (FlyDSL 10.4 us, hand-written 7.8 us).
 /// A repeat run on gfx942 gave geomeans of 1.27x forward and 2.44x backward. An engine-level
 /// heuristic choosing per graph would recover the graphs the hand-written engines win.
-inline constexpr std::array<EngineOrderRule, 3> ENGINE_ORDER_RULES{{
+inline constexpr std::string_view FLYDSL_SDPA_GFX1250_ENGINE_NAME = "hipkernel:flydsl_sdpa_gfx1250";
+inline constexpr std::string_view FLYDSL_SDPA_GFX1250_PREFILL_ENGINE_NAME
+    = "hipkernel:flydsl_sdpa_gfx1250_prefill";
+inline constexpr std::string_view FLYDSL_SDPA_RDNA_DECODE_ENGINE_NAME
+    = "hipkernel:flydsl_sdpa_rdna_decode";
+inline constexpr std::string_view FLYDSL_SDPA_BWD_DECODE_ENGINE_NAME
+    = "hipkernel:flydsl_sdpa_bwd_decode";
+inline constexpr std::string_view FLYDSL_SDPA_BWD_DIRECT_ENGINE_NAME
+    = "hipkernel:flydsl_sdpa_bwd_direct";
+inline constexpr std::string_view FLYDSL_SDPA_BWD_SELECTIVE_ENGINE_NAME
+    = "hipkernel:flydsl_sdpa_bwd_selective";
+inline constexpr std::string_view FLYDSL_SDPA_BWD_SPLIT_ENGINE_NAME
+    = "hipkernel:flydsl_sdpa_bwd_split";
+
+inline constexpr std::array<EngineOrderRule, 9> ENGINE_ORDER_RULES{{
     {GFX942_ATTENTION_DENSE_ENGINE_NAME, GFX942_ATTENTION_UNIFIED_2D_ENGINE_NAME},
     {FLYDSL_RMSNORM_ENGINE_NAME, RMS_NORM_FWD_ENGINE_NAME},
     {FLYDSL_RMSNORM_BWD_ENGINE_NAME, RMS_NORM_BWD_ENGINE_NAME},
+    {FLYDSL_SDPA_RDNA_DECODE_ENGINE_NAME, FLYDSL_SDPA_GFX1250_ENGINE_NAME},
+    {FLYDSL_SDPA_GFX1250_PREFILL_ENGINE_NAME, FLYDSL_SDPA_GFX1250_ENGINE_NAME},
+    {FLYDSL_SDPA_BWD_DECODE_ENGINE_NAME, FLYDSL_SDPA_BWD_SPLIT_ENGINE_NAME},
+    {FLYDSL_SDPA_BWD_DIRECT_ENGINE_NAME, FLYDSL_SDPA_BWD_SPLIT_ENGINE_NAME},
+    {FLYDSL_SDPA_BWD_SELECTIVE_ENGINE_NAME, FLYDSL_SDPA_BWD_SPLIT_ENGINE_NAME},
+    {FLYDSL_SDPA_BWD_DIRECT_ENGINE_NAME, FLYDSL_SDPA_BWD_SELECTIVE_ENGINE_NAME},
 }};
 
 /// @see packs/Gfx1151WmmaAttentionNative.cpp, which serves both engines

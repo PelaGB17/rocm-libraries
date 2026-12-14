@@ -544,6 +544,9 @@ std::optional<Problem> match(const MatchContext& context)
     const auto scale = node.scale_tensor_uid();
     p.args.scale = node.attn_scale_value().value_or(1.0F);
     if((scale.has_value() && node.attn_scale_value().has_value())
+       || !std::isfinite(p.args.scale)
+       || std::fabs(static_cast<double>(p.args.scale))
+              > kernel_ingestor_engine::sdpa_graph::MAX_SOFTMAX_SCALE
        || !bindScalar(context, scale, false, p.scale) || !bindBand(node, p.args)
        || !bindDropout(context, node, p) || !uniqueOutputs(p))
     {

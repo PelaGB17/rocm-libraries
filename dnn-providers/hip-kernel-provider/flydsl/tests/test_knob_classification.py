@@ -94,15 +94,6 @@ def _assert_exposes_exactly_tuning_fields(ued_path: Path, root: Path) -> None:
     for label, op, knobs, fields in _knob_owners(ued, ued_path.parent, root):
         expected = gen_descriptors.knob_fields(op, fields)
         alternatives = gen_descriptors.alternative_knobs(op)
-        # Composite gradient slots must distinguish overlapping gfx1250 policies.
-        if (
-            ued_path.parent.name
-            in {gen_descriptors.GFX1250_SPLIT_DIR, "sdpa_bwd_selective"}
-            and label in {"slot dkdv", "slot dq"}
-            and "gfx1250_long_causal_bshd" in fields
-        ):
-            expected.append("gfx1250_long_causal_bshd")
-            alternatives |= {"gfx1250_long_causal_bshd"}
         assert knobs == expected, label
         assert (
             not set(knobs) & gen_descriptors.GRAPH_DETERMINED_FIELDS - alternatives
@@ -148,8 +139,8 @@ def test_a_slotted_engine_exposes_exactly_each_slots_tuning_fields(
     # head_dim is an alternative of every slot (their tiles overlap).
     assert knobs == {
         "prep": ["head_dim", "block_m", "vec_tail"],
-        "dkdv": ["head_dim", "block_m", "waves_per_eu"],
-        "dq": ["head_dim", "block_m", "role_order"],
+        "dkdv": ["head_dim", "block_m", "waves_per_eu", "gfx1250_long_causal_bshd"],
+        "dq": ["head_dim", "block_m", "role_order", "gfx1250_long_causal_bshd"],
     }
 
 
@@ -288,10 +279,7 @@ CAPTURE_SAFE = {
 
 
 def _op_name(ued_path: Path) -> str:
-    op = ued_path.parent.name
-    return (
-        gen_descriptors.SPLIT_ENGINE if op == gen_descriptors.GFX1250_SPLIT_DIR else op
-    )
+    return ued_path.parent.name
 
 
 @pytest.mark.parametrize(

@@ -418,8 +418,7 @@ __device__ ScoreGrad scoreGrad(const Problem& p,
 }
 
 template <bool PartialBias>
-__global__
-    __launch_bounds__(THREADS) void queryKernel(Problem p, Buffers t, uint64_t rows, bool storeBias)
+__device__ __forceinline__ void queryKernelImpl(Problem p, Buffers t, uint64_t rows, bool storeBias)
 {
     const int lane = threadIdx.x % LANES;
     const int wave = threadIdx.x / LANES;
@@ -569,8 +568,7 @@ __device__ void keyRow(const Problem& p, const Buffers& t, const Scalars& s, uin
         dv.store(lane);
 }
 
-__global__
-    __launch_bounds__(THREADS) void keyKernel(Problem p, Buffers t, uint64_t keyRows, uint64_t rows)
+__device__ __forceinline__ void keyKernelImpl(Problem p, Buffers t, uint64_t keyRows, uint64_t rows)
 {
     const int lane = threadIdx.x % LANES;
     const int wave = threadIdx.x / LANES;
@@ -589,7 +587,7 @@ __global__
 
 // One workgroup owns each broadcast destination. Its waves visit fixed,
 // disjoint subsets of the source query rows, then reduce in a fixed order.
-__global__ __launch_bounds__(THREADS) void reduceBiasKernel(Problem p, Buffers t, uint64_t count)
+__device__ __forceinline__ void reduceBiasKernelImpl(Problem p, Buffers t, uint64_t count)
 {
     const int lane = threadIdx.x % LANES;
     const int wave = threadIdx.x / LANES;
@@ -653,7 +651,7 @@ __global__ __launch_bounds__(THREADS) void reduceBiasKernel(Problem p, Buffers t
 
 // Fixed row partitions per thread, then a fixed wave and workgroup sum.
 // No atomics, and no score reconstruction in the scalar-bias path.
-__global__ __launch_bounds__(THREADS) void reduceScalarBiasKernel(Buffers t, uint64_t rows)
+__device__ __forceinline__ void reduceScalarBiasKernelImpl(Buffers t, uint64_t rows)
 {
     __shared__ float partial[WAVES];
     const int tid = threadIdx.x;
@@ -681,57 +679,47 @@ unsigned blocks(uint64_t work, unsigned perBlock)
 }
 } // namespace
 
-hipError_t resolveKernels()
+} // namespace hip_kernel_provider::gfx1250_sdpa_engine::fp32_backward
+
+extern "C" __global__ __launch_bounds__(128) void hkp_fp32_bwd_query_partial0(
+    hip_kernel_provider::gfx1250_sdpa_engine::fp32_backward::Problem p,
+    hip_kernel_provider::gfx1250_sdpa_engine::fp32_backward::Buffers t,
+    uint64_t rows,
+    bool storeBias)
 {
-    const void* kernels[] = {reinterpret_cast<const void*>(queryKernel<false>),
-                             reinterpret_cast<const void*>(queryKernel<true>),
-                             reinterpret_cast<const void*>(keyKernel),
-                             reinterpret_cast<const void*>(reduceBiasKernel),
-                             reinterpret_cast<const void*>(reduceScalarBiasKernel)};
-    for(const void* kernel : kernels)
-    {
-        hipFuncAttributes attributes{};
-        const auto status = hipFuncGetAttributes(&attributes, kernel);
-        if(status != hipSuccess)
-            return status;
-    }
-    return hipSuccess;
+    hip_kernel_provider::gfx1250_sdpa_engine::fp32_backward::queryKernelImpl<false>(
+        p, t, rows, storeBias);
 }
 
-hipError_t launch(const Problem& p, const Buffers& t, hipStream_t stream)
+extern "C" __global__ __launch_bounds__(128) void hkp_fp32_bwd_query_partial1(
+    hip_kernel_provider::gfx1250_sdpa_engine::fp32_backward::Problem p,
+    hip_kernel_provider::gfx1250_sdpa_engine::fp32_backward::Buffers t,
+    uint64_t rows,
+    bool storeBias)
 {
-    const bool storeBias = t.data[DBIAS] != nullptr && p.dbiasBatch == p.batch
-                           && p.dbiasHeads == p.heads && p.dbiasQueries == p.sq
-                           && p.dbiasKeys == p.sk;
-    const uint64_t queries = static_cast<uint64_t>(p.batch) * p.heads * p.sq;
-    const uint64_t keyRows = static_cast<uint64_t>(p.batch) * p.keyHeads * p.sk;
-    const uint64_t rows = p.keyHeads == p.valueHeads
-                              ? keyRows
-                              : keyRows + static_cast<uint64_t>(p.batch) * p.valueHeads * p.sk;
-    if(t.biasPartials != nullptr)
-        queryKernel<true><<<blocks(queries, WAVES), THREADS, 0, stream>>>(p, t, queries, false);
-    else
-        queryKernel<false>
-            <<<blocks(queries, WAVES), THREADS, 0, stream>>>(p, t, queries, storeBias);
-    auto status = hipGetLastError();
-    if(status != hipSuccess)
-        return status;
-    keyKernel<<<blocks(rows, WAVES), THREADS, 0, stream>>>(p, t, keyRows, rows);
-    status = hipGetLastError();
-    if(status != hipSuccess)
-        return status;
-    if(t.biasPartials != nullptr)
-    {
-        reduceScalarBiasKernel<<<1, THREADS, 0, stream>>>(t, queries);
-        status = hipGetLastError();
-    }
-    else if(t.data[DBIAS] != nullptr && !storeBias)
-    {
-        const uint64_t count
-            = static_cast<uint64_t>(p.dbiasBatch) * p.dbiasHeads * p.dbiasQueries * p.dbiasKeys;
-        reduceBiasKernel<<<blocks(count, 1), THREADS, 0, stream>>>(p, t, count);
-        status = hipGetLastError();
-    }
-    return status;
+    hip_kernel_provider::gfx1250_sdpa_engine::fp32_backward::queryKernelImpl<true>(
+        p, t, rows, storeBias);
 }
-} // namespace hip_kernel_provider::gfx1250_sdpa_engine::fp32_backward
+
+extern "C" __global__ __launch_bounds__(128) void hkp_fp32_bwd_key(
+    hip_kernel_provider::gfx1250_sdpa_engine::fp32_backward::Problem p,
+    hip_kernel_provider::gfx1250_sdpa_engine::fp32_backward::Buffers t,
+    uint64_t keyRows,
+    uint64_t rows)
+{
+    hip_kernel_provider::gfx1250_sdpa_engine::fp32_backward::keyKernelImpl(p, t, keyRows, rows);
+}
+
+extern "C" __global__ __launch_bounds__(128) void hkp_fp32_bwd_reduce_bias(
+    hip_kernel_provider::gfx1250_sdpa_engine::fp32_backward::Problem p,
+    hip_kernel_provider::gfx1250_sdpa_engine::fp32_backward::Buffers t,
+    uint64_t count)
+{
+    hip_kernel_provider::gfx1250_sdpa_engine::fp32_backward::reduceBiasKernelImpl(p, t, count);
+}
+
+extern "C" __global__ __launch_bounds__(128) void hkp_fp32_bwd_reduce_scalar_bias(
+    hip_kernel_provider::gfx1250_sdpa_engine::fp32_backward::Buffers t, uint64_t rows)
+{
+    hip_kernel_provider::gfx1250_sdpa_engine::fp32_backward::reduceScalarBiasKernelImpl(t, rows);
+}

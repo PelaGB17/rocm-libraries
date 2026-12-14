@@ -79,7 +79,7 @@ __device__ float subgroup(float x, int width)
     return x;
 }
 
-__global__ __launch_bounds__(D) void slice(Shape p, Buffers t)
+__device__ __forceinline__ void sliceImpl(Shape p, Buffers t)
 {
     const int first = blockIdx.x * TileQ, h = blockIdx.y, split = blockIdx.z;
     const int start = split * Chunk, last = smaller(p.sq, first + TileQ) - 1;
@@ -255,7 +255,7 @@ __device__ float replay(
     return out;
 }
 
-__global__ __launch_bounds__(D) void merge(Shape p, Buffers t)
+__device__ __forceinline__ void mergeImpl(Shape p, Buffers t)
 {
     const int q = blockIdx.x + Chunk, h = blockIdx.y, d = threadIdx.x, n = splits(p, q);
     const float* base = partial(p, t, h, q, 1);
@@ -410,7 +410,7 @@ __device__ void onlineScalar(
     }
 }
 
-__global__ __launch_bounds__(D) void online(float scale, Buffers t)
+__device__ __forceinline__ void onlineImpl(float scale, Buffers t)
 {
     // Run the longest prefixes first. Each of four wave32s computes a 16-key
     // QK fragment, then owns two 16-channel PV fragments.
@@ -566,59 +566,24 @@ uint64_t workspace(Shape p)
     return bytes <= MaxBytes ? bytes : UINT64_MAX;
 }
 } // namespace
-
-hipError_t resolveKernels(bool onlineSchedule)
-{
-    hipFuncAttributes attributes{};
-    if(onlineSchedule)
-    {
-        return hipFuncGetAttributes(&attributes, reinterpret_cast<const void*>(online));
-    }
-    if(const auto status = hipFuncGetAttributes(&attributes, reinterpret_cast<const void*>(slice));
-       status != hipSuccess)
-    {
-        return status;
-    }
-    return hipFuncGetAttributes(&attributes, reinterpret_cast<const void*>(merge));
-}
-
-uint64_t workspaceBytes(const Shape& shape)
-{
-    return workspace(shape);
-}
-
-hipError_t launch(const Shape& p, const Buffers& t, uint64_t bytes, hipStream_t stream)
-{
-    const uint64_t needed = workspace(p);
-    if(needed == UINT64_MAX || bytes < needed || (needed != 0 && t.ws == nullptr))
-    {
-        return hipErrorInvalidValue;
-    }
-    const int n = splits(p, p.sq - 1);
-    slice<<<dim3((p.sq + TileQ - 1) / TileQ, p.h, n), D, 0, stream>>>(p, t);
-    const auto status = hipGetLastError();
-    if(status != hipSuccess || n == 1)
-    {
-        return status;
-    }
-    merge<<<dim3(p.sq - Chunk, p.h), D, 0, stream>>>(p, t);
-    return hipGetLastError();
-}
-
-uint64_t onlineWorkspaceBytes(const Shape& p)
-{
-    return onlineShape(p) ? 0 : UINT64_MAX;
-}
-
-hipError_t launchOnline(const Shape& p, const Buffers& t, uint64_t, hipStream_t stream)
-{
-    if(!onlineShape(p) || !t.q || !t.k || !t.v || !t.o || !t.lse
-       || (reinterpret_cast<uintptr_t>(t.q) | reinterpret_cast<uintptr_t>(t.k)
-           | reinterpret_cast<uintptr_t>(t.v))
-                  % alignof(Float2)
-              != 0)
-        return hipErrorInvalidValue;
-    online<<<dim3(OnlineSq / OnlineQ, OnlineH), D, 0, stream>>>(p.scale, t);
-    return hipGetLastError();
-}
 } // namespace hip_kernel_provider::gfx1250_sdpa_engine::fp32_prefix
+
+extern "C" __global__ __launch_bounds__(128) void hkp_fp32_prefix_slice(
+    hip_kernel_provider::gfx1250_sdpa_engine::fp32_prefix::Shape p,
+    hip_kernel_provider::gfx1250_sdpa_engine::fp32_prefix::Buffers t)
+{
+    hip_kernel_provider::gfx1250_sdpa_engine::fp32_prefix::sliceImpl(p, t);
+}
+
+extern "C" __global__ __launch_bounds__(128) void hkp_fp32_prefix_merge(
+    hip_kernel_provider::gfx1250_sdpa_engine::fp32_prefix::Shape p,
+    hip_kernel_provider::gfx1250_sdpa_engine::fp32_prefix::Buffers t)
+{
+    hip_kernel_provider::gfx1250_sdpa_engine::fp32_prefix::mergeImpl(p, t);
+}
+
+extern "C" __global__ __launch_bounds__(128) void hkp_fp32_prefix_online(
+    float scale, hip_kernel_provider::gfx1250_sdpa_engine::fp32_prefix::Buffers t)
+{
+    hip_kernel_provider::gfx1250_sdpa_engine::fp32_prefix::onlineImpl(scale, t);
+}

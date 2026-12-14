@@ -9,7 +9,7 @@
   "slots": [
     {
       "name": "dkdv",
-      "metadata": "84865080-8e6f-54dd-a8e2-21ca623c4742",
+      "metadata": "df3383c6-3bca-5b83-8832-e5f237096398",
       "knobs": [
         "head_dim",
         "padded",
@@ -25,12 +25,13 @@
         "num_stream_buffers",
         "gqa_pack",
         "block_threads",
-        "block_kv"
+        "block_kv",
+        "gfx1250_long_causal_bshd"
       ]
     },
     {
       "name": "dq",
-      "metadata": "e27aaefc-c024-576a-869c-499d81cabc67",
+      "metadata": "8da45ce1-8683-521f-94bb-f27dfd070750",
       "knobs": [
         "head_dim",
         "padded",
@@ -44,7 +45,8 @@
         "waves_per_eu",
         "store_db",
         "bias_stage",
-        "block_threads"
+        "block_threads",
+        "gfx1250_long_causal_bshd"
       ]
     }
   ],

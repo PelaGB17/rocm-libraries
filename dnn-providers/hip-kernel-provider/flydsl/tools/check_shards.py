@@ -63,11 +63,13 @@ from generators._instances import (  # noqa: E402
 )
 from hkp_pack import provenance_sidecar  # noqa: E402
 from gen_descriptors import (  # noqa: E402
+    GFX1250_HELPER_OPS,
     GFX1250_OPS,
     GFX1250_BWD_OPS,
     GFX1250_BWD_DECODE,
     is_gfx1250_bwd,
     is_gfx1250_decode,
+    is_gfx1250_helper,
     parse_backward_schedule,
     validate_gfx1250_bwd_slots,
     validate_gfx1250_catalog,
@@ -290,17 +292,19 @@ def check(content_dir: Path, out_root: Path, arches: list[str]) -> list[str]:
             problems.append(str(exc))
         # A standalone backward content root has no forward descriptors. If
         # the forward cohort is enrolled, all its helpers remain mandatory.
+        forward_ops = GFX1250_OPS | GFX1250_HELPER_OPS
         forward = not (present & GFX1250_BWD_OPS) or any(
             (content_dir / op).is_dir() for op in GFX1250_OPS
         )
         if forward:
-            for op in sorted(GFX1250_OPS - present):
+            for op in sorted(forward_ops - present):
                 problems.append(
                     f"gfx1250: missing required {op}/gfx1250/{MANIFEST_NAME}"
                 )
     for op, target, manifest in manifests:
         if (
             op in GFX1250_OPS
+            or is_gfx1250_helper(op, target)
             or is_gfx1250_bwd(op, target)
             or op == GFX1250_BWD_DECODE
             or is_gfx1250_decode(op, target)

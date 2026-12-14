@@ -516,6 +516,44 @@ def _threads(kind: str, knobs: dict) -> int:
     return 256
 
 
+# Pre-existing VGPR spills in shipped gfx1250 backward schedules; every other instance must be 0.
+_ALLOWED_VGPR_SPILLS: dict[str, int] = {
+    "sdpa_bwd_dkdv_fp32_d192_causal0_bias1_pad1_flg1_dfbk_nw8_bq32_bt256_block_kv16_gridkvblocks_by_kheads_by_seqs": 12,
+    "sdpa_bwd_dkdv_fp32_d192_causal1_pad1_flg1_dfbk_nw8_bq32_bt256_block_kv16_gridkvblocks_by_kheads_by_seqs": 18,
+    "sdpa_bwd_dkdv_fp32_d192_causal0_pad1_flg1_dfbk_nw8_bq32_bt256_block_kv16_gridkvblocks_by_kheads_by_seqs": 10,
+    "sdpa_bwd_dkdv_fp32_d224_causal0_bias1_dropout1_pad1_flg1_dfbk_nw8_bq32_bt256_block_kv16_gridkvblocks_by_kheads_by_seqs": 8,
+    "sdpa_bwd_dkdv_fp32_d224_causal1_pad1_flg1_dfbk_nw8_bq32_bt256_block_kv16_gridkvblocks_by_kheads_by_seqs": 17,
+    "sdpa_bwd_dkdv_fp32_d224_causal0_pad1_flg1_dfbk_nw8_bq32_bt256_block_kv16_gridkvblocks_by_kheads_by_seqs": 10,
+    "sdpa_bwd_dkdv_fp32_d256_causal0_bias1_pad1_flg1_dfbk_nw8_bq32_bt256_block_kv16_gridkvblocks_by_kheads_by_seqs": 20,
+    "sdpa_bwd_dkdv_fp32_d256_causal0_bias1_dropout1_pad1_flg1_dfbk_nw8_bq32_bt256_block_kv16_gridkvblocks_by_kheads_by_seqs": 22,
+    "sdpa_bwd_dkdv_fp32_d256_causal1_pad1_flg1_dfbk_nw8_bq32_bt256_block_kv16_gridkvblocks_by_kheads_by_seqs": 18,
+    "sdpa_bwd_dkdv_fp32_d256_causal1_dropout1_pad1_flg1_dfbk_nw8_bq32_bt256_block_kv16_gridkvblocks_by_kheads_by_seqs": 4,
+    "sdpa_bwd_dkdv_fp32_d256_causal0_pad1_flg1_dfbk_nw8_bq32_bt256_block_kv16_gridkvblocks_by_kheads_by_seqs": 18,
+    "sdpa_bwd_dkdv_fp32_d256_causal0_dropout1_pad1_flg1_dfbk_nw8_bq32_bt256_block_kv16_gridkvblocks_by_kheads_by_seqs": 6,
+    "sdpa_bwd_dkdv_bf16_d512_causal1_pad1_fl384_dfbk_nw16_bq16_bt512_block_kv64_gridkvblocks_by_kheads_by_seqs": 69,
+    "sdpa_bwd_dkdv_bf16_d512_causal0_pad1_fl384_dfbk_nw16_bq16_bt512_block_kv64_gridkvblocks_by_kheads_by_seqs": 76,
+    "sdpa_bwd_dkdv_f16_d512_causal1_pad1_fl384_dfbk_nw16_bq16_bt512_block_kv64_gridkvblocks_by_kheads_by_seqs": 76,
+    "sdpa_bwd_dkdv_f16_d512_causal0_pad1_fl384_dfbk_nw16_bq16_bt512_block_kv64_gridkvblocks_by_kheads_by_seqs": 75,
+    "sdpa_bwd_dkdv_fp32_d512_causal1_pad1_fl256_dfbk_nw8_bq32_bt256_block_kv16_gridkvblocks_by_kheads_by_seqs": 439,
+    "sdpa_bwd_dkdv_fp32_d512_causal0_pad1_fl256_dfbk_nw8_bq32_bt256_block_kv16_gridkvblocks_by_kheads_by_seqs": 438,
+    "sdpa_bwd_dkdv_fp32_d256_causal1_pad1_flg1_dfbk_nw2_bq32_bt64_block_kv32_gridkvblocks_by_kheads_by_seqs_gfx1250_long_causal_bshd1113": 567,
+    "sdpa_bwd_dq_bf16_d224_causal0_bias1_dropout1_pad1_flg1_dfbk_nw16_bm128_bn16_wpe2_sdb1_bt512_bias_stage_resolveddirect_gridqheads_by_qblocks_by_seqs": 2,
+    "sdpa_bwd_dq_f16_d224_causal0_bias1_dropout1_pad1_flg1_dfbk_nw16_bm128_bn16_wpe2_sdb1_bt512_bias_stage_resolveddirect_gridqheads_by_qblocks_by_seqs": 3,
+    "sdpa_bwd_dq_fp32_d192_causal0_bias1_pad1_flg1_dfbk_nw4_bm16_bn16_sdb1_bt128_bias_stage_resolveddirect_gridqheads_by_qblocks_by_seqs": 37,
+    "sdpa_bwd_dq_fp32_d192_causal1_pad1_flg1_dfbk_nw4_bm16_bn16_bt128_bias_stage_resolvedna_gridqheads_by_qblocks_by_seqs": 20,
+    "sdpa_bwd_dq_fp32_d224_causal0_bias1_pad1_flg1_dfbk_nw8_bm16_bn16_sdb1_bt256_bias_stage_resolveddirect_gridqheads_by_qblocks_by_seqs": 2,
+    "sdpa_bwd_dq_fp32_d256_causal0_bias1_pad1_flg1_dfbk_nw8_bm16_bn16_sdb1_bt256_bias_stage_resolveddirect_gridqheads_by_qblocks_by_seqs": 37,
+    "sdpa_bwd_dq_fp32_d256_causal1_pad1_flg1_dfbk_nw8_bm16_bn16_bt256_bias_stage_resolvedna_gridqheads_by_qblocks_by_seqs": 19,
+    "sdpa_bwd_dq_fp32_d256_causal0_pad1_flg1_dfbk_nw8_bm16_bn16_bt256_bias_stage_resolvedna_gridqheads_by_qblocks_by_seqs": 15,
+    "sdpa_bwd_dq_bf16_d512_causal1_pad1_fl384_dfbk_nw16_bm64_bn16_wpe2_bt512_bias_stage_resolvedna_gridqheads_by_qblocks_by_seqs": 27,
+    "sdpa_bwd_dq_bf16_d512_causal0_pad1_fl384_dfbk_nw16_bm64_bn16_wpe2_bt512_bias_stage_resolvedna_gridqheads_by_qblocks_by_seqs": 12,
+    "sdpa_bwd_dq_f16_d512_causal1_pad1_fl384_dfbk_nw16_bm64_bn16_wpe2_bt512_bias_stage_resolvedna_gridqheads_by_qblocks_by_seqs": 25,
+    "sdpa_bwd_dq_f16_d512_causal0_pad1_fl384_dfbk_nw16_bm64_bn16_wpe2_bt512_bias_stage_resolvedna_gridqheads_by_qblocks_by_seqs": 18,
+    "sdpa_bwd_dq_fp32_d512_causal1_pad1_fl256_dfbk_nw8_bm16_bn16_bt256_bias_stage_resolvedna_gridqheads_by_qblocks_by_seqs": 56,
+    "sdpa_bwd_dq_fp32_d512_causal0_pad1_fl256_dfbk_nw8_bm16_bn16_bt256_bias_stage_resolvedna_gridqheads_by_qblocks_by_seqs": 53,
+}
+
+
 def verify_record(
     kind: str, record: dict, blob: bytes, described: dict, where: str
 ) -> None:
@@ -569,6 +607,10 @@ def verify_record(
         )
     if described["group_segment_fixed_size"] > LDS_LIMIT:
         raise GeneratorError(f"{where}: LDS usage exceeds the gfx1250 limit")
+    spills = described.get("vgpr_spill_count") or 0
+    allowed = _ALLOWED_VGPR_SPILLS.get(record.get("name", ""), 0)
+    if spills > allowed:
+        raise GeneratorError(f"{where}: {spills} VGPRs spilled; allowed {allowed}")
 
 
 def _launcher(
@@ -1359,6 +1401,9 @@ def generate(
         if any(cohort_digest(op) != digests[op] for op in OPS):
             raise GeneratorError("backward sources changed during generation; rerun")
         gen_sdpa_bwd_decode.generate(stage, provenance)
+        ref_heuristics = (shared_descriptor_root or env.CONTENT_DIR) / "sdpa_bwd_split" / "heuristics"
+        if ref_heuristics.is_dir():
+            shutil.copytree(ref_heuristics, stage / "sdpa_bwd_split" / "heuristics")
         command = [
             sys.executable,
             str(FLYDSL_DIR / "gen_descriptors.py"),

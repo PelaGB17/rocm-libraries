@@ -399,6 +399,51 @@ TEST_P(IntegrationGpuGfx1250SdpaSplitKv, FirstExecuteCapturesGloballyWithoutWarm
     ASSERT_NO_FATAL_FAILURE(compareWithReference(run, graph));
 }
 
+TEST_P(IntegrationGpuGfx1250SdpaSplitKv, FloatPrefixOutputAndStatsMatchCpuThroughCapture)
+{
+    constexpr auto DTYPE = DataType::FLOAT;
+    constexpr int64_t H = 8;
+    constexpr int64_t HK = 2;
+    constexpr int64_t SQ = 384;
+    constexpr int64_t SK = 768;
+    constexpr int64_t D = 128;
+    const float scale = 1.0F / std::sqrt(static_cast<float>(D));
+    const std::vector<int64_t> qDims{1, H, SQ, D};
+    const std::vector<int64_t> kvDims{1, HK, SK, D};
+    const std::vector<int64_t> statsDims{1, H, SQ, 1};
+    const auto setBshd = [](const std::shared_ptr<TensorAttributes>& tensor,
+                            const std::vector<int64_t>& dims) {
+        tensor->set_stride({dims[1] * dims[2] * dims[3], dims[3], dims[1] * dims[3], 1});
+    };
+
+    Graph graph;
+    graph.set_io_data_type(DTYPE).set_intermediate_data_type(DTYPE).set_compute_data_type(DTYPE);
+    auto q = makeTensor(Q_UID, "Q", DTYPE, qDims);
+    auto k = makeTensor(K_UID, "K", DTYPE, kvDims);
+    auto v = makeTensor(V_UID, "V", DTYPE, kvDims);
+    setBshd(q, qDims);
+    setBshd(k, kvDims);
+    setBshd(v, kvDims);
+    SdpaAttributes attributes;
+    attributes.set_attn_scale(scale)
+        .set_diagonal_alignment(DiagonalAlignment::TOP_LEFT)
+        .set_diagonal_band_right_bound(0)
+        .set_generate_stats(true);
+    auto [o, stats] = graph.sdpa(q, k, v, attributes);
+    o->set_name("O");
+    stats->set_name("Stats");
+    setOutput(o, DTYPE, qDims);
+    setOutput(stats, DTYPE, statsDims);
+    setBshd(o, qDims);
+    setBshd(stats, statsDims);
+    ASSERT_NO_FATAL_FAILURE(buildPinnedPlan(graph, SPLIT_KV_ENGINE_NAME));
+
+    GraphVerificationContext context(graph);
+    ASSERT_NO_FATAL_FAILURE(registerValidator(context, o, 2e-4f));
+    ASSERT_NO_FATAL_FAILURE(registerValidator(context, stats, 2e-4f));
+    ASSERT_NO_FATAL_FAILURE(verifyEagerAndReplay(graph, context));
+}
+
 class IntegrationGpuGfx1250SdpaPagedSplitKv : public NativeSdpaVerification
 {
 protected:
@@ -555,6 +600,11 @@ protected:
         const auto* mask = bias == bundle.tensors.end()
                                ? nullptr
                                : &dynamic_cast<TensorBase<float>&>(*bias->second);
+        auto options = SdpaFwdOptions<float>{}.setScale(_scale).setLse(&stats).setMask(mask);
+        if(_causalTopLeft.has_value())
+        {
+            options.setBand(1024, 0, *_causalTopLeft);
+        }
         // Recompute saved state with the actual input and output types. In particular, a float
         // view of packed BF16 would read beyond the allocation and skip rounding O to BF16.
         const auto forward = [&](auto value) {
@@ -563,11 +613,7 @@ protected:
                 return dynamic_cast<TensorBase<T>&>(bundle.getTensor(uid));
             };
             CpuFpReferenceSdpa::forward<T, T, T, T, double, float>(
-                tensor(Q_UID),
-                tensor(K_UID),
-                tensor(V_UID),
-                tensor(O_UID),
-                SdpaFwdOptions<float>{}.setScale(SCALE).setLse(&stats).setMask(mask));
+                tensor(Q_UID), tensor(K_UID), tensor(V_UID), tensor(O_UID), options);
         };
         if(dynamic_cast<TensorBase<Bfloat16>*>(&bundle.getTensor(Q_UID)) != nullptr)
         {
@@ -580,6 +626,9 @@ protected:
         bundle.getTensor(O_UID).markHostModified();
         bundle.getTensor(STATS_UID).markHostModified();
     }
+
+    float _scale = SCALE;
+    std::optional<bool> _causalTopLeft;
 };
 
 TEST_P(IntegrationGpuGfx1250SdpaGroupedBackward, KvOwnedDispatchHonorsWorkspaceBoundary)
@@ -635,9 +684,10 @@ TEST_P(IntegrationGpuGfx1250SdpaGroupedBackward, KvOwnedDispatchHonorsWorkspaceB
         ASSERT_FALSE(ranked.empty());
         const auto native = engineNameToId(GROUPED_BACKWARD_ENGINE_NAME);
         const auto flydsl = engineNameToId("hipkernel:flydsl_sdpa_bwd_split");
-        EXPECT_EQ(ranked.front(), native);
-        graph->deselect_workspace_greater_than(BYTES);
-        ASSERT_TRUE(graph->create_execution_plans({HeuristicMode::FALLBACK}).is_good());
+        ASSERT_NE(std::find(ranked.begin(), ranked.end(), native), ranked.end());
+        const std::vector<KnobSetting> fitKnobs{
+            {hipdnn_plugin_sdk::WORKSPACE_SIZE_LIMIT_KNOB_NAME, BYTES}};
+        ASSERT_TRUE(graph->create_execution_plan_ext(native, fitKnobs).is_good());
         ASSERT_TRUE(graph->check_support().is_good());
         ASSERT_TRUE(graph->build_plans().is_good());
         int64_t selected{}, workspace{};
@@ -645,6 +695,16 @@ TEST_P(IntegrationGpuGfx1250SdpaGroupedBackward, KvOwnedDispatchHonorsWorkspaceB
         EXPECT_EQ(selected, native);
         ASSERT_TRUE(graph->get_workspace_size(workspace).is_good());
         EXPECT_EQ(workspace, BYTES);
+
+        auto underCap = makeGraph();
+        ASSERT_TRUE(underCap->validate().is_good());
+        ASSERT_TRUE(underCap->build_operation_graph(_handle).is_good());
+        const std::vector<KnobSetting> underKnobs{
+            {hipdnn_plugin_sdk::WORKSPACE_SIZE_LIMIT_KNOB_NAME, BYTES - 1}};
+        const bool declinedUnderCap
+            = !underCap->create_execution_plan_ext(native, underKnobs).is_good()
+              || !underCap->check_support().is_good() || !underCap->build_plans().is_good();
+        EXPECT_TRUE(declinedUnderCap);
 
         if(std::find(ranked.begin(), ranked.end(), flydsl) != ranked.end())
         {
@@ -656,7 +716,7 @@ TEST_P(IntegrationGpuGfx1250SdpaGroupedBackward, KvOwnedDispatchHonorsWorkspaceB
             ASSERT_TRUE(limited->check_support().is_good());
             ASSERT_TRUE(limited->build_plans().is_good());
             ASSERT_TRUE(limited->get_execution_plan_engine_id(selected).is_good());
-            EXPECT_EQ(selected, flydsl);
+            EXPECT_NE(selected, native);
             ASSERT_TRUE(limited->get_workspace_size(workspace).is_good());
             EXPECT_LT(workspace, BYTES);
         }
@@ -689,16 +749,116 @@ TEST_P(IntegrationGpuGfx1250SdpaGroupedBackward, AllGradientsMatchCpuThroughCapt
     setOutput(dv, DTYPE, kvDims);
     ASSERT_NO_FATAL_FAILURE(buildPinnedPlan(graph, GROUPED_BACKWARD_ENGINE_NAME));
 
+    int64_t bytes = -1;
+    ASSERT_TRUE(graph.get_workspace_size(bytes).is_good());
+    // Pure-HIP FP32 backward uses the row-Delta workspace with default cap and zero at zero cap.
+    constexpr int64_t DELTA_WORKSPACE
+        = BATCH * QUERY_HEADS * SEQ_Q * sizeof(float) + alignof(float) - 1;
+    EXPECT_EQ(bytes, GetParam() == WorkspaceMode::Zero ? int64_t{0} : DELTA_WORKSPACE);
+
     GraphVerificationContext context(graph);
     for(const auto& grad : {dq, dk, dv})
     {
         ASSERT_NO_FATAL_FAILURE(registerValidator(context, grad, 2e-4f));
     }
-    // The grouped rocBLAS plan must actually have been selected with the default cap:
-    // neither the scalar nor the one-float-per-query row-Delta fallback is sufficient.
-    constexpr int64_t DELTA_WORKSPACE
-        = BATCH * QUERY_HEADS * SEQ_Q * sizeof(float) + alignof(float) - 1;
-    ASSERT_NO_FATAL_FAILURE(verifyEagerAndReplay(graph, context, DELTA_WORKSPACE));
+    ASSERT_NO_FATAL_FAILURE(verifyEagerAndReplay(graph, context));
+}
+
+TEST_P(IntegrationGpuGfx1250SdpaGroupedBackward, FloatCausalUnequalHeadDimsMatchCpuThroughCapture)
+{
+    constexpr int64_t SEQ_Q = 19;
+    constexpr int64_t SEQ_KV = 53;
+    constexpr int64_t DQK = 48;
+    constexpr int64_t DV = 32;
+    constexpr auto DTYPE = DataType::FLOAT;
+    _scale = 1.0F / std::sqrt(static_cast<float>(DQK));
+    _causalTopLeft = false;
+    const std::vector<int64_t> qDims{BATCH, QUERY_HEADS, SEQ_Q, DQK};
+    const std::vector<int64_t> kDims{BATCH, KV_HEADS, SEQ_KV, DQK};
+    const std::vector<int64_t> vDims{BATCH, KV_HEADS, SEQ_KV, DV};
+    const std::vector<int64_t> oDims{BATCH, QUERY_HEADS, SEQ_Q, DV};
+    const std::vector<int64_t> statsDims{BATCH, QUERY_HEADS, SEQ_Q, 1};
+
+    Graph graph;
+    graph.set_io_data_type(DTYPE).set_intermediate_data_type(DTYPE).set_compute_data_type(DTYPE);
+    SdpaBackwardAttributes attributes;
+    attributes.set_attn_scale(_scale)
+        .set_diagonal_alignment(DiagonalAlignment::BOTTOM_RIGHT)
+        .set_diagonal_band_right_bound(0);
+    auto [dq, dk, dv] = graph.sdpa_backward(makeTensor(Q_UID, "Q", DTYPE, qDims),
+                                            makeTensor(K_UID, "K", DTYPE, kDims),
+                                            makeTensor(V_UID, "V", DTYPE, vDims),
+                                            makeTensor(O_UID, "O", DTYPE, oDims),
+                                            makeTensor(DO_UID, "dO", DTYPE, oDims),
+                                            makeTensor(STATS_UID, "Stats", DTYPE, statsDims),
+                                            attributes);
+    dq->set_name("dQ");
+    dk->set_name("dK");
+    dv->set_name("dV");
+    setOutput(dq, DTYPE, qDims);
+    setOutput(dk, DTYPE, kDims);
+    setOutput(dv, DTYPE, vDims);
+    ASSERT_NO_FATAL_FAILURE(buildPinnedPlan(graph, GROUPED_BACKWARD_ENGINE_NAME));
+
+    GraphVerificationContext context(graph);
+    for(const auto& grad : {dq, dk, dv})
+    {
+        ASSERT_NO_FATAL_FAILURE(registerValidator(context, grad, 2e-4f));
+    }
+    ASSERT_NO_FATAL_FAILURE(verifyEagerAndReplay(graph, context));
+}
+
+TEST_P(IntegrationGpuGfx1250SdpaGroupedBackward, ShortMhaDirectAndKvOwnedMatchCpuThroughCapture)
+{
+    // Direct zero-workspace schedule runs at Sq=16 (H=8); KV-owned split schedule runs at
+    // Sq=32 (H=16) and requires exact partial + Delta workspace.
+    const bool direct = GetParam() == WorkspaceMode::Zero;
+    const int64_t heads = direct ? 8 : 16;
+    const int64_t seq = direct ? 16 : 32;
+    constexpr auto DTYPE = DataType::BFLOAT16;
+    const std::vector<int64_t> dims{1, heads, seq, HEAD_DIM};
+    const std::vector<int64_t> bshd{seq * heads * HEAD_DIM, HEAD_DIM, heads * HEAD_DIM, 1};
+    const std::vector<int64_t> statsDims{1, heads, seq, 1};
+    const auto makeBshd = [&](int64_t uid, const char* name) {
+        auto tensor = makeTensor(uid, name, DTYPE, dims);
+        tensor->set_stride(bshd);
+        return tensor;
+    };
+
+    Graph graph;
+    graph.set_io_data_type(DTYPE)
+        .set_intermediate_data_type(DataType::FLOAT)
+        .set_compute_data_type(DataType::FLOAT);
+    SdpaBackwardAttributes attributes;
+    attributes.set_attn_scale(SCALE);
+    auto [dq, dk, dv]
+        = graph.sdpa_backward(makeBshd(Q_UID, "Q"),
+                              makeBshd(K_UID, "K"),
+                              makeBshd(V_UID, "V"),
+                              makeBshd(O_UID, "O"),
+                              makeBshd(DO_UID, "dO"),
+                              makeTensor(STATS_UID, "Stats", DataType::FLOAT, statsDims),
+                              attributes);
+    dq->set_name("dQ");
+    dk->set_name("dK");
+    dv->set_name("dV");
+    for(const auto& grad : {dq, dk, dv})
+    {
+        grad->set_output(true).set_data_type(DTYPE).set_dim(dims).set_stride(bshd);
+    }
+    ASSERT_NO_FATAL_FAILURE(buildPinnedPlan(graph, GROUPED_BACKWARD_ENGINE_NAME));
+
+    int64_t bytes = -1;
+    ASSERT_TRUE(graph.get_workspace_size(bytes).is_good());
+    constexpr int64_t KV_OWNED_BYTES = 264192 + 31;
+    EXPECT_EQ(bytes, direct ? int64_t{0} : KV_OWNED_BYTES);
+
+    GraphVerificationContext context(graph);
+    for(const auto& grad : {dq, dk, dv})
+    {
+        ASSERT_NO_FATAL_FAILURE(registerValidator(context, grad, 3e-3f, 1e-2f));
+    }
+    ASSERT_NO_FATAL_FAILURE(verifyEagerAndReplay(graph, context));
 }
 
 #ifdef HKP_TEST_GFX1250_SPLIT_PLAN_SERIALIZATION
@@ -914,9 +1074,7 @@ TEST_P(IntegrationGpuGfx1250SdpaGroupedBackward, FlydslSplitPlanRoundTripsWithSh
         ASSERT_NO_FATAL_FAILURE(verifySavedPlan(source, context, workspace));
     };
     ASSERT_NO_FATAL_FAILURE(checkRoundTrip(HEAD_DIM));
-#ifdef HKP_TEST_GFX1250_BWD_PITCH
     ASSERT_NO_FATAL_FAILURE(checkRoundTrip(203));
-#endif
 }
 
 class IntegrationGpuGfx1250SdpaMqaC4 : public NativeSdpaVerification
@@ -1532,6 +1690,74 @@ TEST_P(IntegrationGpuGfx1250SdpaPaddedDecodeBackward, UsesSavedStateAndOverwrite
 
 INSTANTIATE_TEST_SUITE_P(Standard,
                          IntegrationGpuGfx1250SdpaPaddedDecodeBackward,
+                         ::testing::Values(WorkspaceMode::Zero));
+
+using IntegrationGpuGfx1250SdpaSingleVisibleBackward = IntegrationGpuGfx1250SdpaGroupedBackward;
+
+TEST_P(IntegrationGpuGfx1250SdpaSingleVisibleBackward, DenseMlaMatchesCpuThroughCapture)
+{
+    constexpr int64_t B = 2;
+    constexpr int64_t H = 4;
+    constexpr int64_t SK = 33;
+    constexpr int64_t DQK = 576;
+    constexpr int64_t DV = 512;
+    constexpr auto DTYPE = DataType::BFLOAT16;
+    _scale = 1.0F / std::sqrt(static_cast<float>(DQK));
+    _causalTopLeft = true;
+
+    const std::vector<int64_t> qDims{B, H, 1, DQK};
+    const std::vector<int64_t> kDims{B, 1, SK, DQK};
+    const std::vector<int64_t> vDims{B, 1, SK, DV};
+    const std::vector<int64_t> oDims{B, H, 1, DV};
+    const std::vector<int64_t> statsDims{B, H, 1, 1};
+    const auto setBshd = [](const std::shared_ptr<TensorAttributes>& tensor,
+                            const std::vector<int64_t>& dims) {
+        tensor->set_stride({dims[1] * dims[2] * dims[3], dims[3], dims[1] * dims[3], 1});
+    };
+    const auto makeBshd = [&](int64_t uid, const char* name, const std::vector<int64_t>& dims) {
+        auto tensor = makeTensor(uid, name, DTYPE, dims);
+        setBshd(tensor, dims);
+        return tensor;
+    };
+
+    Graph graph;
+    graph.set_io_data_type(DTYPE)
+        .set_intermediate_data_type(DataType::FLOAT)
+        .set_compute_data_type(DataType::FLOAT);
+    SdpaBackwardAttributes attributes;
+    attributes.set_attn_scale(_scale)
+        .set_diagonal_alignment(DiagonalAlignment::TOP_LEFT)
+        .set_diagonal_band_right_bound(0);
+    auto stats = makeTensor(STATS_UID, "Stats", DataType::FLOAT, statsDims);
+    setBshd(stats, statsDims);
+    auto [dq, dk, dv] = graph.sdpa_backward(makeBshd(Q_UID, "Q", qDims),
+                                            makeBshd(K_UID, "K", kDims),
+                                            makeBshd(V_UID, "V", vDims),
+                                            makeBshd(O_UID, "O", oDims),
+                                            makeBshd(DO_UID, "dO", oDims),
+                                            stats,
+                                            attributes);
+    dq->set_name("dQ");
+    dk->set_name("dK");
+    dv->set_name("dV");
+    setOutput(dq, DTYPE, qDims);
+    setOutput(dk, DTYPE, kDims);
+    setOutput(dv, DTYPE, vDims);
+    setBshd(dq, qDims);
+    setBshd(dk, kDims);
+    setBshd(dv, vDims);
+    ASSERT_NO_FATAL_FAILURE(buildPinnedPlan(graph, GROUPED_BACKWARD_ENGINE_NAME));
+
+    GraphVerificationContext context(graph);
+    for(const auto& grad : {dq, dk, dv})
+    {
+        ASSERT_NO_FATAL_FAILURE(registerValidator(context, grad, 3e-3f, 1e-2f));
+    }
+    ASSERT_NO_FATAL_FAILURE(verifyEagerAndReplay(graph, context));
+}
+
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         IntegrationGpuGfx1250SdpaSingleVisibleBackward,
                          ::testing::Values(WorkspaceMode::Zero));
 
 auto workspaceModeName(const ::testing::TestParamInfo<WorkspaceMode>& info)

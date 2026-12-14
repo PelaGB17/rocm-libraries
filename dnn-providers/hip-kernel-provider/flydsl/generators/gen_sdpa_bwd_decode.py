@@ -61,7 +61,14 @@ def _compile_object(
         int(scalar) + int(runtime_width),
         filename,
     )
-    return blob, dict(file=filename, symbol=metadata["symbol"], sha256=sha256(blob))
+    return blob, dict(
+        file=filename,
+        symbol=metadata["symbol"],
+        bytes=len(blob),
+        sha256=sha256(blob),
+        lds_bytes=metadata["group_segment_fixed_size"],
+        vgprs=metadata["vgpr_count"],
+    )
 
 
 def _compile(row: Instance):

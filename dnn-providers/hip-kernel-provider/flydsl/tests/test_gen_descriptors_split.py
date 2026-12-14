@@ -165,8 +165,6 @@ def test_the_engine_is_one_ued_and_each_slot_is_its_op() -> None:
         extra = [
             f"flydsl_{op}_{suffix}.udd.json"
             for suffix in gd.EXTRA_PACKS.get(op, {})
-            if suffix
-            != "c2"  # The concrete C2 dispatcher is not part of this legacy fixture.
         ]
         assert sorted(docs) == sorted(
             [
@@ -274,8 +272,8 @@ def test_a_slots_knobs_are_its_own_tuning_fields() -> None:
     # and every slot's schedule fields are knobs.
     assert by_slot == {
         "prep": ["head_dim", "block_m", "waves_per_eu", "vec_tail"],
-        "dkdv": ["head_dim", "block_m", "waves_per_eu"],
-        "dq": ["head_dim", "block_m", "waves_per_eu"],
+        "dkdv": ["head_dim", "block_m", "waves_per_eu", "gfx1250_long_causal_bshd"],
+        "dq": ["head_dim", "block_m", "waves_per_eu", "gfx1250_long_causal_bshd"],
     }
     for op, slot in zip(SLOT_OPS, SLOTS):
         fields = [

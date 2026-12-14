@@ -113,7 +113,7 @@ __device__ __forceinline__ void gradient(
 // K=16*(slot/8)+8*(lane/16)+slot%8; C/D is (row=low+r,column=inner).
 // Every (head,z-role) owns disjoint output rows; no atomics or merge launch.
 template <int Heads>
-__global__ __launch_bounds__(THREADS) void shortMhaKernel(Buffers buffers, float scale)
+__device__ __forceinline__ void shortMhaKernelImpl(Buffers buffers, float scale)
 {
     const int head = blockIdx.y;
     const int lane = threadIdx.x;
@@ -194,23 +194,9 @@ __global__ __launch_bounds__(THREADS) void shortMhaKernel(Buffers buffers, float
     }
 }
 
-template <int Heads>
-hipError_t resolve()
-{
-    hipFuncAttributes attributes{};
-    return hipFuncGetAttributes(&attributes, reinterpret_cast<const void*>(shortMhaKernel<Heads>));
-}
-
-template <int Heads>
-hipError_t enqueue(hipStream_t stream, float scale, Buffers buffers)
-{
-    shortMhaKernel<Heads><<<dim3(1, Heads, 2), THREADS, 0, stream>>>(buffers, scale);
-    return hipGetLastError();
-}
-
 constexpr int DELTA_WAVES = 4;
 
-__global__ void prepareDelta(Buffers buffers, int seq, int heads, float* delta)
+__device__ __forceinline__ void prepareDeltaImpl(Buffers buffers, int seq, int heads, float* delta)
 {
     const int lane = threadIdx.x % THREADS;
     const int row = blockIdx.x;
@@ -235,7 +221,7 @@ __device__ __forceinline__ U8 transpose16(const uint16_t* base, int pitch, int f
     return result;
 }
 
-__global__ __launch_bounds__(THREADS) void kvOwned(
+__device__ __forceinline__ void kvOwnedImpl(
     Buffers buffers, int seq, int heads, float scale, const float* delta, float* partials)
 {
     const int inner = threadIdx.x % SEQUENCE, low = threadIdx.x / SEQUENCE * 8;
@@ -321,7 +307,8 @@ __global__ __launch_bounds__(THREADS) void kvOwned(
     }
 }
 
-__global__ void reduceDq(Buffers buffers, int seq, int heads, float scale, const float* partials)
+__device__ __forceinline__ void reduceDqImpl(
+    Buffers buffers, int seq, int heads, float scale, const float* partials)
 {
     const int elem = blockIdx.x * blockDim.x + threadIdx.x, head = blockIdx.y;
     const int planeSize = seq * HEAD_DIM, tiles = seq / SEQUENCE;
@@ -335,74 +322,52 @@ __global__ void reduceDq(Buffers buffers, int seq, int heads, float scale, const
         = __bf16(sum * scale);
 }
 } // namespace
-
-hipError_t resolveKernels(int heads)
-{
-    switch(heads)
-    {
-    case 4:
-        return resolve<4>();
-    case 8:
-        return resolve<8>();
-    case 16:
-        return resolve<16>();
-    case 32:
-        return resolve<32>();
-    default:
-        return hipErrorInvalidValue;
-    }
-}
-
-hipError_t launch(hipStream_t stream, int heads, float scale, Buffers buffers)
-{
-    switch(heads)
-    {
-    case 4:
-        return enqueue<4>(stream, scale, buffers);
-    case 8:
-        return enqueue<8>(stream, scale, buffers);
-    case 16:
-        return enqueue<16>(stream, scale, buffers);
-    case 32:
-        return enqueue<32>(stream, scale, buffers);
-    default:
-        return hipErrorInvalidValue;
-    }
-}
-
-hipError_t resolveKvOwnedKernels()
-{
-    hipFuncAttributes attributes{};
-    for(const auto* kernel : {reinterpret_cast<const void*>(prepareDelta),
-                              reinterpret_cast<const void*>(kvOwned),
-                              reinterpret_cast<const void*>(reduceDq)})
-    {
-        if(const auto status = hipFuncGetAttributes(&attributes, kernel); status != hipSuccess)
-        {
-            return status;
-        }
-    }
-    return hipSuccess;
-}
-
-hipError_t launchKvOwned(hipStream_t stream,
-                         int seq,
-                         int heads,
-                         float scale,
-                         Buffers buffers,
-                         float* partials,
-                         float* delta)
-{
-    prepareDelta<<<dim3(seq, heads / DELTA_WAVES), DELTA_WAVES * THREADS, 0, stream>>>(
-        buffers, seq, heads, delta);
-    if(auto status = hipGetLastError(); status != hipSuccess)
-        return status;
-    kvOwned<<<dim3(seq / SEQUENCE, heads, 2), THREADS, 0, stream>>>(
-        buffers, seq, heads, scale, delta, partials);
-    if(auto status = hipGetLastError(); status != hipSuccess)
-        return status;
-    reduceDq<<<dim3(seq * HEAD_DIM / 128, heads), 128, 0, stream>>>(
-        buffers, seq, heads, scale, partials);
-    return hipGetLastError();
-}
 } // namespace hip_kernel_provider::gfx1250_sdpa_engine::short_mha_backward
+
+#define HKP_DEFINE_SHORT_MHA_KERNEL(H)                                                             \
+    extern "C" __global__ __launch_bounds__(32) void hkp_short_mha_bwd_##H(                        \
+        hip_kernel_provider::gfx1250_sdpa_engine::short_mha_backward::Buffers buffers,             \
+        float scale)                                                                               \
+    {                                                                                              \
+        hip_kernel_provider::gfx1250_sdpa_engine::short_mha_backward::shortMhaKernelImpl<H>(       \
+            buffers, scale);                                                                       \
+    }
+
+HKP_DEFINE_SHORT_MHA_KERNEL(4)
+HKP_DEFINE_SHORT_MHA_KERNEL(8)
+HKP_DEFINE_SHORT_MHA_KERNEL(16)
+HKP_DEFINE_SHORT_MHA_KERNEL(32)
+#undef HKP_DEFINE_SHORT_MHA_KERNEL
+
+extern "C" __global__ void hkp_short_mha_prepare_delta(
+    hip_kernel_provider::gfx1250_sdpa_engine::short_mha_backward::Buffers buffers,
+    int seq,
+    int heads,
+    float* delta)
+{
+    hip_kernel_provider::gfx1250_sdpa_engine::short_mha_backward::prepareDeltaImpl(
+        buffers, seq, heads, delta);
+}
+
+extern "C" __global__ __launch_bounds__(32) void hkp_short_mha_kv_owned(
+    hip_kernel_provider::gfx1250_sdpa_engine::short_mha_backward::Buffers buffers,
+    int seq,
+    int heads,
+    float scale,
+    const float* delta,
+    float* partials)
+{
+    hip_kernel_provider::gfx1250_sdpa_engine::short_mha_backward::kvOwnedImpl(
+        buffers, seq, heads, scale, delta, partials);
+}
+
+extern "C" __global__ void hkp_short_mha_reduce_dq(
+    hip_kernel_provider::gfx1250_sdpa_engine::short_mha_backward::Buffers buffers,
+    int seq,
+    int heads,
+    float scale,
+    const float* partials)
+{
+    hip_kernel_provider::gfx1250_sdpa_engine::short_mha_backward::reduceDqImpl(
+        buffers, seq, heads, scale, partials);
+}

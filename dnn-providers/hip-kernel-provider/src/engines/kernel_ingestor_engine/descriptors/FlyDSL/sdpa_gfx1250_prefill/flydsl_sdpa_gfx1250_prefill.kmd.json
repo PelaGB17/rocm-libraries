@@ -57,10 +57,6 @@
       "default_value": 256
     },
     {
-      "name": "head_pad_op",
-      "type": "string"
-    },
-    {
       "name": "aligned_causal",
       "type": "int",
       "default_value": 0

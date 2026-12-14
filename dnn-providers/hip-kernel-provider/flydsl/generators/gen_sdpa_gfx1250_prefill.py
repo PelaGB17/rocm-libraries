@@ -19,7 +19,7 @@ from ._manifest import refresh_source_md, sha256, write_op_manifest
 
 OP = "sdpa_gfx1250_prefill"
 
-# The canonical AIW50 ABI: native dispatch uses the same ordered slots.
+# The canonical AIW58 ABI: native dispatch uses the same ordered slots.
 _PARAMS = (
     ("Q", "ptr"),
     ("K", "ptr"),
@@ -60,6 +60,14 @@ _PARAMS = (
     ("lse_stride_b", "i64"),
     ("lse_stride_h", "i64"),
     ("lse_stride_s", "i64"),
+    ("seqinfo_v1", "ptr"),
+    ("seqinfo_o1", "ptr"),
+    ("seqinfo_lse", "ptr"),
+    ("q_off_mul", "i64"),
+    ("k_off_mul", "i64"),
+    ("v_off_mul", "i64"),
+    ("o_off_mul", "i64"),
+    ("lse_off_mul", "i64"),
 )
 _SIZES = {"ptr": 8, "i64": 8, "i32": 4, "f32": 4}
 
@@ -139,6 +147,17 @@ def _compile(task: tuple) -> tuple[bytes, dict]:
         raise GeneratorError(f"{instance.name}: {exc}") from exc
 
 
+# Pre-existing VGPR spills in shipped carry_zero1 schedules; every other instance must be 0.
+_ALLOWED_VGPR_SPILLS: dict[str, int] = {
+    "sdpa_gfx1250_prefill_bf16_d128_gqa_ratio1_query_tiles2_causal0_bm256_bn128_bt256_carry_zero1": 7,
+    "sdpa_gfx1250_prefill_bf16_d128_gqa_ratio1_query_tiles2_causal1_bm256_bn128_bt256_carry_zero1": 166,
+    "sdpa_gfx1250_prefill_bf16_d128_gqa_ratio4_query_tiles2_causal0_bm256_bn128_bt256_carry_zero1": 7,
+    "sdpa_gfx1250_prefill_bf16_d128_gqa_ratio4_query_tiles2_causal1_bm256_bn128_bt256_carry_zero1": 154,
+    "sdpa_gfx1250_prefill_bf16_d128_gqa_ratio8_query_tiles2_causal1_bm256_bn128_bt256_carry_zero1": 154,
+    "sdpa_gfx1250_prefill_bf16_d128_gqa_ratio16_query_tiles2_causal1_bm256_bn128_bt256_carry_zero1": 151,
+}
+
+
 def generate(arch: str, out_root: Path, keep_ir: Path | None = None) -> Path:
     env.prepare(arch)
     provenance = env.provenance(arch)
@@ -159,10 +178,16 @@ def generate(arch: str, out_root: Path, keep_ir: Path | None = None) -> Path:
             or described["kernarg_segment_size"] != _KERNARG_SEGMENT_SIZE
         ):
             raise GeneratorError(
-                f"{where}: compiled kernarg layout differs from the canonical AIW50 ABI"
+                f"{where}: compiled kernarg layout differs from the canonical AIW58 ABI"
             )
         if described["group_segment_fixed_size"] > 327680:
             raise GeneratorError(f"{where}: LDS use exceeds gfx1250's 320KiB limit")
+        spills = described.get("vgpr_spill_count") or 0
+        allowed = _ALLOWED_VGPR_SPILLS.get(instance.name, 0)
+        if spills > allowed:
+            raise GeneratorError(
+                f"{where}: {spills} VGPRs spilled; allowed {allowed}"
+            )
         launch_metadata = verify_launch(blob, described["symbol"], 256, where)
         record = instance.to_record()
         record.update(launch_metadata)

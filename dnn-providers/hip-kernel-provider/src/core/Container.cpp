@@ -15,7 +15,7 @@
 #include "engines/asm_sdpa_engine/plans/SdpaFwdPlanBuilder.hpp"
 #endif
 
-#ifdef HIPDNN_GFX1250_SDPA_ALGORITHMS
+#ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 #include "engines/gfx1250_sdpa_engine/AlgorithmEngine.hpp"
 #endif
 
@@ -93,7 +93,7 @@ const std::vector<Container::EngineDefinition>& Container::getEngineDefinitions(
              // 16 bytes.
              Version{hipdnn_plugin_sdk::K_CU_SEQ_LEN_MIN_API_VERSION}},
 #endif
-#ifdef HIPDNN_GFX1250_SDPA_ALGORITHMS
+#ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
             {engineNameToId(gfx1250_sdpa_engine::SPLIT_KV_ENGINE_NAME),
              gfx1250_sdpa_engine::SPLIT_KV_ENGINE_NAME,
              [](const device::IDevicePropertyProvider& devicePropertyProvider)

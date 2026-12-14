@@ -518,14 +518,14 @@ __device__ __forceinline__ void segments_impl(const Forward& p,
 }
 
 template <bool BF, int W, bool Direct, bool Aligned, int D, bool Masked>
-__global__ __launch_bounds__(32 * W) void segments(Forward p, Buffers t)
+__device__ __forceinline__ void segmentsImpl(Forward p, Buffers t)
 {
     __shared__ WaveLds<D> shared[W];
     segments_impl<BF, W, Direct, Aligned, false, D, Masked>(p, t, shared);
 }
 
 template <bool BF, int W, bool Direct, int D>
-__global__ __launch_bounds__(32 * W) void paged_segments(PagedForward p, PagedBuffers t)
+__device__ __forceinline__ void pagedSegmentsImpl(PagedForward p, PagedBuffers t)
 {
     __shared__ WaveLds<D> shared[W];
     segments_impl<BF, W, Direct, false, true, D>(p.base, t.base, shared, &p, &t);
@@ -534,7 +534,7 @@ __global__ __launch_bounds__(32 * W) void paged_segments(PagedForward p, PagedBu
 // Four rows per workgroup, one wave per row. Each lane reads one split's
 // metadata, then broadcasts its rescale for the coalesced weighted-O fold.
 template <bool BF, int D>
-__global__ void merge(Forward p, Buffers t)
+__device__ __forceinline__ void mergeImpl(Forward p, Buffers t)
 {
     const int64_t row = (int64_t)blockIdx.x * 4 + threadIdx.x / 32;
     const int64_t nrows = (int64_t)p.batch * p.heads * p.sq;
@@ -588,170 +588,57 @@ __global__ void merge(Forward p, Buffers t)
     }
 }
 
-template <bool BF, int D, bool Aligned, bool Masked>
-hipError_t launch(Forward p, Buffers t, hipStream_t stream)
-{
-    constexpr int W = 4;
-    const dim3 grid((p.heads / p.kvHeads * p.sq + R - 1) / R, p.batch * p.kvHeads, p.splits);
-    if(p.splits == 1)
-    {
-        segments<BF, W, true, Aligned, D, Masked><<<grid, 32 * W, 0, stream>>>(p, t);
-        return hipGetLastError();
-    }
-    segments<BF, W, false, Aligned, D, Masked><<<grid, 32 * W, 0, stream>>>(p, t);
-    if(auto status = hipGetLastError(); status != hipSuccess)
-        return status;
-    const int64_t nrows = (int64_t)p.batch * p.heads * p.sq;
-    merge<BF, D><<<(nrows + 3) / 4, 128, 0, stream>>>(p, t);
-    return hipGetLastError();
-}
-
-template <bool BF, int D>
-hipError_t launch_dense(Forward p, Buffers t, hipStream_t stream)
-{
-    if(p.left >= 0 || p.right >= 0)
-        return launch<BF, D, false, true>(p, t, stream);
-    if(p.sk % N == 0)
-        return launch<BF, D, true, false>(p, t, stream);
-    return launch<BF, D, false, false>(p, t, stream);
-}
-
-template <bool BF, int D>
-hipError_t launch_paged(const PagedForward& shape, const PagedBuffers& buffers, hipStream_t stream)
-{
-    constexpr int W = 4;
-    const Forward& p = shape.base;
-    const dim3 grid((p.heads / p.kvHeads * p.sq + R - 1) / R, p.batch * p.kvHeads, p.splits);
-    if(p.splits == 1)
-    {
-        paged_segments<BF, W, true, D><<<grid, 32 * W, 0, stream>>>(shape, buffers);
-        return hipGetLastError();
-    }
-    paged_segments<BF, W, false, D><<<grid, 32 * W, 0, stream>>>(shape, buffers);
-    if(auto status = hipGetLastError(); status != hipSuccess)
-        return status;
-    const int64_t nrows = (int64_t)p.batch * p.heads * p.sq;
-    merge<BF, D><<<(nrows + 3) / 4, 128, 0, stream>>>(p, buffers.base);
-    return hipGetLastError();
-}
-
-hipError_t resolveKernelPtr(const void* kernel)
-{
-    hipFuncAttributes attributes{};
-    return hipFuncGetAttributes(&attributes, kernel);
-}
-
-template <bool BF, int D, bool Aligned, bool Masked>
-hipError_t resolve_dense_variant(const Forward& p)
-{
-    constexpr int W = 4;
-    if(p.splits == 1)
-    {
-        return resolveKernelPtr(
-            reinterpret_cast<const void*>(segments<BF, W, true, Aligned, D, Masked>));
-    }
-    if(auto status = resolveKernelPtr(
-           reinterpret_cast<const void*>(segments<BF, W, false, Aligned, D, Masked>));
-       status != hipSuccess)
-    {
-        return status;
-    }
-    return resolveKernelPtr(reinterpret_cast<const void*>(merge<BF, D>));
-}
-
-template <bool BF, int D>
-hipError_t resolve_dense(const Forward& p)
-{
-    if(p.left >= 0 || p.right >= 0)
-        return resolve_dense_variant<BF, D, false, true>(p);
-    if(p.sk % N == 0)
-        return resolve_dense_variant<BF, D, true, false>(p);
-    return resolve_dense_variant<BF, D, false, false>(p);
-}
-
-template <bool BF, int D>
-hipError_t resolve_paged(const Forward& p)
-{
-    constexpr int W = 4;
-    if(p.splits == 1)
-    {
-        return resolveKernelPtr(reinterpret_cast<const void*>(paged_segments<BF, W, true, D>));
-    }
-    if(auto status
-       = resolveKernelPtr(reinterpret_cast<const void*>(paged_segments<BF, W, false, D>));
-       status != hipSuccess)
-    {
-        return status;
-    }
-    return resolveKernelPtr(reinterpret_cast<const void*>(merge<BF, D>));
-}
 } // namespace
-
-hipError_t resolveKernels(bool bf16, bool paged, const Forward& shape)
-{
-    switch(shape.dim)
-    {
-    case 64:
-        if(paged)
-        {
-            return bf16 ? resolve_paged<true, 64>(shape) : resolve_paged<false, 64>(shape);
-        }
-        return bf16 ? resolve_dense<true, 64>(shape) : resolve_dense<false, 64>(shape);
-    case HEAD_DIM:
-        if(paged)
-        {
-            return bf16 ? resolve_paged<true, HEAD_DIM>(shape)
-                        : resolve_paged<false, HEAD_DIM>(shape);
-        }
-        return bf16 ? resolve_dense<true, HEAD_DIM>(shape) : resolve_dense<false, HEAD_DIM>(shape);
-    case 256:
-        if(paged)
-        {
-            return bf16 ? resolve_paged<true, 256>(shape) : resolve_paged<false, 256>(shape);
-        }
-        return bf16 ? resolve_dense<true, 256>(shape) : resolve_dense<false, 256>(shape);
-    default:
-        return hipErrorInvalidValue;
-    }
-}
-
-hipError_t
-    launchForward(bool bf16, const Forward& shape, const Buffers& buffers, hipStream_t stream)
-{
-    switch(shape.dim)
-    {
-    case 64:
-        return bf16 ? launch_dense<true, 64>(shape, buffers, stream)
-                    : launch_dense<false, 64>(shape, buffers, stream);
-    case HEAD_DIM:
-        return bf16 ? launch_dense<true, HEAD_DIM>(shape, buffers, stream)
-                    : launch_dense<false, HEAD_DIM>(shape, buffers, stream);
-    case 256:
-        return bf16 ? launch_dense<true, 256>(shape, buffers, stream)
-                    : launch_dense<false, 256>(shape, buffers, stream);
-    default:
-        return hipErrorInvalidValue;
-    }
-}
-
-hipError_t launchPagedForward(bool bf16,
-                              const PagedForward& shape,
-                              const PagedBuffers& buffers,
-                              hipStream_t stream)
-{
-    switch(shape.base.dim)
-    {
-    case 64:
-        return bf16 ? launch_paged<true, 64>(shape, buffers, stream)
-                    : launch_paged<false, 64>(shape, buffers, stream);
-    case HEAD_DIM:
-        return bf16 ? launch_paged<true, HEAD_DIM>(shape, buffers, stream)
-                    : launch_paged<false, HEAD_DIM>(shape, buffers, stream);
-    case 256:
-        return bf16 ? launch_paged<true, 256>(shape, buffers, stream)
-                    : launch_paged<false, 256>(shape, buffers, stream);
-    default:
-        return hipErrorInvalidValue;
-    }
-}
 } // namespace hip_kernel_provider::gfx1250_sdpa_engine::splitkv
+
+#define HKP_DEFINE_SPLITKV_DENSE(TAG, BF, D, SINGLE, ALIGNED, MASKED)                              \
+    extern "C" __global__ __launch_bounds__(128) void hkp_splitkv_seg_##TAG(                       \
+        hip_kernel_provider::gfx1250_sdpa_engine::splitkv::Forward p,                              \
+        hip_kernel_provider::gfx1250_sdpa_engine::splitkv::Buffers t)                              \
+    {                                                                                              \
+        hip_kernel_provider::gfx1250_sdpa_engine::splitkv::segmentsImpl<BF,                        \
+                                                                        4,                         \
+                                                                        SINGLE,                    \
+                                                                        ALIGNED,                   \
+                                                                        D,                         \
+                                                                        MASKED>(p, t);             \
+    }
+
+#define HKP_DEFINE_SPLITKV_PAGED(TAG, BF, D, SINGLE)                                               \
+    extern "C" __global__ __launch_bounds__(128) void hkp_splitkv_paged_##TAG(                     \
+        hip_kernel_provider::gfx1250_sdpa_engine::splitkv::PagedForward p,                         \
+        hip_kernel_provider::gfx1250_sdpa_engine::splitkv::PagedBuffers t)                         \
+    {                                                                                              \
+        hip_kernel_provider::gfx1250_sdpa_engine::splitkv::pagedSegmentsImpl<BF, 4, SINGLE, D>(    \
+            p, t);                                                                                 \
+    }
+
+#define HKP_DEFINE_SPLITKV_MERGE(TAG, BF, D)                                                       \
+    extern "C" __global__ void hkp_splitkv_merge_##TAG(                                            \
+        hip_kernel_provider::gfx1250_sdpa_engine::splitkv::Forward p,                              \
+        hip_kernel_provider::gfx1250_sdpa_engine::splitkv::Buffers t)                              \
+    {                                                                                              \
+        hip_kernel_provider::gfx1250_sdpa_engine::splitkv::mergeImpl<BF, D>(p, t);                 \
+    }
+
+#define HKP_DEFINE_SPLITKV_FAMILY(DT, BF, D)                                                       \
+    HKP_DEFINE_SPLITKV_DENSE(DT##_##D##_s1_a0_m1, BF, D, true, false, true)                        \
+    HKP_DEFINE_SPLITKV_DENSE(DT##_##D##_s0_a0_m1, BF, D, false, false, true)                       \
+    HKP_DEFINE_SPLITKV_DENSE(DT##_##D##_s1_a1_m0, BF, D, true, true, false)                        \
+    HKP_DEFINE_SPLITKV_DENSE(DT##_##D##_s0_a1_m0, BF, D, false, true, false)                       \
+    HKP_DEFINE_SPLITKV_DENSE(DT##_##D##_s1_a0_m0, BF, D, true, false, false)                       \
+    HKP_DEFINE_SPLITKV_DENSE(DT##_##D##_s0_a0_m0, BF, D, false, false, false)                      \
+    HKP_DEFINE_SPLITKV_PAGED(DT##_##D##_s1, BF, D, true)                                           \
+    HKP_DEFINE_SPLITKV_PAGED(DT##_##D##_s0, BF, D, false)                                          \
+    HKP_DEFINE_SPLITKV_MERGE(DT##_##D, BF, D)
+
+HKP_DEFINE_SPLITKV_FAMILY(bf16, true, 64)
+HKP_DEFINE_SPLITKV_FAMILY(fp16, false, 64)
+HKP_DEFINE_SPLITKV_FAMILY(bf16, true, 128)
+HKP_DEFINE_SPLITKV_FAMILY(fp16, false, 128)
+HKP_DEFINE_SPLITKV_FAMILY(bf16, true, 256)
+HKP_DEFINE_SPLITKV_FAMILY(fp16, false, 256)
+#undef HKP_DEFINE_SPLITKV_FAMILY
+#undef HKP_DEFINE_SPLITKV_MERGE
+#undef HKP_DEFINE_SPLITKV_PAGED
+#undef HKP_DEFINE_SPLITKV_DENSE

@@ -89,6 +89,11 @@
       "type": "string"
     },
     {
+      "name": "gfx1250_long_causal_bshd",
+      "type": "int",
+      "default_value": 0
+    },
+    {
       "name": "grid",
       "type": "string"
     },

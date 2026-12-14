@@ -10,7 +10,7 @@
   "slots": [
     {
       "name": "prep",
-      "metadata": "3f9129b4-9e5a-5231-928d-08e9a5d5af42",
+      "metadata": "8ce86793-4738-5da1-a889-79c7848adad2",
       "knobs": [
         "head_dim",
         "padded",
@@ -21,7 +21,7 @@
     },
     {
       "name": "dkdv",
-      "metadata": "84865080-8e6f-54dd-a8e2-21ca623c4742",
+      "metadata": "df3383c6-3bca-5b83-8832-e5f237096398",
       "knobs": [
         "head_dim",
         "padded",
@@ -43,7 +43,7 @@
     },
     {
       "name": "dq",
-      "metadata": "e27aaefc-c024-576a-869c-499d81cabc67",
+      "metadata": "8da45ce1-8683-521f-94bb-f27dfd070750",
       "knobs": [
         "head_dim",
         "padded",

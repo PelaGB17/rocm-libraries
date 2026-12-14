@@ -116,41 +116,6 @@ TEST(TestFlydslSdpaGfx1250Graph, TargetsOnlyConcreteGfx1250)
     }
 }
 
-TEST(TestFlydslSdpaGfx1250Graph, LongPrefillPreferenceIsGeometryScoped)
-{
-    const auto prefers = [](const SdpaGraphSpec& spec) {
-        const GraphFixture graph(buildFlydslSdpaRdnaGraph(spec), devicePropertiesFor("gfx1250"));
-        return shouldPreferDenseGfx1250Prefill(graph.context());
-    };
-    SdpaGraphSpec spec;
-    spec.seqLenQ = spec.seqLenKv = 4224;
-    spec.headDim = 192;
-    spec.valueHeadDim = 128;
-    spec.stats = SdpaStats::LSE;
-    for(const auto group : {1, 4, 8})
-    {
-        spec.heads = spec.kvHeads * group;
-        spec.mask = SdpaMask::NONE;
-        EXPECT_TRUE(prefers(spec));
-        spec.mask = SdpaMask::TOP_LEFT_CAUSAL;
-        EXPECT_TRUE(prefers(spec));
-    }
-    spec.seqLenQ = spec.seqLenKv = 4225;
-    EXPECT_FALSE(prefers(spec));
-    spec.seqLenQ = spec.seqLenKv = 2048;
-    spec.dataType = DataType::HALF;
-    EXPECT_FALSE(prefers(spec));
-
-    spec = SdpaGraphSpec{};
-    spec.seqLenQ = spec.seqLenKv = 4096;
-    EXPECT_TRUE(prefers(spec));
-    spec.mask = SdpaMask::TOP_LEFT_CAUSAL;
-    EXPECT_FALSE(prefers(spec));
-    spec.mask = SdpaMask::NONE;
-    spec.seqLenQ = spec.seqLenKv = 3968;
-    EXPECT_FALSE(prefers(spec));
-}
-
 TEST(TestFlydslSdpaGfx1250Graph, WideTransportGeneralizesAcrossBatchGqaLayoutScaleAndStats)
 {
     SdpaGraphSpec spec;
@@ -171,22 +136,6 @@ TEST(TestFlydslSdpaGfx1250Graph, WideTransportGeneralizesAcrossBatchGqaLayoutSca
     candidate.metadata["q_resident"] = int64_t{1};
     candidate.metadata["wide_transport"] = int64_t{1};
     EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250, spec, candidate));
-    std::vector<DescriptorSet> sets(1);
-    auto& set = sets.front();
-    set.engine.name = "hipkernel:flydsl_sdpa_gfx1250";
-    set.packs.resize(1);
-    auto& pack = set.packs.front();
-    pack.arch = {"gfx1250"};
-    const auto prefers = [&](const auto& graphSpec) {
-        const GraphFixture graph(buildFlydslSdpaRdnaGraph(graphSpec),
-                                 devicePropertiesFor("gfx1250"));
-        return shouldPreferWideTransportGfx1250(graph.context(), sets);
-    };
-    EXPECT_FALSE(prefers(spec));
-    pack.kernels.resize(1);
-    pack.kernels.front().metadata = candidate.metadata;
-    EXPECT_TRUE(prefers(spec));
-
     // Generalized across KV tails, non-compact strides, BHSD, multi-batch,
     // different GQA ratios, absent stats, arbitrary scales, and sliding windows.
     auto generalized = spec;
@@ -201,30 +150,24 @@ TEST(TestFlydslSdpaGfx1250Graph, WideTransportGeneralizesAcrossBatchGqaLayoutSca
     generalized.leftBound = 63;
     generalized.mask = SdpaMask::BOTTOM_RIGHT_CAUSAL;
     EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250, generalized, candidate));
-    EXPECT_TRUE(prefers(generalized));
     auto strided = spec;
     strided.keySequenceStride = 1025;
     EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250, strided, candidate));
-    EXPECT_TRUE(prefers(strided));
 
     // True kernel invariants still enforced: Sq >= 512, causal, exact (D, Dv), BF16 at D=256.
     auto shortQ = spec;
     shortQ.seqLenQ = 511;
     EXPECT_FALSE(supports(FLYDSL_SDPA_GFX1250, shortQ, candidate));
     EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250, shortQ, incumbent));
-    EXPECT_FALSE(prefers(shortQ));
     auto unmasked = spec;
     unmasked.mask = SdpaMask::NONE;
     EXPECT_FALSE(supports(FLYDSL_SDPA_GFX1250, unmasked, candidate));
-    EXPECT_FALSE(prefers(unmasked));
     auto fp16Wide = spec;
     fp16Wide.dataType = DataType::HALF;
     EXPECT_FALSE(supports(FLYDSL_SDPA_GFX1250, fp16Wide, candidate));
-    EXPECT_FALSE(prefers(fp16Wide));
     auto unequalV = spec;
     unequalV.valueHeadDim = 128;
     EXPECT_FALSE(supports(FLYDSL_SDPA_GFX1250, unequalV, candidate));
-    EXPECT_FALSE(prefers(unequalV));
 }
 
 TEST(TestFlydslSdpaGfx1250Graph, MixedAndSmallWideTransportMatchTrueInvariants)
@@ -502,7 +445,8 @@ TEST(TestFlydslSdpaGfx1250Graph, PerformanceRefusalsNeverRemoveGeneralCoverage)
     used.seqLenQ = 31;
     used.seqLenKv = 37;
     setPadding(used, {12, 20}, {17, 0});
-    cases.push_back(used);
+    EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250, used, generalCandidate(used)));
+    EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250_PREFILL, used, fastCandidate(used)));
     SdpaGraphSpec bias;
     bias.withBias = true;
     bias.biasDims = {1, 1, 1, 128};
@@ -554,6 +498,45 @@ TEST(TestFlydslSdpaGfx1250Graph, PerformanceHonorsIndependentStridesAndMasksWith
     spec.keySequenceStride.reset();
     spec.outputBatchStride = std::numeric_limits<int64_t>::max();
     EXPECT_FALSE(supports(FLYDSL_SDPA_GFX1250, spec, generalCandidate(spec)));
+}
+
+TEST(TestFlydslSdpaGfx1250Graph, PrefillDeclinesPackedSingleTokenWithUnalignedOrOversizedSeqStride)
+{
+    SdpaGraphSpec spec;
+    spec.batch = 2;
+    spec.heads = 8;
+    spec.kvHeads = 2;
+    spec.headDim = 128;
+    spec.seqLenQ = 1;
+    spec.seqLenKv = 1;
+    spec.stats = SdpaStats::LSE;
+    setPacked(spec, {1, 1}, {1, 1});
+    EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250_PREFILL, spec, fastCandidate(spec)));
+
+    const auto expectPrefillDeclinesAfterGraphMatch = [](const SdpaGraphSpec& declined) {
+        const GraphFixture graph(buildFlydslSdpaRdnaGraph(declined),
+                                 devicePropertiesFor("gfx1250"));
+        const auto bound = matchesGraph(FLYDSL_SDPA_GFX1250_PREFILL, graph.context());
+        ASSERT_TRUE(bound.has_value());
+        EXPECT_FALSE(matchesKernel(
+            FLYDSL_SDPA_GFX1250_PREFILL, graph.context(), fastCandidate(declined), *bound));
+    };
+
+    auto unalignedKey = spec;
+    unalignedKey.keySequenceStride = 305;
+    expectPrefillDeclinesAfterGraphMatch(unalignedKey);
+
+    auto unalignedQuery = spec;
+    unalignedQuery.querySequenceStride = 1025;
+    expectPrefillDeclinesAfterGraphMatch(unalignedQuery);
+
+    auto oversizedKey = spec;
+    oversizedKey.keySequenceStride = (int64_t{1} << 31);
+    expectPrefillDeclinesAfterGraphMatch(oversizedKey);
+
+    auto oversizedStats = spec;
+    oversizedStats.statsSequenceStride = (int64_t{1} << 31);
+    expectPrefillDeclinesAfterGraphMatch(oversizedStats);
 }
 
 TEST(TestFlydslSdpaGfx1250Graph, StreamingD128AdmitsWindowedPackedAndBottomRightAboveSingleTile)
@@ -658,11 +641,6 @@ TEST(TestFlydslSdpaGfx1250Graph, WideSingleKvTileAdmitsUpToBlockNQueries)
 
 TEST(TestFlydslSdpaGfx1250Graph, AlignedCausalGeneralizesAcrossBatchLayoutsAndBakedScales)
 {
-    const auto prefers = [](const SdpaGraphSpec& graphSpec) {
-        const GraphFixture graph(buildFlydslSdpaRdnaGraph(graphSpec),
-                                 devicePropertiesFor("gfx1250"));
-        return shouldPreferAlignedGfx1250Prefill(graph.context());
-    };
     SdpaGraphSpec spec;
     spec.batch = 4;
     spec.heads = 32;
@@ -677,15 +655,12 @@ TEST(TestFlydslSdpaGfx1250Graph, AlignedCausalGeneralizesAcrossBatchLayoutsAndBa
     {
         spec.layout = layout;
         EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250_PREFILL, spec, kernel));
-        EXPECT_TRUE(prefers(spec));
     }
     // Kernel matches any multiple of 32; engine preference stays at Sq >= 256.
     spec.seqLenQ = spec.seqLenKv = 64;
     EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250_PREFILL, spec, kernel));
-    EXPECT_FALSE(prefers(spec));
     spec.seqLenQ = spec.seqLenKv = 2048;
     EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250_PREFILL, spec, kernel));
-    EXPECT_TRUE(prefers(spec));
 
     // True kernel invariants still enforced.
     auto odd = spec;
@@ -726,26 +701,6 @@ TEST(TestFlydslSdpaGfx1250Graph, CarryZeroRankingRequiresMatchingInstalledRow)
     spec.scale = 0.125F;
     auto candidate = fastCandidate(spec);
     candidate.metadata["carry_zero"] = int64_t{1};
-    std::vector<DescriptorSet> sets(1);
-    auto& set = sets.front();
-    set.engine.name = "hipkernel:flydsl_sdpa_gfx1250_prefill";
-    set.packs.resize(1);
-    auto& pack = set.packs.front();
-    pack.arch = {"gfx1250"};
-    const auto prefers = [&](const auto& graphSpec) {
-        const GraphFixture graph(buildFlydslSdpaRdnaGraph(graphSpec),
-                                 devicePropertiesFor("gfx1250"));
-        return shouldPreferCarryZeroGfx1250Prefill(graph.context(), sets);
-    };
-    EXPECT_FALSE(prefers(spec));
-    pack.kernels.resize(1);
-    auto& row = pack.kernels.front();
-    row.metadata = candidate.metadata;
-    row.metadata.erase("aligned_causal");
-    row.metadata["gqa_ratio"] = int64_t{1};
-    EXPECT_FALSE(prefers(spec));
-    row.metadata["gqa_ratio"] = int64_t{4};
-    EXPECT_TRUE(prefers(spec));
     EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250_PREFILL, spec, candidate));
 
     // Generalized across BHSD, absent stats, packed, arbitrary scales, and windows.
@@ -753,23 +708,19 @@ TEST(TestFlydslSdpaGfx1250Graph, CarryZeroRankingRequiresMatchingInstalledRow)
     bhsd.layout = SdpaLayout::BHSD;
     bhsd.stats = SdpaStats::NONE;
     bhsd.leftBound = 63;
-    EXPECT_TRUE(prefers(bhsd));
     EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250_PREFILL, bhsd, candidate));
     auto packed = spec;
     setPacked(packed, {16384, 512}, {16384, 512});
-    EXPECT_TRUE(prefers(packed));
     EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250_PREFILL, packed, candidate));
 
     // gqa in {1,4,8} keeps Sq < 16384 on the carry_zero=0 / M128 N64 incumbent;
     // unaligned TDM strides still decline.
     auto shorter = spec;
     shorter.seqLenQ = 16383;
-    EXPECT_FALSE(prefers(shorter));
     EXPECT_FALSE(supports(FLYDSL_SDPA_GFX1250_PREFILL, shorter, candidate));
     EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250_PREFILL, shorter, fastCandidate(shorter)));
     auto unaligned = spec;
     unaligned.keySequenceStride = 1025;
-    EXPECT_FALSE(prefers(unaligned));
     EXPECT_FALSE(supports(FLYDSL_SDPA_GFX1250_PREFILL, unaligned, candidate));
 
     // gqa=16 unblocks all BF16 D128 causal graphs (any Sq) in kernelMatches,
@@ -784,15 +735,12 @@ TEST(TestFlydslSdpaGfx1250Graph, CarryZeroRankingRequiresMatchingInstalledRow)
         spec.kvHeads = spec.heads / ratio;
         candidate = fastCandidate(spec);
         candidate.metadata["carry_zero"] = int64_t{1};
-        row.metadata = candidate.metadata;
         if(ratio == 16)
         {
-            EXPECT_TRUE(prefers(spec));
             EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250_PREFILL, spec, candidate));
             auto shortGqa16 = spec;
             shortGqa16.seqLenQ = shortGqa16.seqLenKv = 64;
             EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250_PREFILL, shortGqa16, candidate));
-            EXPECT_FALSE(prefers(shortGqa16));
             auto unmaskedGqa16 = spec;
             unmaskedGqa16.mask = SdpaMask::NONE;
             auto unmaskedCand = fastCandidate(unmaskedGqa16);
@@ -801,15 +749,11 @@ TEST(TestFlydslSdpaGfx1250Graph, CarryZeroRankingRequiresMatchingInstalledRow)
         }
         else
         {
-            EXPECT_FALSE(prefers(spec));
             EXPECT_FALSE(supports(FLYDSL_SDPA_GFX1250_PREFILL, spec, candidate));
             auto longGqa8 = spec;
             longGqa8.seqLenQ = longGqa8.seqLenKv = 16384;
-            EXPECT_TRUE(prefers(longGqa8));
             EXPECT_TRUE(supports(FLYDSL_SDPA_GFX1250_PREFILL, longGqa8, candidate));
         }
-        row.metadata["carry_zero"] = int64_t{0};
-        EXPECT_FALSE(prefers(spec));
         candidate.metadata["carry_zero"] = int64_t{0};
         EXPECT_EQ(supports(FLYDSL_SDPA_GFX1250_PREFILL, spec, candidate), ratio == 8);
     }

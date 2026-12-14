@@ -135,8 +135,8 @@ These engines report ``SUPPORTS_GRAPH_CAPTURE``. They were verified on gfx950, u
   ``hipkernel:flydsl_sdpa_bwd_decode``.
 - gfx1250 SDPA forward kernel ingestor engines: ``hipkernel:flydsl_sdpa_gfx1250`` and
   ``hipkernel:flydsl_sdpa_gfx1250_prefill``.
-- Native gfx1250 SDPA forward engine: ``hipkernel:gfx1250_sdpa_split_kv`` (optional, off by
-  default; enabled with ``HIPKERNELPROVIDER_ENABLE_GFX1250_SDPA_ALGORITHMS``).
+- Native gfx1250 SDPA engines: ``hipkernel:gfx1250_sdpa_split_kv`` and
+  ``hipkernel:gfx1250_sdpa_grouped_bwd``.
 - HIP MLops kernel ingestor engines, each with its own graph-capture lane, verified on gfx90a:
   ``hipkernel:ResampleFwd``, ``hipkernel:ResampleBwd``, ``hipkernel:LayernormFwd``,
   ``hipkernel:LayernormBwd``, ``hipkernel:RmsNormFwd``, ``hipkernel:RmsNormBwd``,
@@ -153,10 +153,6 @@ The ingestor engines declare the note with the ``supports_graph_capture`` tag in
 ``behavior_notes`` field of their engine descriptor.
 
 Engines that are not in this list are not covered by this topic.
-
-The companion optional backward engine ``hipkernel:gfx1250_sdpa_grouped_bwd`` delegates GEMM phases
-to rocBLAS (which may lazily initialize its handle and solutions on first execute), so it reports
-``EXTERNAL_LIBRARY_DEPENDENCY`` rather than ``SUPPORTS_GRAPH_CAPTURE``.
 
 What does not work in a capture
 ===============================

@@ -28,7 +28,7 @@ __device__ float waveSum(float x)
     return x;
 }
 
-__global__ __launch_bounds__(THREADS) void visibleKeyKernel(Geometry g, Buffers buffers)
+__device__ __forceinline__ void visibleKeyKernelImpl(Geometry g, Buffers buffers)
 {
     const auto batch = static_cast<int64_t>(blockIdx.x);
     const auto row = batch * g.heads;
@@ -120,7 +120,7 @@ __global__ __launch_bounds__(THREADS) void visibleKeyKernel(Geometry g, Buffers 
     }
 }
 
-__global__ __launch_bounds__(PADDED_THREADS) void paddedMhaKernel(Geometry g, Buffers buffers)
+__device__ __forceinline__ void paddedMhaKernelImpl(Geometry g, Buffers buffers)
 {
     const auto batch = static_cast<int>(blockIdx.z);
     const auto head = static_cast<int>(blockIdx.y);
@@ -228,7 +228,7 @@ __device__ void clearTail(T* out, int64_t elements)
     }
 }
 
-__global__ __launch_bounds__(THREADS) void invisibleKeysKernel(int keys, Bf16* dk, Bf16* dv)
+__device__ __forceinline__ void invisibleKeysKernelImpl(int keys, Bf16* dk, Bf16* dv)
 {
     const int64_t width = blockIdx.z == 0 ? DQK : DV_WIDTH;
     auto* out = (blockIdx.z == 0 ? dk : dv) + (static_cast<int64_t>(blockIdx.y) * keys + 1) * width;
@@ -247,46 +247,27 @@ __global__ __launch_bounds__(THREADS) void invisibleKeysKernel(int keys, Bf16* d
     }
 }
 } // namespace
-
-hipError_t resolveKernels(const Geometry& g)
-{
-    hipFuncAttributes attributes{};
-    if(g.paddedMha)
-    {
-        return hipFuncGetAttributes(&attributes, reinterpret_cast<const void*>(paddedMhaKernel));
-    }
-    const auto status
-        = hipFuncGetAttributes(&attributes, reinterpret_cast<const void*>(visibleKeyKernel));
-    return status == hipSuccess
-               ? hipFuncGetAttributes(&attributes,
-                                      reinterpret_cast<const void*>(invisibleKeysKernel))
-               : status;
-}
-
-hipError_t launch(hipStream_t stream, const Geometry& g, Buffers buffers)
-{
-    if(g.paddedMha)
-    {
-        const auto tiles = (g.keys + KEYS_PER_TILE - 1) / KEYS_PER_TILE;
-        paddedMhaKernel<<<dim3(tiles, g.heads, g.batch), PADDED_THREADS, 0, stream>>>(g, buffers);
-        return hipGetLastError();
-    }
-    if(g.keys > 1)
-    {
-        const auto elements = (g.keys - int64_t{1}) * DQK;
-        constexpr int CHUNK = THREADS * (sizeof(uint4) / sizeof(Bf16));
-        constexpr int MAX_BLOCKS_PER_BATCH = 512;
-        const auto blocks = (elements + CHUNK - 1) / CHUNK;
-        const auto gridX
-            = static_cast<unsigned>(blocks < MAX_BLOCKS_PER_BATCH ? blocks : MAX_BLOCKS_PER_BATCH);
-        invisibleKeysKernel<<<dim3(gridX, g.batch, 2), THREADS, 0, stream>>>(
-            g.keys, static_cast<Bf16*>(buffers.data[DK]), static_cast<Bf16*>(buffers.data[DV]));
-        if(const auto status = hipGetLastError(); status != hipSuccess)
-        {
-            return status;
-        }
-    }
-    visibleKeyKernel<<<g.batch, THREADS, 0, stream>>>(g, buffers);
-    return hipGetLastError();
-}
 } // namespace hip_kernel_provider::gfx1250_sdpa_engine::single_visible_backward
+
+extern "C" __global__ __launch_bounds__(256) void hkp_single_visible_key(
+    hip_kernel_provider::gfx1250_sdpa_engine::single_visible_backward::Geometry g,
+    hip_kernel_provider::gfx1250_sdpa_engine::single_visible_backward::Buffers buffers)
+{
+    hip_kernel_provider::gfx1250_sdpa_engine::single_visible_backward::visibleKeyKernelImpl(
+        g, buffers);
+}
+
+extern "C" __global__ __launch_bounds__(128) void hkp_single_visible_padded_mha(
+    hip_kernel_provider::gfx1250_sdpa_engine::single_visible_backward::Geometry g,
+    hip_kernel_provider::gfx1250_sdpa_engine::single_visible_backward::Buffers buffers)
+{
+    hip_kernel_provider::gfx1250_sdpa_engine::single_visible_backward::paddedMhaKernelImpl(
+        g, buffers);
+}
+
+extern "C" __global__ __launch_bounds__(256) void hkp_single_visible_invisible_keys(
+    int keys, uint16_t* dk, uint16_t* dv)
+{
+    hip_kernel_provider::gfx1250_sdpa_engine::single_visible_backward::invisibleKeysKernelImpl(
+        keys, reinterpret_cast<hip_bfloat16*>(dk), reinterpret_cast<hip_bfloat16*>(dv));
+}

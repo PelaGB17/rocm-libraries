@@ -441,6 +441,9 @@
           "gfx1201": [
             "linux"
           ],
+          "gfx1250": [
+            "linux"
+          ],
           "gfx90a": [
             "linux"
           ],
@@ -3006,6 +3009,9 @@
         "support": {
           "gfx1201": [
             "linux"
+          ],
+          "gfx1250": [
+            "linux"
           ]
         }
       },
@@ -3021,6 +3027,9 @@
             "windows"
           ],
           "gfx1201": [
+            "linux"
+          ],
+          "gfx1250": [
             "linux"
           ],
           "gfx942": [
@@ -3040,6 +3049,9 @@
             "linux"
           ],
           "gfx1201": [
+            "linux"
+          ],
+          "gfx1250": [
             "linux"
           ],
           "gfx90a": [
@@ -3065,6 +3077,9 @@
             "linux"
           ],
           "gfx1201": [
+            "linux"
+          ],
+          "gfx1250": [
             "linux"
           ],
           "gfx942": [

@@ -1386,13 +1386,6 @@ TEST(TestFlydslSdpaBwdSplitKernel, FloatWmmaRejectsUnqualifiedShapesAndStatsLayo
         });
         auto rowSpec = plainRow(width);
         rowSpec.dtype = "fp32";
-        std::vector<DescriptorSet> sets(1);
-        auto& set = sets.front();
-        set.engine.name = "hipkernel:flydsl_sdpa_bwd_split";
-        const GraphFixture qualified(buildSdpaBwdGraph(spec), arch);
-        const auto prefers
-            = [&] { return shouldPreferQualifiedGfx1250SplitBackward(qualified.context(), sets); };
-        EXPECT_FALSE(prefers());
         for(const auto slot : {Slot::DKDV, Slot::DQ})
         {
             auto row = makeRow(slot, rowSpec);
@@ -1421,12 +1414,6 @@ TEST(TestFlydslSdpaBwdSplitKernel, FloatWmmaRejectsUnqualifiedShapesAndStatsLayo
             EXPECT_FALSE(matches(shorter));
             EXPECT_FALSE(matches(spec.withEdit(
                 [](SdpaBwdGraph& graph) { graph.tensor("stats").strides = {8192, 1, 16, 1}; })));
-            auto& installedSlot = set.slots.emplace_back();
-            installedSlot.name = slot == Slot::DKDV ? "dkdv" : "dq";
-            auto& installed = installedSlot.packs.emplace_back();
-            installed.arch = {"gfx1250"};
-            installed.kernels.emplace_back().metadata = row.metadata;
-            EXPECT_EQ(prefers(), slot == Slot::DQ && width != 128);
         }
     }
 }

@@ -46,16 +46,9 @@
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaGfx1250LocalSchedule.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaHeadPad.hpp"
 
-#ifdef HIPDNN_GFX1250_MATERIALIZED_SDPA
-#include "engines/kernel_ingestor_engine/packs/FlydslSdpaGfx1250Materialized.hpp"
-#endif
-#ifdef HIPDNN_GFX1250_SDPA_ALGORITHMS
-#include "engines/gfx1250_sdpa_engine/GroupedBackwardLaunch.hpp"
-#endif
-
 /**
  * @file FlydslSdpaGfx1250Native.cpp
- * @brief Concrete gfx1250 forward attention, using the canonical RDNA47 ABI.
+ * @brief Concrete gfx1250 forward attention, using the canonical RDNA55 ABI.
  *
  * The broad gfx1250 WMMA/Float32 family owns its objects and compiler 0.5.0
  * artifacts. Graph binding, varlen, dropout, head padding and scalar semantics
@@ -73,52 +66,7 @@ using namespace flydsl_sdpa_rdna;
 
 std::optional<BoundTokens> flydslSdpaGfx1250GraphMatches(const MatchContext& context)
 {
-#ifdef HIPDNN_GFX1250_SDPA_ALGORITHMS
-    auto bound = flydsl_sdpa_gfx1250::graphMatches(context, true, true);
-#else
-    auto bound = flydsl_sdpa_gfx1250::graphMatches(context, true, false);
-#endif
-    if(!bound.has_value()
-       || !flydsl_sdpa_gfx1250::gfx1250PackedVarlenSupported(context,
-                                                             flydslSdpaRdnaBinding(*bound)))
-    {
-        return std::nullopt;
-    }
-    return bound;
-}
-
-struct CuSeqLenWorkspaceLayout
-{
-    size_t offsetQ = 0;
-    size_t offsetKv = 0;
-    size_t totalBytes = 0;
-};
-
-CuSeqLenWorkspaceLayout cuSeqLenWorkspaceLayout(const FlydslSdpaRdnaBinding& binding,
-                                                int64_t batch,
-                                                bool hasSeedWorkspace)
-{
-    constexpr size_t ALIGN = 256;
-    const auto alignUp = [](size_t value, size_t alignment) -> size_t {
-        return (value + alignment - 1) / alignment * alignment;
-    };
-    CuSeqLenWorkspaceLayout layout;
-    size_t offset = hasSeedWorkspace ? SEED_WORKSPACE_BYTES : 0;
-    const size_t perSideBytes = alignUp(static_cast<size_t>(batch) * sizeof(int32_t), ALIGN);
-    if(binding.queryCumulative && binding.seqLenQ != NO_SEQ_LEN)
-    {
-        offset = alignUp(offset, ALIGN);
-        layout.offsetQ = offset;
-        offset += perSideBytes;
-    }
-    if(binding.keyCumulative && binding.seqLenKv != NO_SEQ_LEN)
-    {
-        offset = alignUp(offset, ALIGN);
-        layout.offsetKv = offset;
-        offset += perSideBytes;
-    }
-    layout.totalBytes = offset;
-    return layout;
+    return flydsl_sdpa_gfx1250::graphMatches(context, true);
 }
 
 // The contract with the installed descriptor files, which restate these same strings.
@@ -199,72 +147,6 @@ std::optional<int64_t> candidateGrid(const SdpaProblem& problem, const SdpaTile&
     }
     return grid;
 }
-
-bool hasProfile(const KernelDefinition& kernel, flydsl_sdpa_local_schedule::Profile profile)
-{
-    namespace local = flydsl_sdpa_local_schedule;
-    const auto* value = local::shapeOf(kernel);
-    const auto* shape = value != nullptr ? std::get_if<std::vector<int64_t>>(value) : nullptr;
-    return shape != nullptr && shape->size() == 5 && shape->back() == static_cast<int64_t>(profile);
-}
-
-bool materializedProfile(const KernelDefinition& kernel)
-{
-    using flydsl_sdpa_local_schedule::Profile;
-    return hasProfile(kernel, Profile::FWD_FP32_MATERIALIZED_BSHD)
-           || hasProfile(kernel, Profile::FWD_FP32_MATERIALIZED_SPLIT_BSHD);
-}
-
-#ifdef HIPDNN_GFX1250_MATERIALIZED_SDPA
-std::array<int64_t, 5> materializedUids(const FlydslSdpaRdnaBinding& binding)
-{
-    return {binding.q, binding.k, binding.v, binding.o, binding.stats};
-}
-
-materialized_sdpa::Shape materializedShape(const MatchContext& context,
-                                           const FlydslSdpaRdnaBinding& binding,
-                                           const SdpaProblem& problem,
-                                           const KernelDefinition& kernel)
-{
-    materialized_sdpa::Shape shape{};
-    shape.seqQ = static_cast<int32_t>(problem.seqLenQ);
-    shape.heads = static_cast<int32_t>(problem.numHeads);
-    shape.kvHeads = static_cast<int32_t>(problem.numKvHeads);
-    shape.width = static_cast<int32_t>(problem.headDim);
-    shape.causal = binding.rightBound == 0;
-    shape.splitQueries
-        = hasProfile(kernel, flydsl_sdpa_local_schedule::Profile::FWD_FP32_MATERIALIZED_SPLIT_BSHD);
-    shape.cols = static_cast<int32_t>(shape.causal ? std::min(problem.seqLenQ, problem.seqLenKv)
-                                                   : problem.seqLenKv);
-    const auto bits = static_cast<int32_t>(binding.scale);
-    std::memcpy(&shape.scale, &bits, sizeof(shape.scale));
-    const auto uids = materializedUids(binding);
-    for(size_t i = 0; i < uids.size(); ++i)
-    {
-        const auto* strides = requireTensor(context, uids[i]).strides();
-        shape.seqStrides[i] = strides->Get(SEQ_AXIS);
-        shape.headStrides[i] = strides->Get(HEAD_AXIS);
-    }
-    return shape;
-}
-
-struct PreparedMaterialized final : PreparedDispatch
-{
-    PreparedMaterialized(IngestorKernelCode code,
-                         const materialized_sdpa::Shape& shape,
-                         int device,
-                         FlydslSdpaRdnaBinding bound,
-                         std::array<int64_t, 5> buffers)
-        : plan(std::move(code), shape, device)
-        , binding(bound)
-        , uids(buffers)
-    {
-    }
-    materialized_sdpa::Plan plan;
-    FlydslSdpaRdnaBinding binding;
-    std::array<int64_t, 5> uids;
-};
-#endif
 
 bool matchesWideTransport(const FlydslSdpaRdnaBinding& binding, const SdpaProblem& p)
 {
@@ -362,32 +244,26 @@ bool matchesDirectOdd(const MatchContext& context,
     {
         return false;
     }
-    const auto p = problemFor(requireTensor(context, binding.q), requireTensor(context, binding.k));
+    const auto& q = requireTensor(context, binding.q);
+    const auto& k = requireTensor(context, binding.k);
+    const auto& v = requireTensor(context, binding.v);
+    auto p = problemFor(q, k);
+    p.numVHeads = v.dims()->Get(HEAD_AXIS);
+    p.headDimV = v.dims()->Get(HEAD_DIM_AXIS);
     const auto width = p.headDim;
+    if(width <= 0 || width != p.headDimV || p.numKvHeads != p.numVHeads)
+    {
+        return false;
+    }
     const bool causal = binding.rightBound == 0;
     const bool bf16 = p.dataType == data_objects::DataType::BFLOAT16;
     const bool half = p.dataType == data_objects::DataType::HALF;
     const auto tile = candidateTile(kernel);
-    const bool square = p.batch == 4 && p.numHeads == 6 && p.numKvHeads == 6 && p.seqLenQ == 2048
-                        && p.seqLenKv == 2048;
-    const bool wide = width == 203 && half && !causal && p.batch == 4 && p.numHeads == 16
-                      && p.numKvHeads == 8 && p.seqLenQ == 2048 && p.seqLenKv == 579;
-    int64_t expectedHeadDimMax = 64;
-    if(wide)
-    {
-        expectedHeadDimMax = 256;
-    }
-    else if(width == 111)
-    {
-        expectedHeadDimMax = 128;
-    }
-    if(!(wide || (square && ((width == 59 && half && !causal) || (width == 111 && bf16 && causal))))
-       || !tile || tile->blockM != 32 || tile->blockN != 32 || tile->dvSplit != (wide ? 2 : 1)
-       || tile->wavesPerRowTile != (width == 59 ? 1 : 2)
-       || integerMetadata(kernel, CAUSAL_FIELD) != static_cast<int64_t>(causal)
+    const auto headDimMax = integerMetadata(kernel, HEAD_DIM_MAX_FIELD);
+    if((!bf16 && !half) || !tile || !headDimMax || width > *headDimMax || tile->blockM != 32
+       || tile->blockN != 32 || integerMetadata(kernel, CAUSAL_FIELD) != static_cast<int64_t>(causal)
        || integerMetadata(kernel, HEAD_DIM_FIELD) != GENERIC_HEAD_DIM
        || integerMetadata(kernel, HEAD_DIM_V_FIELD) != GENERIC_HEAD_DIM
-       || integerMetadata(kernel, HEAD_DIM_MAX_FIELD) != expectedHeadDimMax
        || integerMetadata(kernel, V_MASK_FIELD) != 1
        || flydsl_sdpa::stringMetadata(kernel, "dtype") != (bf16 ? "bf16" : "f16"))
     {
@@ -396,13 +272,13 @@ bool matchesDirectOdd(const MatchContext& context,
     const auto packed = [&](int64_t uid, int64_t heads, int64_t seq) {
         const auto& t = requireTensor(context, uid);
         const std::array<int64_t, 4> dims{p.batch, heads, seq, width};
-        const std::array<int64_t, 4> strides
-            = wide ? std::array<int64_t, 4>{heads * seq * width, seq * width, width, 1}
-                   : std::array<int64_t, 4>{heads * seq * width, width, heads * width, 1};
+        const std::array<int64_t, 4> bhsd{heads * seq * width, seq * width, width, 1};
+        const std::array<int64_t, 4> bshd{heads * seq * width, width, heads * width, 1};
         return t.data_type() == p.dataType && t.dims() && t.strides()
                && std::equal(t.dims()->begin(), t.dims()->end(), dims.begin(), dims.end())
-               && std::equal(
-                   t.strides()->begin(), t.strides()->end(), strides.begin(), strides.end())
+               && (std::equal(t.strides()->begin(), t.strides()->end(), bhsd.begin(), bhsd.end())
+                   || std::equal(
+                       t.strides()->begin(), t.strides()->end(), bshd.begin(), bshd.end()))
                && declaresAlignment(t, VECTOR_BYTES);
     };
     return packed(binding.q, p.numHeads, p.seqLenQ) && packed(binding.o, p.numHeads, p.seqLenQ)
@@ -429,13 +305,6 @@ bool flydslSdpaGfx1250KernelMatches(const MatchContext& context,
         return matchesDirectOdd(context, bound, kernel);
     }
     SdpaProblem problem;
-    const bool useMaterialized = materializedProfile(kernel);
-#ifndef HIPDNN_GFX1250_MATERIALIZED_SDPA
-    if(useMaterialized)
-    {
-        return false;
-    }
-#endif
     if(!familyMatches(context, bound, kernel, problem, true))
     {
         return false;
@@ -472,35 +341,23 @@ bool flydslSdpaGfx1250KernelMatches(const MatchContext& context,
         {
             return false;
         }
-        if(local::matchesShape(*shape, 2048, 2048, 256, false, local::Profile::FWD_BF16_BHSD))
+        const bool causal = binding.rightBound == 0;
+        if(local::matchesShape(*shape,
+                               problem.seqLenQ,
+                               problem.seqLenKv,
+                               problem.headDim,
+                               causal,
+                               local::Profile::FWD_BF16_BHSD))
         {
-            const auto scaleBits = static_cast<int32_t>(binding.scale);
-            float scale = 0.0F;
-            std::memcpy(&scale, &scaleBits, sizeof(scale));
-            if(binding.rightBound != UNBOUNDED || scale != 0.125F
-               || !local::matchesBhsdOperand(context, binding.q, 16, 256)
-               || !local::matchesBhsdOperand(context, binding.o, 16, 256)
-               || !local::matchesBhsdOperand(context, binding.k, 8, 256)
-               || !local::matchesBhsdOperand(context, binding.v, 8, 256)
+            if(binding.rightBound != UNBOUNDED
+               || !local::matchesBhsdOperand(context, binding.q, problem.numHeads, problem.headDim)
+               || !local::matchesBhsdOperand(context, binding.o, problem.numHeads, problem.headDim)
                || !local::matchesBhsdOperand(
-                   context, binding.stats, 16, 1, data_objects::DataType::FLOAT))
-            {
-                return false;
-            }
-        }
-        else if(local::matchesShape(
-                    *shape, 2048, 2048, 128, true, local::Profile::FWD_BF16_CAUSAL_GQA_BSHD))
-        {
-            const auto scaleBits = static_cast<int32_t>(binding.scale);
-            float scale = 0.0F;
-            std::memcpy(&scale, &scaleBits, sizeof(scale));
-            if(binding.rightBound != 0 || scale != 0.08838834764831845F
-               || !local::matchesOperand(context, binding.q, 32, 2048, 128)
-               || !local::matchesOperand(context, binding.o, 32, 2048, 128)
-               || !local::matchesOperand(context, binding.k, 8, 2048, 128)
-               || !local::matchesOperand(context, binding.v, 8, 2048, 128)
-               || !local::matchesOperand(
-                   context, binding.stats, 32, 2048, 1, data_objects::DataType::FLOAT))
+                   context, binding.k, problem.numKvHeads, problem.headDim)
+               || !local::matchesBhsdOperand(
+                   context, binding.v, problem.numKvHeads, problem.headDim)
+               || !local::matchesBhsdOperand(
+                   context, binding.stats, problem.numHeads, 1, data_objects::DataType::FLOAT))
             {
                 return false;
             }
@@ -509,105 +366,73 @@ bool flydslSdpaGfx1250KernelMatches(const MatchContext& context,
                                     problem.seqLenQ,
                                     problem.seqLenKv,
                                     problem.headDim,
-                                    binding.rightBound == 0,
+                                    causal,
+                                    local::Profile::FWD_BF16_CAUSAL_GQA_BSHD))
+        {
+            if(binding.rightBound != 0
+               || !local::matchesOperand(
+                   context, binding.q, problem.numHeads, problem.seqLenQ, problem.headDim)
+               || !local::matchesOperand(
+                   context, binding.o, problem.numHeads, problem.seqLenQ, problem.headDim)
+               || !local::matchesOperand(
+                   context, binding.k, problem.numKvHeads, problem.seqLenKv, problem.headDim)
+               || !local::matchesOperand(
+                   context, binding.v, problem.numKvHeads, problem.seqLenKv, problem.headDim)
+               || !local::matchesOperand(context,
+                                         binding.stats,
+                                         problem.numHeads,
+                                         problem.seqLenQ,
+                                         1,
+                                         data_objects::DataType::FLOAT))
+            {
+                return false;
+            }
+        }
+        else if(local::matchesShape(*shape,
+                                    problem.seqLenQ,
+                                    problem.seqLenKv,
+                                    problem.headDim,
+                                    causal,
                                     local::Profile::FWD_FP32_WIDE_BSHD)
                 || local::matchesShape(*shape,
                                        problem.seqLenQ,
                                        problem.seqLenKv,
                                        problem.headDim,
-                                       binding.rightBound == 0,
-                                       local::Profile::FWD_FP32_WIDE_QGROUP32_BSHD)
-                || local::matchesShape(*shape,
-                                       problem.seqLenQ,
-                                       problem.seqLenKv,
-                                       problem.headDim,
-                                       binding.rightBound == 0,
-                                       local::Profile::FWD_FP32_MATERIALIZED_BSHD)
-                || local::matchesShape(*shape,
-                                       problem.seqLenQ,
-                                       problem.seqLenKv,
-                                       problem.headDim,
-                                       true,
-                                       local::Profile::FWD_FP32_MATERIALIZED_SPLIT_BSHD))
+                                       causal,
+                                       local::Profile::FWD_FP32_WIDE_QGROUP32_BSHD))
         {
-            const bool plain = problem.seqLenQ == 17 && problem.seqLenKv == 97
-                               && problem.headDim == 264 && binding.rightBound == UNBOUNDED;
-            const bool causal = problem.seqLenQ == 257 && problem.seqLenKv == 1025
-                                && problem.headDim == 512 && binding.rightBound == 0;
-            const bool longKv = useMaterialized && problem.seqLenQ == 65 && problem.seqLenKv == 1024
-                                && problem.headDim == 512 && binding.rightBound == UNBOUNDED;
-            const bool causalSquare = useMaterialized && problem.seqLenQ == 513
-                                      && problem.seqLenKv == 513 && problem.headDim == 480
-                                      && binding.rightBound == 0;
-            if(hasProfile(kernel, local::Profile::FWD_FP32_MATERIALIZED_SPLIT_BSHD) && !causal
-               && !causalSquare)
-            {
-                return false;
-            }
-            const auto scaleBits = static_cast<int32_t>(binding.scale);
-            float scale = 0.0F;
-            std::memcpy(&scale, &scaleBits, sizeof(scale));
-            const int64_t heads = plain ? 4 : 8;
-            int64_t kvHeads = 2;
-            if(plain)
-            {
-                kvHeads = 1;
-            }
-            else if(causalSquare)
-            {
-                kvHeads = 8;
-            }
             constexpr auto DTYPE = data_objects::DataType::FLOAT;
-            float expectedScale = 0.044194174F;
-            if(plain)
-            {
-                expectedScale = 0.061545744F;
-            }
-            else if(causalSquare)
-            {
-                expectedScale = static_cast<float>(1.0 / std::sqrt(480.0));
-            }
-            if((!plain && !causal && !longKv && !causalSquare) || scale != expectedScale
+            if(problem.dataType != DTYPE
                || !local::matchesOperand(
-                   context, binding.q, heads, problem.seqLenQ, problem.headDim, DTYPE)
+                   context, binding.q, problem.numHeads, problem.seqLenQ, problem.headDim, DTYPE)
                || !local::matchesOperand(
-                   context, binding.o, heads, problem.seqLenQ, problem.headDim, DTYPE)
+                   context, binding.o, problem.numHeads, problem.seqLenQ, problem.headDim, DTYPE)
                || !local::matchesOperand(
-                   context, binding.k, kvHeads, problem.seqLenKv, problem.headDim, DTYPE)
+                   context, binding.k, problem.numKvHeads, problem.seqLenKv, problem.headDim, DTYPE)
                || !local::matchesOperand(
-                   context, binding.v, kvHeads, problem.seqLenKv, problem.headDim, DTYPE)
-               || !local::matchesOperand(context, binding.stats, heads, problem.seqLenQ, 1, DTYPE))
+                   context, binding.v, problem.numKvHeads, problem.seqLenKv, problem.headDim, DTYPE)
+               || !local::matchesOperand(
+                   context, binding.stats, problem.numHeads, problem.seqLenQ, 1, DTYPE))
             {
                 return false;
             }
-#ifdef HIPDNN_GFX1250_MATERIALIZED_SDPA
-            if(useMaterialized)
-            {
-                try
-                {
-                    return materialized_sdpa::workspaceBytes(
-                               materializedShape(context, binding, problem, kernel),
-                               context.deviceId)
-                           > 0;
-                }
-                catch(const hipdnn_plugin_sdk::HipdnnPluginException&)
-                {
-                    return false; // The fused candidates still serve this graph.
-                }
-            }
-#endif
         }
-        else if(!local::matchesShape(*shape,
-                                     problem.seqLenQ,
-                                     problem.seqLenKv,
-                                     problem.headDim,
-                                     binding.rightBound == 0)
-                || !local::matchesOperand(context, binding.q, 16, problem.seqLenQ, problem.headDim)
-                || !local::matchesOperand(context, binding.o, 16, problem.seqLenQ, problem.headDim)
-                || !local::matchesOperand(context, binding.k, 4, problem.seqLenKv, problem.headDim)
-                || !local::matchesOperand(context, binding.v, 4, problem.seqLenKv, problem.headDim)
+        else if(!local::matchesShape(
+                    *shape, problem.seqLenQ, problem.seqLenKv, problem.headDim, causal)
                 || !local::matchesOperand(
-                    context, binding.stats, 16, problem.seqLenQ, 1, data_objects::DataType::FLOAT))
+                    context, binding.q, problem.numHeads, problem.seqLenQ, problem.headDim)
+                || !local::matchesOperand(
+                    context, binding.o, problem.numHeads, problem.seqLenQ, problem.headDim)
+                || !local::matchesOperand(
+                    context, binding.k, problem.numKvHeads, problem.seqLenKv, problem.headDim)
+                || !local::matchesOperand(
+                    context, binding.v, problem.numKvHeads, problem.seqLenKv, problem.headDim)
+                || !local::matchesOperand(context,
+                                          binding.stats,
+                                          problem.numHeads,
+                                          problem.seqLenQ,
+                                          1,
+                                          data_objects::DataType::FLOAT))
         {
             return false;
         }
@@ -718,7 +543,8 @@ const std::vector<KernelArgument>& flydslSdpaGfx1250KernelSignature()
         s_i64,     s_i64,     s_i64,     s_i64,     s_i64,     s_i64,     s_i64,     s_i64,
         s_i64,     s_i64,     s_i64,     s_i64,     s_i64,     s_pointer, s_i64,     s_i64,
         s_i64,     s_i64,     s_i32,     s_i32,     s_pointer, s_i64,     s_pointer, s_pointer,
-        s_pointer, s_pointer, s_pointer, s_pointer, s_i64,     s_i32,     s_f32};
+        s_pointer, s_pointer, s_pointer, s_pointer, s_i64,     s_i32,     s_f32,     s_pointer,
+        s_pointer, s_pointer, s_i64,     s_i64,     s_i64,     s_i64,     s_i64};
     return s_signature;
 }
 
@@ -835,24 +661,8 @@ public:
                           const BoundTokens& bound,
                           [[maybe_unused]] const KernelDefinition& kernel) const override
     {
-#ifdef HIPDNN_GFX1250_MATERIALIZED_SDPA
-        if(materializedProfile(kernel))
-        {
-            const auto binding = flydslSdpaRdnaBinding(bound);
-            const auto problem
-                = problemFor(requireTensor(context, binding.q), requireTensor(context, binding.k));
-            return materialized_sdpa::workspaceBytes(
-                materializedShape(context, binding, problem, kernel), context.deviceId);
-        }
-#endif
         const auto binding = flydslSdpaRdnaBinding(bound);
         const bool hasSeed = philoxSources(context, binding).seedValue.has_value();
-        if((binding.queryCumulative && binding.seqLenQ != NO_SEQ_LEN)
-           || (binding.keyCumulative && binding.seqLenKv != NO_SEQ_LEN))
-        {
-            const int64_t batch = requireTensor(context, binding.q).dims()->Get(BATCH_AXIS);
-            return cuSeqLenWorkspaceLayout(binding, batch, hasSeed).totalBytes;
-        }
         return hasSeed ? SEED_WORKSPACE_BYTES : 0;
     }
 
@@ -866,23 +676,6 @@ public:
                 HIPDNN_PLUGIN_STATUS_BAD_PARAM, "flydsl_sdpa_gfx1250: incompatible candidate");
         }
         const auto binding = flydslSdpaRdnaBinding(bound);
-#ifdef HIPDNN_GFX1250_MATERIALIZED_SDPA
-        if(materializedProfile(kernel))
-        {
-            const auto problem
-                = problemFor(requireTensor(context, binding.q), requireTensor(context, binding.k));
-            const auto shape = materializedShape(context, binding, problem, kernel);
-            const compilation::KernelCompileOptions options(context.deviceProperties.gcnArchName);
-            auto code = buildIngestorKernelCode(_kernelCompiler,
-                                                _kpackLoader,
-                                                context,
-                                                kernel,
-                                                options,
-                                                materialized_sdpa::signature());
-            return std::make_unique<PreparedMaterialized>(
-                std::move(code), shape, context.deviceId, binding, materializedUids(binding));
-        }
-#endif
 
         // kernel_match declines a candidate without a usable tile, so this is defence in
         // depth: the grid and block below come from block_m, and there is no tile to
@@ -949,23 +742,15 @@ public:
                 HIPDNN_PLUGIN_STATUS_BAD_PARAM,
                 "flydsl_sdpa_gfx1250: the bound bias is not one the kernel can read");
         }
-        // Packed (THD) sequences: a batch's base is its first
-        // token's row times the batch stride, so each operand's batch stride is its sequence
-        // stride (the LSE is packed through Q's table alike, as the graph match requires).
-        std::array<OperandStrides, 5> strides{
+        // Each operand keeps its own strides; launch() passes explicit mul_* arguments
+        // (ragged_offset_multiplier when packed, strides[i].batch when dense).
+        const std::array<OperandStrides, 5> strides{
             stridesOf(q),
             stridesOf(k),
             stridesOf(v),
             stridesOf(o),
             binding.stats == NO_STATS ? OperandStrides{}
                                       : stridesOf(requireTensor(context, binding.stats))};
-        if(binding.packed())
-        {
-            for(auto& operand : strides)
-            {
-                operand.batch = operand.sequence;
-            }
-        }
 
         // The RNG dump's writer (FlydslSdpaRngDump.hpp), when the graph names a dump.
         auto dropoutMask = prepareDropoutMask(_kpackLoader,
@@ -977,20 +762,6 @@ public:
                                               problem.seqLenQ,
                                               problem.seqLenKv);
 
-#ifdef HIPDNN_GFX1250_SDPA_ALGORITHMS
-        if((binding.queryCumulative && binding.seqLenQ != NO_SEQ_LEN)
-           || (binding.keyCumulative && binding.seqLenKv != NO_SEQ_LEN))
-        {
-            if(const hipError_t status = gfx1250_sdpa_engine::resolveCuSeqLenKernel();
-               status != hipSuccess)
-            {
-                throw hipdnn_plugin_sdk::HipdnnPluginException(
-                    HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
-                    "flydsl_sdpa_gfx1250: failed to resolve cuSeqLenToLengths kernel: "
-                        + std::string(hipGetErrorString(status)));
-            }
-        }
-#endif
         return std::make_unique<PreparedFlydslSdpaGfx1250>(std::move(code),
                                                            binding,
                                                            problem,
@@ -1008,22 +779,6 @@ public:
                 uint32_t numDeviceBuffers,
                 void* workspace) const override
     {
-#ifdef HIPDNN_GFX1250_MATERIALIZED_SDPA
-        if(const auto* materialized = dynamic_cast<const PreparedMaterialized*>(&prepared))
-        {
-            flydsl_sdpa_gfx1250::validateBuffers(
-                materialized->binding, deviceBuffers, numDeviceBuffers, {});
-            std::array<void*, 5> buffers{};
-            for(size_t i = 0; i < buffers.size(); ++i)
-            {
-                buffers[i] = hipdnn_plugin_sdk::findDeviceBuffer(
-                                 materialized->uids[i], deviceBuffers, numDeviceBuffers)
-                                 .ptr;
-            }
-            materialized->plan.execute(handle.getStream(), buffers, workspace);
-            return;
-        }
-#endif
         const auto& preparedSdpa = dynamic_cast<const PreparedFlydslSdpaGfx1250&>(prepared);
         const auto& binding = preparedSdpa.binding();
         flydsl_sdpa_gfx1250::validateBuffers(
@@ -1054,56 +809,16 @@ public:
         void* seqLenQ
             = queryLengthsArgument(optionalBuffer(binding.seqLenQ, deviceBuffers, numDeviceBuffers),
                                    binding.seqLenQ,
-                                   binding.raggedOffsetQ);
+                                   binding.raggedOffsetQ,
+                                   binding.queryCumulative);
         void* seqLenKv = optionalBuffer(binding.seqLenKv, deviceBuffers, numDeviceBuffers);
-#ifdef HIPDNN_GFX1250_SDPA_ALGORITHMS
-        if((binding.queryCumulative && binding.seqLenQ != NO_SEQ_LEN)
-           || (binding.keyCumulative && binding.seqLenKv != NO_SEQ_LEN))
-        {
-            const auto wsLayout = cuSeqLenWorkspaceLayout(
-                binding, problem.batch, preparedSdpa.philox().seedValue.has_value());
-            if(workspace == nullptr)
-            {
-                throw hipdnn_plugin_sdk::HipdnnPluginException(
-                    HIPDNN_PLUGIN_STATUS_BAD_PARAM,
-                    "flydsl_sdpa_gfx1250: null workspace for cu_seq_len conversion");
-            }
-            auto* wsBytes = static_cast<uint8_t*>(workspace);
-            const auto* cuQPtr = binding.queryCumulative
-                                     ? static_cast<const int32_t*>(optionalBuffer(
-                                           binding.seqLenQ, deviceBuffers, numDeviceBuffers))
-                                     : nullptr;
-            const auto* cuKvPtr = binding.keyCumulative
-                                      ? static_cast<const int32_t*>(optionalBuffer(
-                                            binding.seqLenKv, deviceBuffers, numDeviceBuffers))
-                                      : nullptr;
-            int32_t* wsLenQ = cuQPtr != nullptr
-                                  ? reinterpret_cast<int32_t*>(wsBytes + wsLayout.offsetQ)
-                                  : nullptr;
-            int32_t* wsLenKv = cuKvPtr != nullptr
-                                   ? reinterpret_cast<int32_t*>(wsBytes + wsLayout.offsetKv)
-                                   : nullptr;
-            const hipError_t status = gfx1250_sdpa_engine::cuSeqLenToLengths(
-                handle.getStream(), cuQPtr, cuKvPtr, wsLenQ, wsLenKv, problem.batch);
-            if(status != hipSuccess)
-            {
-                throw hipdnn_plugin_sdk::HipdnnPluginException(
-                    HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
-                    "flydsl_sdpa_gfx1250: cuSeqLenToLengths launch failed");
-            }
-            if(wsLenQ != nullptr)
-            {
-                seqLenQ = wsLenQ;
-            }
-            if(wsLenKv != nullptr)
-            {
-                seqLenKv = wsLenKv;
-            }
-        }
-#endif
         // Each packed sequence's token range; null when not packed.
         void* rowOffQ = optionalBuffer(binding.raggedOffsetQ, deviceBuffers, numDeviceBuffers);
-        void* rowOffKv = optionalBuffer(binding.raggedOffsetK, deviceBuffers, numDeviceBuffers);
+        void* rowOffK = optionalBuffer(binding.raggedOffsetK, deviceBuffers, numDeviceBuffers);
+        void* rowOffV = optionalBuffer(binding.raggedOffsetV, deviceBuffers, numDeviceBuffers);
+        void* rowOffO = optionalBuffer(binding.raggedOffsetO, deviceBuffers, numDeviceBuffers);
+        void* rowOffLse
+            = optionalBuffer(binding.raggedOffsetStats, deviceBuffers, numDeviceBuffers);
         // Read by a has_dropout object only.
         const auto dropout = philoxLaunchArgs(binding,
                                               preparedSdpa.philox(),
@@ -1114,6 +829,11 @@ public:
 
         const auto& s = preparedSdpa.strides();
         const auto& b = preparedSdpa.biasStrides();
+        const int64_t mulQ = binding.packed() ? binding.mulQ : s[0].batch;
+        const int64_t mulK = binding.packed() ? binding.mulK : s[1].batch;
+        const int64_t mulV = binding.packed() ? binding.mulV : s[2].batch;
+        const int64_t mulO = binding.packed() ? binding.mulO : s[3].batch;
+        const int64_t mulLse = binding.packed() ? binding.mulStats : s[4].batch;
 
         // Changing this argument list means changing flydslSdpaGfx1250KernelSignature() with it.
         preparedSdpa.kernelForStream(handle.getStream())
@@ -1159,12 +879,20 @@ public:
                     seqLenQ,
                     seqLenKv,
                     rowOffQ,
-                    rowOffKv,
+                    rowOffK,
                     dropout.seed,
                     dropout.offset1,
                     dropout.offset2,
                     dropout.threshold,
-                    dropout.scale);
+                    dropout.scale,
+                    rowOffV,
+                    rowOffO,
+                    rowOffLse,
+                    mulQ,
+                    mulK,
+                    mulV,
+                    mulO,
+                    mulLse);
         // The keep mask the launch above applied, on its stream after it.
         if(preparedSdpa.dropoutMask().has_value())
         {

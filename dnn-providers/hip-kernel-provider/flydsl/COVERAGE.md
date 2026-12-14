@@ -2670,17 +2670,15 @@ Both members are verified on device. The split engine carries support claims for
 
 ## 10. SDPA forward on gfx1250
 
-The AOTriton-derived dense engine uses Triton 3.9.0 to generate prebuilt
-objects. The concrete gfx1250 FlyDSL payloads use the pinned FlyDSL 0.6.0
+The concrete gfx1250 FlyDSL payloads use the pinned FlyDSL 0.6.0
 distribution. They are not `gfx12-generic` payloads and are not used on
 `gfx1250-strict`.
 
 | Engine | Objects | Algorithm |
 |---|---:|---|
-| `hipkernel:aotriton_sdpa_gfx1250` | 241 | Vendored AOTriton gfx1250 Triton forward, retaining the upstream tile LUT and causal persistence |
 | `hipkernel:flydsl_sdpa_gfx1250` | 244 | gfx1250 16x16x32 BF16/FP16 WMMA, online softmax; FLOAT VALU and exact FP32 WMMA routes |
 | `hipkernel:flydsl_sdpa_gfx1250_prefill` | 76 | AITER m32x8 TDM/WMMA, eight wave32 waves per workgroup |
-| `hipkernel:flydsl_sdpa_rdna_decode` | 2 | Concrete split-KV for dense, unmasked BF16 Q1 with equal D128/D256, baked scale and no Stats |
+| `hipkernel:flydsl_sdpa_rdna_decode` | 8 | Concrete split-KV for dense BF16/FP16 Q1 at equal D64/D128/D256 (causal=0 and BF16 D128/D256 causal=1), with or without LSE stats |
 | Head-padding helper | 1 | 16-bit-unit copies, also preserving FLOAT bit patterns |
 | RNG-dump helper | 1 | Philox4x32-10 keep-mask writer |
 
@@ -2717,9 +2715,9 @@ distribution. They are not `gfx12-generic` payloads and are not used on
 Dropout objects cover widths through 256 without sinks. Packed+bias,
 dropout+sinks and the other combinations the shared FlyDSL graph matcher
 declines are not widened merely because individual features exist.
-Schema-only caller paging, cumulative SDPA attributes, FP8, ALiBi, block
-sparsity, custom dropout masks/scales, Max/Sum_exp and non-AUTO implementation
-remain declined.
+Schema-only caller paging, `cu_seq_len_*` cumulative SDPA attributes, FP8,
+ALiBi, block sparsity, custom dropout masks/scales, Max/Sum_exp and
+non-AUTO implementation remain declined.
 
 Buffer-relative K/V and FLOAT-Q offsets must fit signed 32-bit byte spans.
 The gfx1250 query-tile bias objects advance the bias base in 64-bit
@@ -2769,8 +2767,7 @@ corresponding existing forward contract. The two algorithms are separate
 engines, so selection and benchmarking compare real implementations rather
 than a hidden algorithm switch.
 
-The gfx1250 split backward FlyDSL pack, source-built FP32 backward, and
-[AOTriton-derived dense backward engine](../README.md#aotriton-gfx1250-attention)
+The gfx1250 split backward FlyDSL pack and source-built FP32 backward
 consume saved forward O and natural-log LSE on their applicable graphs.
 
 ### 10.3 Reproduction and publication
@@ -2778,11 +2775,10 @@ consume saved forward O and natural-log LSE on their applicable graphs.
 The manifests record the concrete target, compiler distribution hashes,
 source pins and observed ROCm SDK version; [REGEN.md §6](REGEN.md#6-gfx1250-forward-and-its-helpers)
 contains the FlyDSL commands. Descriptor and shard checks validate each
-shipped concrete payload and its ordered argument layouts. It uses the
-`ingestor` remote. Until this artifact set is published there, regenerate it
-or use the local DVC cache; a remote pull cannot obtain unpublished objects.
+shipped concrete payload and its ordered argument layouts. Artifacts are
+tracked via DVC on the `ingestor` remote (`dvc pull`).
 
-### 10.8 Forward/backward pairs on gfx1250
+### 10.4 Forward/backward pairs on gfx1250
 
 Forward acceptance alone is not a training support claim. A training case
 requires a backward plan for the same dtype, dimensions, head mapping, bias,

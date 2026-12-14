@@ -249,7 +249,6 @@ def test_a_new_generator_module_changes_only_the_ops_that_import_it(
                 "sdpa_cdna_decode",
                 "sdpa_dropout_mask",
                 "sdpa_gfx1250",
-                "sdpa_gfx1250_dropout_mask",
                 "sdpa_bwd_prep",
                 "sdpa_bwd_dkdv",
                 "sdpa_bwd_dq",
@@ -280,12 +279,12 @@ def test_a_new_generator_module_changes_only_the_ops_that_import_it(
         # The mask writer's own directory restamps it alone.
         (
             "kernels_src/kernels/dropout_mask/sdpa_dropout_mask.py",
-            {"sdpa_dropout_mask", "sdpa_gfx1250_dropout_mask"},
+            {"sdpa_dropout_mask"},
         ),
         # The head-dim padding copy's directory restamps it alone.
         (
             "kernels_src/kernels/head_pad/sdpa_head_pad.py",
-            {"sdpa_head_pad", "sdpa_gfx1250_head_pad"},
+            {"sdpa_head_pad"},
         ),
         (
             "kernels_src/kernels/attention_bwd_rdna/fmha_bwd_dkdv_gfx11.py",

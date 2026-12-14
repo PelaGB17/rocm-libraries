@@ -604,6 +604,15 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 InstalledFloatCatalogBoundsEachWidthIndependently
                 InstalledMlaCatalogCoversRuntimeWidthsAndRejectsOutOfTierPairs
         )
+        # Comprehensive tier by the KnobTuples suffix, as the other forward SDPA sweeps above.
+        hkp_register_census_tests(
+            TARGET hip_kernel_provider_census_tests
+            PACK_NAME product
+            ARCHES ${HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_gfx1250}
+            SUITES TestFlydslSdpaGfx1250KnobTuples
+            EXPECTED_CASES
+                EveryGraphsCandidatesHaveDistinctKnobTuples
+        )
     endif()
     if(HIPKERNELPROVIDER_FLYDSL_ACTIVE AND HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_gfx1250_prefill)
         hkp_register_census_tests(
@@ -613,6 +622,15 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
             SUITES TestFlydslSdpaGfx1250PrefillPacks
             EXPECTED_CASES
                 InstalledPerformanceCohortsHonorExactPairsRatiosAndMasks
+        )
+        # Comprehensive tier by the KnobTuples suffix, as the other forward SDPA sweeps above.
+        hkp_register_census_tests(
+            TARGET hip_kernel_provider_census_tests
+            PACK_NAME product
+            ARCHES ${HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_gfx1250_prefill}
+            SUITES TestFlydslSdpaGfx1250PrefillKnobTuples
+            EXPECTED_CASES
+                EveryGraphsCandidatesHaveDistinctKnobTuples
         )
     endif()
     if(HIPKERNELPROVIDER_FLYDSL_ACTIVE AND HIPKERNELPROVIDER_FLYDSL_ARCHS_sdpa_bwd_merged)

@@ -301,9 +301,13 @@ serialization::IngestorSavedPlan
         }
         // Use the graph-aware slot-program format when any stage cannot be represented by
         // the standalone multi-kernel launch contract (e.g. gfx1250 C2/direct/repack/
-        // variable-window/policy-mutated stages). Standard split stages stay HKMP (kind 2).
+        // variable-window/policy-mutated stages, or multi-launch stages without
+        // supportsSavingAllLaunches()). Standard split stages stay HKMP (kind 2).
         return std::any_of(slots.begin(), slots.end(), [](const auto& stage) {
-            return !stage.plan->handler().saveLaunchInputs(stage.plan->prepared()).has_value();
+            const auto& handler = stage.plan->handler();
+            return !handler.saveLaunchInputs(stage.plan->prepared()).has_value()
+                   || (!stage.plan->kernel().sources.empty()
+                       && !handler.supportsSavingAllLaunches());
         });
     }();
     if(needsGraph)

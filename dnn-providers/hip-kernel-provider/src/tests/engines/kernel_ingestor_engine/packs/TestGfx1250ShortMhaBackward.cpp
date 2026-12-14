@@ -232,12 +232,11 @@ TEST(TestGfx1250ShortMhaBackward, GroupedDeclinesReadOnlyBiasAndSinkTokens)
     const auto control = floatGroupedSpec();
     const auto base = preview(control, "gfx1250", 32, CAP);
     ASSERT_TRUE(base.has_value());
-    EXPECT_EQ(base->preferredTier, native::BackwardTier::GROUPED);
+    EXPECT_EQ(base->preferredTier, native::BackwardTier::ROW_DELTA);
 
-    // Read-only bias must decline the grouped GEMM tier and fall through to the fallback.
     const auto withReadOnlyBias = preview(withBias(control, false), "gfx1250", 32, CAP);
     ASSERT_TRUE(withReadOnlyBias.has_value());
-    EXPECT_NE(withReadOnlyBias->preferredTier, native::BackwardTier::GROUPED);
+    EXPECT_EQ(withReadOnlyBias->preferredTier, native::BackwardTier::ROW_DELTA);
 
     EXPECT_FALSE(preview(control.withEdit([](SdpaBwdGraph& g) { addSink(g, fb::DataType::FLOAT); }),
                          "gfx1250",

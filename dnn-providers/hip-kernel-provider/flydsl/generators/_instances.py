@@ -8331,8 +8331,6 @@ def _gfx1250_bwd_base_instances(kind: str) -> list[Instance]:
             for instance in tuple(instances)
             if instance.dtype in DTYPES
             and instance.knobs["head_dim"] == 256
-            and not instance.knobs["has_bias"]
-            and not instance.knobs["has_dropout"]
         )
     return instances
 
@@ -8344,14 +8342,16 @@ def _sdpa_bwd_gfx1250_instances(kind: str) -> list[Instance]:
     instances = _gfx1250_bwd_base_instances(kind)
     # The corpus has plain/causal widths above 384. Use the 256 schedule
     # at a 512 capacity; the generator checks actual LDS and launch geometry.
+    priority_512 = PRIORITY_SPECIALIZED + 1 + 2 * ((256 - 512) // 16)
     instances.extend(
         replace(
             instance,
+            priority=priority_512,
             knobs={
                 **instance.knobs,
                 "head_dim": 512,
                 "head_dim_v": 512,
-                "floor": "384",
+                "floor": "256" if instance.dtype == "fp32" else "384",
             },
         )
         for instance in tuple(instances)
@@ -9952,25 +9952,6 @@ def sdpa_gfx1250_prefill_instances(arch: str) -> list[Instance]:
     return instances
 
 
-def sdpa_gfx1250_head_pad_instances(arch: str) -> list[Instance]:
-    return (
-        [replace(row, op="sdpa_gfx1250_head_pad") for row in sdpa_head_pad_instances()]
-        if arch == "gfx1250"
-        else []
-    )
-
-
-def sdpa_gfx1250_dropout_mask_instances(arch: str) -> list[Instance]:
-    return (
-        [
-            replace(row, op="sdpa_gfx1250_dropout_mask")
-            for row in sdpa_dropout_mask_instances()
-        ]
-        if arch == "gfx1250"
-        else []
-    )
-
-
 def sdpa_bwd_decode_instances(arch: str) -> list[Instance]:
     if arch != "gfx1250":
         return []
@@ -10066,8 +10047,6 @@ OPS = {
     "sdpa_head_pad": sdpa_head_pad_instances,
     "sdpa_gfx1250": sdpa_gfx1250_instances,
     "sdpa_gfx1250_prefill": sdpa_gfx1250_prefill_instances,
-    "sdpa_gfx1250_head_pad": sdpa_gfx1250_head_pad_instances,
-    "sdpa_gfx1250_dropout_mask": sdpa_gfx1250_dropout_mask_instances,
     "sdpa_bwd_prep": sdpa_bwd_prep_instances,
     "sdpa_bwd_dkdv": sdpa_bwd_dkdv_instances,
     "sdpa_bwd_dq": sdpa_bwd_dq_instances,
@@ -10087,8 +10066,6 @@ _PER_TARGET_OPS = (
         "sdpa_rdna",
         "sdpa_gfx1250",
         "sdpa_gfx1250_prefill",
-        "sdpa_gfx1250_head_pad",
-        "sdpa_gfx1250_dropout_mask",
         "sdpa_bwd_decode",
     }
     | {f"sdpa_bwd_{kind}" for kind in SDPA_BWD_KINDS}

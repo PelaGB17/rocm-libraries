@@ -1,13 +1,13 @@
 # Copyright © Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 # Compute source: ROCm/aiter @ 88f8a553860199ee1194e6d92a5fb547417ab861
-# Local implementation: raw-pointer fast50 AOT entry and launcher for hipDNN.
+# Local implementation: raw-pointer AIW58 AOT entry and launcher for hipDNN.
 
 """gfx1250 TDM/WMMA prefill builder, isolated from the framework launch wrappers.
 
-``build_prefill`` returns an explicit ``@flyc.jit`` launcher: its first 50
-arguments are the AIW native ABI (Pointers, i32, i64, f32), followed by a
-caller-supplied ``fx.Stream``. The matching device entry has only those 50
+``build_prefill`` returns an explicit ``@flyc.jit`` launcher: its first 58
+arguments are the AIW58 native ABI (Pointers, i32, i64, f32), followed by a
+caller-supplied ``fx.Stream``. The matching device entry has only those 58
 arguments, not tensor descriptors. The builder requires the concrete gfx1250
 target; ``flyc.compile(..., compile_only=True)`` needs no GPU tensors.
 
@@ -15,12 +15,13 @@ The grid is (ceil(max_seqlen_q*gqa_ratio/block_m), num_head_k, batch), with
 block_m=128*num_q_tiles_per_wave, block=(256,1,1), and reverse Q-tile order.
 ``num_seqlens`` is the batch count for dense as well as variable-length calls.
 
-Varlen side bytes: 0 dense; 0x0b cumulative stacked compact (q0/k0 are
-B+1 cumulative offsets); 0x04 padded lengths (q0/k0 are B lengths). Bit17
-selects bottom-right alignment; otherwise bounds are top-left. Only these
-length/position modes are supported. Compact Q implies compact LSE token
-positions (batch stride ignored). Padding rows are untouched, so a consumer
-wanting zero-filled padding must supply its existing fill implementation.
+Varlen side bytes follow the AIW58 VarlenBits encoding: 0x00 dense; 0x02
+cumulative padded lengths; 0x04 individual padded lengths; 0x0B compact ragged;
+0x13 strided cumulative ragged; 0x15 seqused packed ragged. Bit 17 selects
+bottom-right alignment; otherwise bounds are top-left. Compact/ragged operands
+rebase via independent ``seqinfo_*`` tables and ``*_off_mul`` multipliers.
+Padding rows are untouched, so a consumer wanting zero-filled padding must
+supply its existing fill implementation.
 
 ``masked`` compiles both bounds. Each runtime bound is -1 (unbounded) or
 nonnegative inclusive distance; unlike AIW there are no causal sentinels.
@@ -48,6 +49,9 @@ import functools
 
 import flydsl.compiler as flyc
 import flydsl.expr as fx
+from flydsl._mlir import ir
+from flydsl._mlir.dialects import scf as _scf
+from flydsl.expr.typing import T
 from flydsl.expr import gpu
 from flydsl.runtime.device import get_rocm_arch
 
@@ -71,6 +75,97 @@ def _typed_pointer(
         alignment=alignment,
     )
     return fx.inttoptr(pointer_type, rebased)
+
+
+def _cond_load_i32(cond, ptr, index):
+    """Load ``ptr[index]`` as i32 when ``cond`` holds, else 0."""
+    if_op = _scf.IfOp(fx.as_ir_value(cond), results_=[T.i32], has_else=True)
+    with ir.InsertionPoint(if_op.then_block):
+        val = fx.Int32(
+            fx.ptr_load(_typed_pointer(ptr, fx.Int32, alignment=4) + fx.Int64(index))
+        )
+        _scf.YieldOp([fx.as_ir_value(val)])
+    with ir.InsertionPoint(if_op.else_block):
+        _scf.YieldOp([fx.as_ir_value(fx.Int32(0))])
+    return fx.Int32(if_op.results[0])
+
+
+def _clamp_i32(value, high):
+    """``value`` clamped to [0, ``high``]."""
+    zero = fx.Int32(0)
+    value = fx.Int32((value < zero).select(zero, value))
+    return fx.Int32((value > fx.Int32(high)).select(fx.Int32(high), value))
+
+
+def _decode_varlen_side(
+    varlen_bits, bits_shift, max_seqlen, s0, s1, batch, off_mul, stride_seq
+):
+    """Decode one side of AIW VarlenBits into ``(seqlen, row_off, batch_out)``.
+
+    Supports dense (0x00), cumulative padded (0x02), individual padded (0x04),
+    compact ragged (0x0B), strided cumulative ragged (0x13), and seqused packed
+    ragged (0x15). Empty sequences redirect ``row_off`` to 0.
+    """
+    bits = fx.Int32(varlen_bits) >> fx.Int32(bits_shift)
+    stacked = (bits & fx.Int32(1)) != fx.Int32(0)
+    lenmode = (bits >> fx.Int32(1)) & fx.Int32(3)
+    posmode = (bits >> fx.Int32(3)) & fx.Int32(3)
+
+    cumulative = lenmode == fx.Int32(1)
+    individual = lenmode == fx.Int32(2)
+    reuse = posmode == fx.Int32(1)
+    array = posmode == fx.Int32(2)
+    zero = fx.Int32(0)
+
+    cur = _cond_load_i32(lenmode != zero, s0, batch)
+    nxt = _cond_load_i32(cumulative, s0, batch + fx.Int32(1))
+    pos = _cond_load_i32(array, s1, batch)
+
+    # For CUMULATIVE+REUSE (0x0B), RowOff is in `off_mul` units; convert to tokens
+    # before clamping, with an `off_mul == stride_seq` fast path to skip 64-bit division.
+    scale_if = _scf.IfOp(
+        fx.as_ir_value(cumulative & reuse), results_=[T.i32], has_else=True
+    )
+    with ir.InsertionPoint(scale_if.then_block):
+        diff = nxt - cur
+        fast_if = _scf.IfOp(
+            fx.as_ir_value(fx.Int64(off_mul) == fx.Int64(stride_seq)),
+            results_=[T.i32],
+            has_else=True,
+        )
+        with ir.InsertionPoint(fast_if.then_block):
+            _scf.YieldOp([fx.as_ir_value(diff)])
+        with ir.InsertionPoint(fast_if.else_block):
+            scaled = (fx.Int64(diff) * fx.Int64(off_mul)) // fx.Int64(stride_seq)
+            zero64 = fx.Int64(0)
+            max64 = fx.Int64(max_seqlen)
+            low64 = fx.Int64((scaled > zero64).select(scaled, zero64))
+            clamped64 = fx.Int64((low64 < max64).select(low64, max64))
+            _scf.YieldOp([fx.as_ir_value(fx.Int32(clamped64))])
+        _scf.YieldOp([fast_if.results[0]])
+    with ir.InsertionPoint(scale_if.else_block):
+        _scf.YieldOp([fx.as_ir_value(nxt - cur)])
+    cum_len = _clamp_i32(fx.Int32(scale_if.results[0]), max_seqlen)
+    cur_len = _clamp_i32(cur, max_seqlen)
+
+    seqlen = fx.Int32(
+        cumulative.select(
+            cum_len,
+            individual.select(cur_len, fx.Int32(max_seqlen)),
+        )
+    )
+    row_off = fx.Int32(
+        array.select(
+            pos,
+            reuse.select(
+                cur,
+                stacked.select(batch * fx.Int32(max_seqlen), zero),
+            ),
+        )
+    )
+    row_off = fx.Int32((seqlen > zero).select(row_off, zero))
+    batch_out = fx.Int64(stacked.select(zero, batch))
+    return seqlen, row_off, batch_out
 
 
 @functools.cache
@@ -186,62 +281,77 @@ def build_prefill(
         lse_stride_b: fx.Int64,
         lse_stride_h: fx.Int64,
         lse_stride_s: fx.Int64,
+        seqinfo_v1: fx.Pointer,
+        seqinfo_o1: fx.Pointer,
+        seqinfo_lse: fx.Pointer,
+        q_off_mul: fx.Int64,
+        k_off_mul: fx.Int64,
+        v_off_mul: fx.Int64,
+        o_off_mul: fx.Int64,
+        lse_off_mul: fx.Int64,
     ):
         batch = fx.Int32(gpu.block_id("z"))
         # Both specializations are dense; neither reads a varlen pointer.
         q_start = fx.Int32(0)
-        kv_start = fx.Int32(0)
+        k_start = fx.Int32(0)
+        v_start = fx.Int32(0)
+        o_start = fx.Int32(0)
+        lse_start = fx.Int32(0)
         q_len = max_seqlen_q
         kv_len = max_seqlen_k
         q_batch = fx.Int64(batch)
         k_batch = fx.Int64(batch)
         if not (aligned_causal or single_kv_tile):
-            q_side = varlen_bits & fx.Int32(0xFF)
-            k_side = (varlen_bits >> fx.Int32(8)) & fx.Int32(0xFF)
-            if q_side == fx.Int32(0x0B):
-                q_start, q_end = core._load_seqlen_pair(
-                    _typed_pointer(seqinfo_q0, fx.Int32, alignment=4), batch
-                )
-                q_len = q_end - q_start
-            elif q_side == fx.Int32(0x04):
-                q_len = fx.Int32(
-                    fx.ptr_load(
-                        _typed_pointer(seqinfo_q0, fx.Int32, alignment=4)
-                        + fx.Int64(batch)
-                    )
-                )
-            if k_side == fx.Int32(0x0B):
-                kv_start, kv_end = core._load_seqlen_pair(
-                    _typed_pointer(seqinfo_k0, fx.Int32, alignment=4), batch
-                )
-                kv_len = kv_end - kv_start
-            elif k_side == fx.Int32(0x04):
-                kv_len = fx.Int32(
-                    fx.ptr_load(
-                        _typed_pointer(seqinfo_k0, fx.Int32, alignment=4)
-                        + fx.Int64(batch)
-                    )
-                )
-            q_packed = q_side == fx.Int32(0x0B)
-            k_packed = k_side == fx.Int32(0x0B)
-            q_batch = q_packed.select(fx.Int64(0), q_batch)
-            k_batch = k_packed.select(fx.Int64(0), k_batch)
+            q_len, q_start, q_batch = _decode_varlen_side(
+                varlen_bits,
+                0,
+                max_seqlen_q,
+                seqinfo_q0,
+                seqinfo_q1,
+                batch,
+                q_off_mul,
+                stride_q_seq,
+            )
+            kv_len, k_start, k_batch = _decode_varlen_side(
+                varlen_bits,
+                8,
+                max_seqlen_k,
+                seqinfo_k0,
+                seqinfo_k1,
+                batch,
+                k_off_mul,
+                stride_k_seq,
+            )
+            q_stacked = (fx.Int32(varlen_bits) & fx.Int32(1)) != fx.Int32(0)
+            k_stacked = (
+                (fx.Int32(varlen_bits) >> fx.Int32(8)) & fx.Int32(1)
+            ) != fx.Int32(0)
+            v_start = _cond_load_i32(k_stacked, seqinfo_v1, batch)
+            o_start = _cond_load_i32(q_stacked, seqinfo_o1, batch)
+            lse_stacked = q_stacked & (
+                fx.Int64(fx.ptrtoint(seqinfo_lse)) != fx.Int64(0)
+            )
+            lse_start = _cond_load_i32(lse_stacked, seqinfo_lse, batch)
+            zero = fx.Int32(0)
+            v_start = fx.Int32((kv_len > zero).select(v_start, zero))
+            o_start = fx.Int32((q_len > zero).select(o_start, zero))
+            lse_start = fx.Int32((q_len > zero).select(lse_start, zero))
         ptr_q = _typed_pointer(
-            Q, elem_type, q_batch * stride_q_batch + fx.Int64(q_start) * stride_q_seq
+            Q, elem_type, q_batch * stride_q_batch + fx.Int64(q_start) * q_off_mul
         )
         ptr_k = _typed_pointer(
-            K, elem_type, k_batch * stride_k_batch + fx.Int64(kv_start) * stride_k_seq
+            K, elem_type, k_batch * stride_k_batch + fx.Int64(k_start) * k_off_mul
         )
         ptr_v = _typed_pointer(
-            V, elem_type, k_batch * stride_v_batch + fx.Int64(kv_start) * stride_v_seq
+            V, elem_type, k_batch * stride_v_batch + fx.Int64(v_start) * v_off_mul
         )
         ptr_o = _typed_pointer(
-            O, elem_type, q_batch * stride_o_batch + fx.Int64(q_start) * stride_o_seq
+            O, elem_type, q_batch * stride_o_batch + fx.Int64(o_start) * o_off_mul
         )
         ptr_lse = _typed_pointer(
             LSE,
             fx.Float32,
-            q_batch * lse_stride_b + fx.Int64(q_start) * lse_stride_s,
+            q_batch * lse_stride_b + fx.Int64(lse_start) * lse_off_mul,
             alignment=4,
             nullable=True,
         )
@@ -439,6 +549,14 @@ def build_prefill(
         lse_stride_b: fx.Int64,
         lse_stride_h: fx.Int64,
         lse_stride_s: fx.Int64,
+        seqinfo_v1: fx.Pointer,
+        seqinfo_o1: fx.Pointer,
+        seqinfo_lse: fx.Pointer,
+        q_off_mul: fx.Int64,
+        k_off_mul: fx.Int64,
+        v_off_mul: fx.Int64,
+        o_off_mul: fx.Int64,
+        lse_off_mul: fx.Int64,
         stream: fx.Stream,
     ):
         entry = kn_sdpa_gfx1250_prefill(
@@ -492,6 +610,14 @@ def build_prefill(
             lse_stride_b,
             lse_stride_h,
             lse_stride_s,
+            seqinfo_v1,
+            seqinfo_o1,
+            seqinfo_lse,
+            q_off_mul,
+            k_off_mul,
+            v_off_mul,
+            o_off_mul,
+            lse_off_mul,
         )
         grid_x = fx.Index(
             fx.ceildiv(

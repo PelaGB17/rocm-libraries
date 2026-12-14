@@ -3,7 +3,7 @@
 
 """Compile the broad gfx1250 SDPA forward family offline with FlyDSL.
 
-The canonical RDNA47 ABI and runtime paired-head tiers are retained. Objects are
+The canonical RDNA55 ABI and runtime paired-head tiers are retained. Objects are
 compiled offline from attention_gfx1250, never relabelled gfx12 objects.
 The 512-capacity FLOAT pair tier serves dense bias-free, dropout-free forward
 attention (with or without a causal mask); the two runtime widths are separate.
@@ -76,15 +76,23 @@ _SEMANTIC_ARG_NAMES = (
     "SEQLEN_Q",
     "SEQLEN_KV",
     "ROW_OFF_Q",
-    "ROW_OFF_KV",
+    "ROW_OFF_K",
     "DROPOUT_SEED",
     "DROPOUT_OFFSET1",
     "dropout_offset2",
     "idropout_p",
     "dropout_scale",
+    "ROW_OFF_V",
+    "ROW_OFF_O",
+    "ROW_OFF_LSE",
+    "mul_q",
+    "mul_k",
+    "mul_v",
+    "mul_o",
+    "mul_lse",
 )
 
-_KERNARG_SEGMENT_SIZE = 328
+_KERNARG_SEGMENT_SIZE = 392
 _EXPECTED_SIGNATURE = (
     *(("global_buffer", 8, 8 * i) for i in range(5)),
     *(("by_value", 4, 40 + 4 * i) for i in range(9)),
@@ -99,6 +107,8 @@ _EXPECTED_SIGNATURE = (
     ("by_value", 8, 312),
     ("by_value", 4, 320),
     ("by_value", 4, 324),
+    *(("global_buffer", 8, 328 + 8 * i) for i in range(3)),
+    *(("by_value", 8, 352 + 8 * i) for i in range(5)),
 )
 
 # Launch geometry the native dispatch handler reproduces: one workgroup per
@@ -229,6 +239,7 @@ def _build_one(kernel_module, instance: Instance) -> tuple[bytes, dict]:
     # dropout seed and offset pointers, offset2, threshold and scale (kernel
     # modification 26).
     args += [null] * 6 + [0, 0, 1.0]
+    args += [null] * 3 + [1] * 5
     args.append(fx.Stream(None))
     options = launch.compile_hints["llvm_options"]
     with CompilationContext.compile_hints({"llvm_options": options}):

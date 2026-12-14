@@ -48,8 +48,9 @@
  *  - Split: SPLIT_MATCH_OPTIONS (MatchOptions' acceptFloat, acceptF32Bias, acceptValueHeads), so
  *    fp32, an f32 bias beside a 16-bit Q and Hv != Hk at D 64 and 128 are served within the bands
  *    the shipped rows cover (flydslSdpaBwdSplitGraphMatches, parityBandsOf); kernel_match
- *    flydslSdpaBwdSplitKernelMatches. gfx950, gfx942, gfx90a, gfx11-generic (run on gfx1100) and
- *    gfx12-generic (run on gfx1201); gfx942 and gfx90a fp32 reuse the gfx950 fp32 kernels.
+ *    flydslSdpaBwdSplitKernelMatches. gfx950, gfx942, gfx90a, gfx11-generic (run on gfx1100),
+ *    gfx12-generic (run on gfx1201) and gfx1250; gfx942 and gfx90a fp32 reuse the gfx950 fp32
+ *    kernels.
  *  - Every graph: bias with a causal mask or padding_mask declines, dBias strides are multiples
  *    of 8 elements, and dBias with a row-broadcast bias declines -- a row-broadcast bias with no
  *    dBias is served and rowed below (checkBias); padding_mask needs both lengths (checkVarlen);
@@ -782,9 +783,10 @@ std::vector<DeterminismRow> flydslBackwardRows()
 #ifdef HKP_DETERMINISM_FLYDSL_BWD_SPLIT
     {
         constexpr const char* SPLIT = "hipkernel:flydsl_sdpa_bwd_split";
-        const std::vector<std::string> all = {"gfx950", "gfx942", "gfx90a", "gfx1100", "gfx1201"};
-        // Head size 512 ships for the CDNA targets and gfx12-generic (gfx11-generic stops at 256).
-        const std::vector<std::string> hd512 = {"gfx950", "gfx942", "gfx90a", "gfx1201"};
+        const std::vector<std::string> all
+            = {"gfx950", "gfx942", "gfx90a", "gfx1100", "gfx1201", "gfx1250"};
+        // Head size 512 ships for the CDNA targets, gfx12-generic and gfx1250 (gfx11-generic stops at 256).
+        const std::vector<std::string> hd512 = {"gfx950", "gfx942", "gfx90a", "gfx1201", "gfx1250"};
         const std::vector<std::string> gfx950 = {"gfx950"};
 
         // Plain: prep, dkdv and dq per dtype, causal and not, and the GQA group fold.

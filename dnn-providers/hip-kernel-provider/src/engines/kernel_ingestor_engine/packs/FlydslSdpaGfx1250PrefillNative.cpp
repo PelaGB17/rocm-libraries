@@ -43,7 +43,12 @@ constexpr std::string_view DISPATCH_SYMBOL = "hipkernel.flydsl_sdpa_gfx1250_pref
 // gfx1250 hipDeviceProp_t::maxGridSize[1]/[2] is 65535 (gridDimZ=65536 runs zero workgroups).
 constexpr int64_t GRID_YZ_LIMIT = 65535;
 constexpr int64_t BLOCK_THREADS = 256;
-constexpr int32_t COMPACT_VARLEN_BITS = 0x0B0B;
+constexpr int32_t VARLEN_DENSE_SIDE = 0x00;
+constexpr int32_t VARLEN_PADDED_SIDE = 0x02;
+constexpr int32_t VARLEN_SEQUSED_CACHE_SIDE = 0x04;
+constexpr int32_t VARLEN_COMPACT_SIDE = 0x0B;
+constexpr int32_t VARLEN_STRIDED_SIDE = 0x13;
+constexpr int32_t VARLEN_SEQUSED_PACKED_SIDE = 0x15;
 constexpr int32_t BOTTOM_RIGHT_BIT = 1 << 17;
 constexpr int64_t ALIGNED_CAUSAL_QUERY_TILE = 32;
 constexpr int64_t ALIGNED_CAUSAL_PREFER_MIN_SEQUENCE = 256;
@@ -65,7 +70,7 @@ std::optional<BoundTokens> graphMatches(const MatchContext& context)
         return std::nullopt;
     }
     const auto binding = flydslSdpaRdnaBinding(*bound);
-    if(!flydsl_sdpa_gfx1250::gfx1250PackedVarlenSupported(context, binding) || binding.padded()
+    if((binding.padded() && !binding.packed())
        || binding.bias != NO_BIAS || binding.dropsOut() || binding.rngDump != NO_RNG_DUMP
        || (binding.sink != NO_SINK && !binding.sinkFloat))
     {
@@ -102,8 +107,12 @@ bool sequenceSpanFits(const data_objects::TensorAttributes& tensor,
 {
     for(const auto axis : {BATCH_AXIS, HEAD_AXIS, SEQ_AXIS})
     {
-        if((axis != BATCH_AXIS || !packed) && tensor.dims()->Get(axis) > 1
-           && tensor.strides()->Get(axis) > INT32_LIMIT)
+        if(packed && axis == BATCH_AXIS)
+        {
+            continue;
+        }
+        const bool stepped = tensor.dims()->Get(axis) > 1 || (packed && axis == SEQ_AXIS);
+        if(stepped && tensor.strides()->Get(axis) > INT32_LIMIT)
         {
             return false;
         }
@@ -189,8 +198,13 @@ bool prefillTensorsFit(const MatchContext& context,
     {
         for(const auto axis : {BATCH_AXIS, HEAD_AXIS, SEQ_AXIS})
         {
-            if((axis != BATCH_AXIS || !binding.packed()) && tensor->dims()->Get(axis) > 1
-               && tensor->strides()->Get(axis) % 8 != 0)
+            if(binding.packed() && axis == BATCH_AXIS)
+            {
+                continue;
+            }
+            const bool stepped
+                = tensor->dims()->Get(axis) > 1 || (binding.packed() && axis == SEQ_AXIS);
+            if(stepped && tensor->strides()->Get(axis) % 8 != 0)
             {
                 return false;
             }
@@ -199,6 +213,12 @@ bool prefillTensorsFit(const MatchContext& context,
         {
             return false;
         }
+    }
+    if(binding.packed()
+       && (binding.mulQ % 8 != 0 || binding.mulK % 8 != 0 || binding.mulV % 8 != 0
+           || binding.mulO % 8 != 0))
+    {
+        return false;
     }
     return statsSpanFits(context, binding);
 }
@@ -209,7 +229,8 @@ bool prefillTensorsFit(const MatchContext& context,
 // so shorter sequences retain the carry_zero=0 / M128 N64 incumbent.
 bool matchesCarryZeroGraph(const MatchContext& context, const FlydslSdpaRdnaBinding& binding)
 {
-    if(binding.padded() || binding.bias != NO_BIAS || binding.sink != NO_SINK || binding.dropsOut()
+    if((binding.padded() && !binding.packed()) || binding.bias != NO_BIAS || binding.sink != NO_SINK
+       || binding.dropsOut()
        || binding.rngDump != NO_RNG_DUMP)
     {
         return false;
@@ -266,7 +287,7 @@ bool kernelMatches(const MatchContext& context,
         return false;
     }
     const auto binding = flydslSdpaRdnaBinding(bound);
-    if(binding.padded() || binding.bias != NO_BIAS || binding.dropsOut()
+    if((binding.padded() && !binding.packed()) || binding.bias != NO_BIAS || binding.dropsOut()
        || binding.rngDump != NO_RNG_DUMP || (binding.sink != NO_SINK && !binding.sinkFloat))
     {
         return false;
@@ -360,7 +381,7 @@ double score(const MatchContext& /*context*/,
     return static_cast<double>(kernel.priority);
 }
 
-// The exact AIW-compatible 50-slot ABI; the gfx1250 algorithm has its own
+// The exact AIW-compatible 58-slot ABI; the gfx1250 algorithm has its own
 // grid/mask/varlen semantics, not AIW's sentinel or query-head grid.
 const std::vector<KernelArgument>& signature()
 {
@@ -376,9 +397,81 @@ const std::vector<KernelArgument>& signature()
         arguments.push_back(f32);
         arguments.insert(arguments.end(), 15, i64);
         arguments.insert(arguments.end(), {pointer, i64, i64, i32, i64, i64, i64});
+        arguments.insert(arguments.end(), 3, pointer);
+        arguments.insert(arguments.end(), 5, i64);
         return arguments;
     }();
     return s_signature;
+}
+
+struct PrefillVarlenArgs
+{
+    void* seqinfoQ0 = nullptr;
+    void* seqinfoQ1 = nullptr;
+    void* seqinfoK0 = nullptr;
+    void* seqinfoK1 = nullptr;
+    void* seqinfoV1 = nullptr;
+    void* seqinfoO1 = nullptr;
+    void* seqinfoLse = nullptr;
+    int32_t bits = 0;
+    int32_t numSeqlens = 0;
+    int32_t maxSeqlenQ = 0;
+    int32_t maxSeqlenK = 0;
+};
+
+PrefillVarlenArgs prefillVarlenArgs(const FlydslSdpaRdnaBinding& binding,
+                                    const SdpaProblem& problem,
+                                    const hipdnnPluginDeviceBuffer_t* deviceBuffers,
+                                    uint32_t numDeviceBuffers)
+{
+    PrefillVarlenArgs args;
+    args.maxSeqlenQ = static_cast<int32_t>(problem.seqLenQ);
+    args.maxSeqlenK = static_cast<int32_t>(problem.seqLenKv);
+    int32_t qSide = VARLEN_DENSE_SIDE;
+    int32_t kSide = VARLEN_DENSE_SIDE;
+    if(binding.packed())
+    {
+        if(!binding.padded()
+           || queryLengthsFromOffsets(
+               binding.seqLenQ, binding.raggedOffsetQ, binding.queryCumulative))
+        {
+            qSide = VARLEN_COMPACT_SIDE;
+            args.seqinfoQ0 = optionalBuffer(binding.raggedOffsetQ, deviceBuffers, numDeviceBuffers);
+        }
+        else
+        {
+            qSide = binding.queryCumulative ? VARLEN_STRIDED_SIDE : VARLEN_SEQUSED_PACKED_SIDE;
+            args.seqinfoQ0 = optionalBuffer(binding.seqLenQ, deviceBuffers, numDeviceBuffers);
+            args.seqinfoQ1 = optionalBuffer(binding.raggedOffsetQ, deviceBuffers, numDeviceBuffers);
+        }
+        args.seqinfoO1 = optionalBuffer(binding.raggedOffsetO, deviceBuffers, numDeviceBuffers);
+        args.seqinfoLse
+            = optionalBuffer(binding.raggedOffsetStats, deviceBuffers, numDeviceBuffers);
+
+        if(!binding.padded())
+        {
+            kSide = VARLEN_COMPACT_SIDE;
+            args.seqinfoK0 = optionalBuffer(binding.raggedOffsetK, deviceBuffers, numDeviceBuffers);
+        }
+        else
+        {
+            kSide = binding.keyCumulative ? VARLEN_STRIDED_SIDE : VARLEN_SEQUSED_PACKED_SIDE;
+            args.seqinfoK0 = optionalBuffer(binding.seqLenKv, deviceBuffers, numDeviceBuffers);
+            args.seqinfoK1 = optionalBuffer(binding.raggedOffsetK, deviceBuffers, numDeviceBuffers);
+        }
+        args.seqinfoV1 = optionalBuffer(binding.raggedOffsetV, deviceBuffers, numDeviceBuffers);
+    }
+    else if(binding.padded())
+    {
+        qSide = binding.queryCumulative ? VARLEN_PADDED_SIDE : VARLEN_SEQUSED_CACHE_SIDE;
+        kSide = binding.keyCumulative ? VARLEN_PADDED_SIDE : VARLEN_SEQUSED_CACHE_SIDE;
+        args.seqinfoQ0 = optionalBuffer(binding.seqLenQ, deviceBuffers, numDeviceBuffers);
+        args.seqinfoK0 = optionalBuffer(binding.seqLenKv, deviceBuffers, numDeviceBuffers);
+    }
+    args.bits = qSide | (kSide << 8) | (binding.alignBottomRight != 0 ? BOTTOM_RIGHT_BIT : 0);
+    args.numSeqlens
+        = (binding.padded() || binding.packed()) ? static_cast<int32_t>(problem.batch) : 0;
+    return args;
 }
 
 class PreparedPrefill : public PreparedDispatch
@@ -480,10 +573,7 @@ public:
         void* o = hipdnn_plugin_sdk::findDeviceBuffer(binding.o, buffers, count).ptr;
         void* lse = optionalBuffer(binding.stats, buffers, count);
         void* sink = optionalBuffer(binding.sink, buffers, count);
-        void* offsetsQ = optionalBuffer(binding.raggedOffsetQ, buffers, count);
-        void* offsetsK = optionalBuffer(binding.raggedOffsetK, buffers, count);
-        const int32_t bits = (binding.packed() ? COMPACT_VARLEN_BITS : 0)
-                             | (binding.alignBottomRight != 0 ? BOTTOM_RIGHT_BIT : 0);
+        const auto varlen = prefillVarlenArgs(binding, p, buffers, count);
         const auto& s = prepared.strides;
         void* absent = nullptr;
         constexpr int64_t ZERO_STRIDE = 0;
@@ -495,14 +585,14 @@ public:
                     absent,
                     o,
                     lse,
-                    offsetsQ,
-                    absent,
-                    offsetsK,
-                    absent,
-                    bits,
-                    static_cast<int32_t>(binding.packed() ? p.batch : 0),
-                    static_cast<int32_t>(p.seqLenQ),
-                    static_cast<int32_t>(p.seqLenKv),
+                    varlen.seqinfoQ0,
+                    varlen.seqinfoQ1,
+                    varlen.seqinfoK0,
+                    varlen.seqinfoK1,
+                    varlen.bits,
+                    varlen.numSeqlens,
+                    varlen.maxSeqlenQ,
+                    varlen.maxSeqlenK,
                     static_cast<int32_t>(binding.leftBound),
                     static_cast<int32_t>(binding.rightBound),
                     absent,
@@ -538,7 +628,15 @@ public:
                     static_cast<int32_t>(p.numVHeads),
                     s[4].batch,
                     s[4].head,
-                    s[4].sequence);
+                    s[4].sequence,
+                    varlen.seqinfoV1,
+                    varlen.seqinfoO1,
+                    varlen.seqinfoLse,
+                    binding.mulQ,
+                    binding.mulK,
+                    binding.mulV,
+                    binding.mulO,
+                    binding.mulStats);
     }
 
 private:

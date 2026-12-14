@@ -633,8 +633,8 @@ From this directory, with `CONTENT` as in §1:
 export FLYDSL_GEN_JOBS=8
 $PY -m generators.gen_sdpa_gfx1250 --arch gfx1250 --out-dir "$CONTENT"
 $PY -m generators.gen_sdpa_gfx1250_prefill --arch gfx1250 --out-dir "$CONTENT"
-$PY -m generators.gen_sdpa_gfx1250_head_pad --arch gfx1250 --out-dir "$CONTENT"
-$PY -m generators.gen_sdpa_gfx1250_dropout_mask --arch gfx1250 --out-dir "$CONTENT"
+$PY -m generators.gen_sdpa_head_pad --arch gfx1250 --out-dir "$CONTENT"
+$PY -m generators.gen_sdpa_dropout_mask --arch gfx1250 --out-dir "$CONTENT"
 $PY gen_descriptors.py --arch gfx1250
 $PY gen_descriptors.py --arch gfx1250 --check
 ```

@@ -875,12 +875,7 @@ IngestorSavedPlan decodeIngestorSavedPlan(const uint8_t* data, size_t size)
 
     std::vector<detail::IngestorPlanAlignedBlock> storage;
     const uint8_t* alignedBody = detail::alignedIngestorPlanBody(body, bodySize, storage);
-    // Format 1.1 kind 2 may carry a legacy HKSL slot-program payload; the FlatBuffers
-    // file identifier distinguishes it from an HKMP multi-kernel payload at that version.
-    if(header.kind == IngestorPlanKind::SLOT_PROGRAM
-       || (header.kind == IngestorPlanKind::MULTI_KERNEL_PLAN
-           && header.formatMinor == INGESTOR_PLAN_MULTI_KERNEL_MINOR
-           && flatbuffers::BufferHasIdentifier(alignedBody, SLOT_PROGRAM_IDENTIFIER)))
+    if(header.kind == IngestorPlanKind::SLOT_PROGRAM)
     {
         return readSlotProgram(
             *verifyBody<fb::SlotProgram>(alignedBody, bodySize, SLOT_PROGRAM_IDENTIFIER));

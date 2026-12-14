@@ -58,31 +58,7 @@ inline bool tensorSpanFits(const data_objects::TensorAttributes& tensor)
            && checkedProduct({last + 1, bytes}).has_value();
 }
 
-inline bool gfx1250PackedVarlenSupported(const MatchContext& context,
-                                         const FlydslSdpaRdnaBinding& binding)
-{
-    if(!binding.packed())
-    {
-        return true;
-    }
-    if(binding.raggedOffsetO != binding.raggedOffsetQ
-       || binding.raggedOffsetV != binding.raggedOffsetK
-       || (binding.stats != NO_STATS && binding.raggedOffsetStats != binding.raggedOffsetQ))
-    {
-        return false;
-    }
-    const auto seqStrideMatches = [&](int64_t uid, int64_t mul) {
-        const auto* tensor = findTensor(context, uid);
-        return tensor != nullptr && tensor->strides() != nullptr
-               && tensor->strides()->size() > SEQ_AXIS && mul == tensor->strides()->Get(SEQ_AXIS);
-    };
-    return seqStrideMatches(binding.q, binding.mulQ) && seqStrideMatches(binding.k, binding.mulK)
-           && seqStrideMatches(binding.v, binding.mulV) && seqStrideMatches(binding.o, binding.mulO)
-           && (binding.stats == NO_STATS || seqStrideMatches(binding.stats, binding.mulStats));
-}
-
-inline std::optional<BoundTokens>
-    graphMatches(const MatchContext& context, bool servesF32, bool allowCuSeqLen = false)
+inline std::optional<BoundTokens> graphMatches(const MatchContext& context, bool servesF32)
 {
     if(hipdnn_plugin_sdk::stripArchFeatures(context.deviceProperties.gcnArchName) != "gfx1250")
     {
@@ -92,7 +68,7 @@ inline std::optional<BoundTokens>
     // only check that a row fits; the kernel matcher checks the actual tile
     // (or the whole plane for legacy objects).
     auto bound = flydslSdpaRdnaGraphMatchesFor(
-        context, servesF32, BiasAccess::QUERY_TILE_SCALAR, allowCuSeqLen);
+        context, servesF32, BiasAccess::QUERY_TILE_SCALAR, /*allowCuSeqLen=*/true);
     if(!bound.has_value())
     {
         return std::nullopt;
@@ -101,8 +77,7 @@ inline std::optional<BoundTokens>
     // legacy RDNA, zero/negative/runtime scales never need a dummy bias object.
     (*bound)[std::string(ZERO_BIAS_TOKEN)] = int64_t{0};
     const auto binding = flydslSdpaRdnaBinding(*bound);
-    if(!gfx1250PackedVarlenSupported(context, binding)
-       || (binding.dropsOut() && binding.sink != NO_SINK))
+    if(binding.dropsOut() && binding.sink != NO_SINK)
     {
         return std::nullopt;
     }
@@ -183,7 +158,7 @@ inline void validateBuffers(const FlydslSdpaRdnaBinding& binding,
     const std::array<void*, 3> outputs{aligned(binding.o, VECTOR_BYTES),
                                        aligned(binding.stats, sizeof(float)),
                                        aligned(binding.rngDump, sizeof(float))};
-    const std::array<void*, 11> inputs{
+    const std::array<void*, 14> inputs{
         aligned(binding.q, VECTOR_BYTES),
         aligned(binding.k, VECTOR_BYTES),
         aligned(binding.v, VECTOR_BYTES),
@@ -194,6 +169,9 @@ inline void validateBuffers(const FlydslSdpaRdnaBinding& binding,
         aligned(binding.seqLenKv, sizeof(int32_t)),
         aligned(binding.raggedOffsetQ, sizeof(int32_t)),
         aligned(binding.raggedOffsetK, sizeof(int32_t)),
+        aligned(binding.raggedOffsetV, sizeof(int32_t)),
+        aligned(binding.raggedOffsetO, sizeof(int32_t)),
+        aligned(binding.raggedOffsetStats, sizeof(int32_t)),
         binding.dropsOut() && !philox.seedValue.has_value()
             ? aligned(binding.dropoutSeed, sizeof(uint64_t))
             : nullptr,
