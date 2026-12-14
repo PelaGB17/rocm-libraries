@@ -187,7 +187,8 @@ def _default_block_m(req: AttentionRequest, variant: Gfx950DenseVariant) -> int:
     heads x batch) is at most the persistent CTA count, a 128-row tile doubles
     the work items and halves each causal item's KV loop. Measured on the
     256-CU part at D128, both dtypes, plain causal: the 128-row tile wins every
-    shape at or below that count and loses at every larger one.
+    shape at or below that count and loses at every larger one. A measured choice:
+    re-measure it when the compiler or the bodies change.
     """
     from kernels.common.attention_dense_spec import DENSE_TILE_GEOMETRIES
 

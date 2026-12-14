@@ -55,14 +55,14 @@ listed separately in the inventory, not added to the workload rows.
 | gfx942 binary reuse across shapes | 2 shapes in 1 test | No reuse assertion or larger shape | Skipped |
 | gfx942 non-default tile | 1 | No | Skipped |
 | gfx942 forced exp2 A/B | 2 | No A/B assertion | Skipped |
-| gfx942 dense paged K/V | 92 (28 packed multi-sequence) | No: paged cache and block table | Original suite skips; [test_attention_dense_paged_gfx942_gpu.py](../library/tests/test_attention_dense_paged_gfx942_gpu.py) runs 7 torch-free cases on the spec unpinned dispatch serves: 2 packed (top-left with q_len > kv_len and a sequence without keys, bottom-right) and 5 single sequences with `seqused_k` below `max_seqlen_k` (no keys, keys ending inside a KV tile, more queries than keys, a window with keyless rows, bottom-right at equal maxima) |
-| gfx942 dense paged K/V with i64 K/V addressing | 32 (11 packed multi-sequence) | No: paged cache and i64 K/V addressing | Original suite skips; [test_attention_dense_paged_gfx942_gpu.py](../library/tests/test_attention_dense_paged_gfx942_gpu.py) runs 1 torch-free packed case with i64 forced |
+| gfx942 dense paged K/V | 92 (28 packed multi-sequence) | No: paged cache and block table | Original suite skips; [test_attention_dense_paged_gfx942_gpu.py](../library/tests/test_attention_dense_paged_gfx942_gpu.py) runs 7 of the 8 torch-free cases (the eighth, forced i64, is in the next row) on the spec unpinned dispatch serves: 2 packed (top-left with q_len > kv_len and a sequence without keys, bottom-right) and 5 single sequences with `seqused_k` below `max_seqlen_k` (no keys, keys ending inside a KV tile, more queries than keys, a window with keyless rows, bottom-right at equal maxima) |
+| gfx942 dense paged K/V with i64 K/V addressing | 32 (11 packed multi-sequence) | No: paged cache and i64 K/V addressing | Original suite skips; [test_attention_dense_paged_gfx942_gpu.py](../library/tests/test_attention_dense_paged_gfx942_gpu.py) runs the eighth torch-free case, a packed one with i64 forced |
 | gfx942 paged D128 ring regression | 12 | No: different path | Skipped |
 | gfx942 paged GQA head-fold | 4 | No: different path | Skipped |
 | gfx942 paged decode with i64 K/V addressing | 4 | No: different path | Skipped |
 | gfx942/gfx950 paged reads past the sequence (Q, stale K/V slots, block table) | 39 | No: different path | Skipped |
 | gfx950 dense attention | Historical inventory: 51 shapes in 50 configurations | Base causal configurations on gfx950 | Device-gated on gfx942; see gfx950 validation below |
-| gfx950 dense paged K/V | 104 (32 packed multi-sequence, 6 of them bottom-right) | No: paged cache and block table | Device-gated on gfx942; torch-free subset [test_attention_dense_paged_gfx950_gpu.py](../library/tests/test_attention_dense_paged_gfx950_gpu.py) (8 cases, as on gfx942) |
+| gfx950 dense paged K/V | 104 (32 packed multi-sequence, 6 of them bottom-right) | No: paged cache and block table | Device-gated on gfx942; torch-free subset [test_attention_dense_paged_gfx950_gpu.py](../library/tests/test_attention_dense_paged_gfx950_gpu.py) (the same 8 cases as on gfx942, one with i64 forced) |
 | gfx950 dense paged K/V with i64 K/V addressing | 34 (13 packed multi-sequence, 2 of them bottom-right) | No: paged cache and i64 K/V addressing | Device-gated on gfx942 |
 | Dense paged K/V through dispatch | 16 (4 gfx942, 12 gfx950) | No: paged cache and block table | Original suite skips; the torch-free paged files launch the specs unpinned dispatch serves (3 on gfx942) |
 | gfx1151 standalone WMMA attention | Pinned cohort | Yes: FP16 D64/D128 × MHA/GQA × full/causal; source and installed validation passed | Device-gated on gfx942; local artifact routing checked |
@@ -223,7 +223,7 @@ See [the SDPA guide](../library/tests/sdpa_reference/docs/sdpa-test-reference.md
 | [test_kda_gdn_gfx950_numeric.py](../library/tests/test_kda_gdn_gfx950_numeric.py) | 2 | Selected by library CTest file list |
 | [test_sdpa_pinned_reference.py](../library/tests/test_sdpa_pinned_reference.py) | 3 | selected: required SDPA GPU |
 
-The inventory includes 16 files and 99 GPU-related test functions/methods,
+The inventory includes 18 files and 99 GPU-related test functions/methods,
 including separately identified harness controls. These are declaration counts,
 not executed GPU-kernel counts. All filenames below are relative to
 `library/tests/`. Function names identify the source declarations to inspect.

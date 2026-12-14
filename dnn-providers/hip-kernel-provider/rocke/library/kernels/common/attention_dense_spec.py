@@ -146,9 +146,9 @@ class AttentionDenseSpec:
     nonpersist_decode: str = field(default="auto", kw_only=True)
     # Paged only: one buffer resource per page with a 64-bit page base instead of
     # one i32-addressed resource over the whole cache. Required past the i32 range
-    # (see ``__post_init__``); dispatch sets it at binding from the cache size. A
-    # field rather than derived from it so a small cache can be forced onto the i64
-    # path.
+    # (see ``__post_init__``); dispatch sets it from the smallest cache that holds
+    # the request and binding raises it, never clears it, if the real cache needs it. A field rather
+    # than derived from the cache so a small cache can be forced onto the i64 path.
     use_i64_kv_addr: bool = field(default=False, kw_only=True)
     # XCDs the hardware round-robins workgroups over. A wrong value keeps results
     # correct and only weakens the L2 locality of the XCD-aware block orders.
@@ -319,6 +319,13 @@ class AttentionDenseSpec:
                 raise ValueError(why)
             if self.num_kv_blocks <= 0:
                 raise ValueError("paged=True requires num_kv_blocks > 0")
+            if paged_page_bytes(self) > I32_KV_BUFFER_BYTES:
+                # The bodies form a page's byte size (and the i32 path the in-page
+                # offsets) in i32, on both address forms.
+                raise ValueError(
+                    f"paged page {paged_page_bytes(self)} B is past the i32 K/V "
+                    f"buffer range ({I32_KV_BUFFER_BYTES:#x} B)"
+                )
             if (
                 kv_cache_needs_i64_addr(self.num_kv_blocks, paged_page_bytes(self))
                 and not self.use_i64_kv_addr
@@ -429,6 +436,15 @@ class AttentionDenseSpec:
         return PersistQbMajor.name
 
     @property
+    def paged_varlen_kv_clamp(self) -> bool:
+        """Top-left causal paged varlen: the body clamps the causal bound to
+        ``kv_len - 1`` and keeps the partial last KV tile out of the mask-free
+        phases (``paged_kv_tail_tile``); bottom-right shifts the diagonal instead."""
+        return (
+            self.paged and self.varlen and self.causal and not self.causal_bottom_right
+        )
+
+    @property
     def resolved_nonpersist_decode(self) -> str:
         """Resolve the non-persistent auto policy. The existing qb_minor grid
         stays the best measured order without causal masking."""
@@ -438,6 +454,7 @@ class AttentionDenseSpec:
             # Packed sequences of different lengths: an order with the sequence as
             # the fastest digit puts each sequence on one XCD, so a long one runs on
             # a fraction of the GPU. A head band per XCD spreads every sequence.
+            # A measured choice: re-measure it when the compiler or bodies change.
             if self.num_query_heads % self.chiplet_num_xcds == 0:
                 return NonpersistHqMinorSwz.name
             return NonpersistQbMinor.name
@@ -741,6 +758,10 @@ def attention_dense_cache_key(spec: AttentionDenseSpec, *, arch: str) -> tuple:
             return spec.resolved_nonpersist_decode
         return getattr(spec, name)
 
+    # Off, the i64 address flag stays out of the key, so the keys of the specs
+    # that predate it (every non-paged one) do not move.
+    if not spec.use_i64_kv_addr:
+        skip |= {"use_i64_kv_addr"}
     rest = tuple(
         (f.name, _value(f.name)) for f in _dataclass_fields(spec) if f.name not in skip
     )

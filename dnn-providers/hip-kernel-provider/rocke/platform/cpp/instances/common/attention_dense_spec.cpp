@@ -628,6 +628,19 @@ bool rocke_attention_dense_spec_validate(const rocke_attention_dense_spec_t* s,
                             rows_per_wave);
         if(s->num_kv_blocks <= 0)
             ROCKE_SPEC_FAIL(reason, cap, "paged=True requires num_kv_blocks > 0");
+        /* The bodies form a page's byte size (and the i32 path the in-page offsets)
+         * in i32, on both address forms. */
+        const ExactProduct page_bytes({s->block_size, s->num_kv_heads, s->head_size, 2});
+        if(page_bytes.at_least(ROCKE_ATTENTION_DENSE_I32_KV_BUFFER_BYTES + 1))
+        {
+            char num[64];
+            page_bytes.str(num, sizeof(num));
+            ROCKE_SPEC_FAIL(reason,
+                            cap,
+                            "paged page %s B is past the i32 K/V buffer range (%#llx B)",
+                            num,
+                            (unsigned long long)ROCKE_ATTENTION_DENSE_I32_KV_BUFFER_BYTES);
+        }
         /* kv_cache_needs_i64_addr: past I32_KV_BUFFER_BYTES (0x7FFF0000), the
          * whole cache no longer fits one i32-addressed buffer resource. */
         const ExactProduct cache_bytes(

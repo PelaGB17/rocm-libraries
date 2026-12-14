@@ -376,3 +376,30 @@ def test_dense_refused_top_left_paged_batch_falls_back_only_with_top_left_body()
 def test_unspecified_layout_keeps_the_unified_mask_gap():
     result = dispatch_attention(_request("gfx90a", layout="auto"))
     assert result.candidate.name in ("attention_unified_2d", "attention_unified_3d")
+
+
+def test_unified_fallback_explanation_names_the_dense_refusal():
+    result = dispatch_attention(
+        _request("gfx950", layout="paged", use_sinks=True, mask_type=0)
+    )
+    assert result.candidate.name in ("attention_unified_2d", "attention_unified_3d")
+    declined = [
+        line for line in result.explanation if line.startswith("dense declined")
+    ]
+    assert declined and "gfx950_dense" in declined[0]
+
+
+def test_dense_served_paged_request_has_no_dense_declined_line():
+    result = dispatch_attention(_request("gfx950", layout="paged"))
+    assert "dense" in result.candidate.name
+    assert not [
+        line for line in result.explanation if line.startswith("dense declined")
+    ]
+
+
+def test_fully_refused_paged_request_names_the_dense_refusal():
+    with pytest.raises(ValueError, match="no candidate supports request") as exc:
+        dispatch_attention(_request("gfx942", layout="paged", hdim_q=256, hdim_v=256))
+    assert "attention_gfx942_dense: head_size must be" in str(exc.value)
+    assert "attention_gfx942_dense: opt-in" not in str(exc.value)
+    assert exc.value.__cause__ is not None

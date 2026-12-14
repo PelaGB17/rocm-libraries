@@ -2758,7 +2758,9 @@ class TestDensePagedNumeric:
         )
 
 
-def _paged_varlen_spec(lens, block_size, d, dtype, num_kv_blocks, window=0, **knobs):
+def _paged_varlen_spec(
+    lens, block_size, d, dtype, num_kv_blocks, window=0, hq=16, hkv=4, **knobs
+):
     """The grid candidate's dispatched spec of a paged request for ``lens`` on a
     cache of ``num_kv_blocks``, so the rows run the tile dispatch picks;
     ``knobs`` override it."""
@@ -2768,8 +2770,8 @@ def _paged_varlen_spec(lens, block_size, d, dtype, num_kv_blocks, window=0, **kn
     spec = tuning_spec_with_knobs(
         AttentionRequest(
             batch=len(lens),
-            nhead_q=16,
-            nhead_k=4,
+            nhead_q=hq,
+            nhead_k=hkv,
             seqlen_q=longest,
             seqlen_k=longest,
             hdim_q=d,
@@ -2796,6 +2798,12 @@ class TestDensePagedVarlenNumeric(PagedVarlenNumeric):
     tolerance = staticmethod(_tolerance)
     varlen_spec = staticmethod(_paged_varlen_spec)
     lse_reference = staticmethod(_lse_reference)
+
+    def check_window_spec(self, spec, dtype, window, d):
+        # A window takes the 128-row tile (the 256-row one wastes masked keys); the
+        # unwindowed D128 case stays on the shared tile.
+        assert spec.block_m == (128 if window else 256)
+
     plain_reference = staticmethod(
         lambda q, k, v, scale, window: _standard_reference(
             q, k, v, scale, sliding_window=window
@@ -2879,10 +2887,19 @@ class TestDenseVarlenBottomRightNumeric:
 
     @classmethod
     def _paged_spec(cls, block_m=256):
-        def make_spec(lens, block_size, d, dtype, num_kv_blocks, window=0):
+        def make_spec(
+            lens, block_size, d, dtype, num_kv_blocks, window=0, hq=16, hkv=4
+        ):
             return dataclasses.replace(
                 _paged_varlen_spec(
-                    lens, block_size, d, dtype, num_kv_blocks, block_m=block_m
+                    lens,
+                    block_size,
+                    d,
+                    dtype,
+                    num_kv_blocks,
+                    hq=hq,
+                    hkv=hkv,
+                    block_m=block_m,
                 ),
                 seqlen_q=max(cls._PAGED_Q_LENS),
                 causal_bottom_right=True,

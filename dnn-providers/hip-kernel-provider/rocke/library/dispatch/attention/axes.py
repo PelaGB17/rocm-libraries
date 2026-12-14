@@ -157,7 +157,7 @@ DENSE_PROBLEM_FIELDS = frozenset(
         "paged",
         "block_size",
         "num_kv_blocks",
-        # Follows the cache size at binding, like num_kv_blocks.
+        # Set from the cache size at selection; binding raises it from the real cache, never clears it.
         "use_i64_kv_addr",
         "use_sinks",
         "causal_bottom_right",

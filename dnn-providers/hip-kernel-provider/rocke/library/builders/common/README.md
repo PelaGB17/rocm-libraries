@@ -242,7 +242,7 @@ Set from the cache size by `kv_cache_needs_i64_addr` in
 `num_kv_blocks == 0` (size unknown) keeps the i32 path.  The unified specs take
 it from `_enable_i64_kv_addr` / `_enable_i64_kv_addr_3d` (kernels with no i64
 path, such as the gfx942 tiled 3D, refuse it).  The gfx942/gfx950 dense
-prefill spec (`AttentionDenseSpec`, paged only) gets it at binding, where the
-cache tensor is first known, and refuses a paged cache past the range without it.  Do not sweep: it follows the cache, not the shape.  See
+prefill spec (`AttentionDenseSpec`, paged only) gets it from dispatch at selection, and binding
+raises it from the real cache (never clears it), and refuses a paged cache past the range without it.  Do not sweep: it follows the cache, not the shape.  See
 the gfx950 attention [README](../gfx950/attention/README.md) "Paged-cache size"
 section and `ALGORITHM.md` §7.2 and §8.4.

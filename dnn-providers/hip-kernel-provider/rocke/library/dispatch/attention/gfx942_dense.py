@@ -252,7 +252,8 @@ def tuned_base_spec(req: AttentionRequest):
     head_size = int(req.hdim_q)
     # The persistent grid measured ahead at D128 for every batch and mask; at
     # D64 the non-persistent grid did. Paged K/V takes the grid: the persistent
-    # body has no varlen path (see dense_paged_fields).
+    # body has no varlen path (see dense_paged_fields). The grid order is a
+    # measured choice: re-measure it when the compiler or the bodies change.
     paged = dense_paged_fields(req)
     block_m = _default_block_m(req)
     spec = _make_spec(

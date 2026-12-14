@@ -33,6 +33,11 @@ Most of its grid and persistent bodies read Q/K/V/O as strided views; §8,
 | $m_2$ | per row | running max in $\log_2$ units, $m_2 = m \log_2 e$ where $m$ is §2's natural-domain max |
 | $\ell$ | per row | running softmax denominator $\sum_j e^{s_j - m} = \sum_j 2^{s_{2,j} - m_2}$ (one number in both domains) |
 | $b$ | scalar | paged-cache `block_size` (16, 32, or 64) |
+| $n$ | index | sequence index in a packed batch (§8.4) |
+| $\text{kv\_len}_n, \text{q\_len}_n$ | scalar | live key / query count of sequence $n$ (`kv_lens[n]`, from `cu_seqlens_q`) |
+| $\text{block\_n}$ | scalar | keys per KV tile |
+| $W$ | scalar | sliding window, dense kernels (§8.4): key $k$ is visible to query $q$ iff $0 \le q - k < W$ (§1's unified spec counts $W$ one key wider) |
+| $N_{wi}$ | scalar | persistent work-item count (§8.2) |
 | $g$ | scalar | GQA group size, $g = H_q / H_k$ (queries per KV head) |
 
 Attention is **paged and varlen**: the KV cache is stored as fixed-size blocks
@@ -239,8 +244,8 @@ segment its own CTA, then reduces:
   `num_seqs` and `seq_idx = block_id_x`. That removes the empty early-exit
   workgroups and the search. At `BLOCK_Q == 1` (`BLOCK_Q` is the query positions per
   q-block, $16 / g$, so 1 at 16 query heads per KV head) the upper bound also put every
-  useful workgroup on an even x: it leaves a spare q-block per sequence, so sequence $s$
-  sat at $x = 2s$. Workgroups are dealt round-robin to the XCDs (the accelerator complex
+  useful workgroup on an even x: it leaves a spare q-block per sequence, so sequence $n$
+  sat at $x = 2n$. Workgroups are dealt round-robin to the XCDs (the accelerator complex
   dies, each with its own L2; eight on gfx950) by linear id, in which x varies fastest.
   The x extent, $2\,\text{num\_seqs}$, is even, so every useful workgroup also had an
   even linear id: only half of the XCDs received useful work, and the other half got
@@ -435,7 +440,7 @@ fed on the long-context, large-cache regime where it wins (§ README).
 
 A paged-KV byte offset is `physical_block · (block_size · num_kv_heads ·
 head_size · dtype_bytes)`. That product overflows a 32-bit hardware buffer
-voffset once the cache reaches about **2 GiB** (~65 K bf16 / ~131 K fp8 blocks) —
+voffset once the cache reaches about **2 GiB** (~65 K bf16 / ~131 K fp8 blocks at `block_size` 16, $H_k = 8$, $d = 128$) —
 and production caches are far larger.
 `_enable_i64_kv_addr` switches the load paths to fold `block · stride` into a
 **64-bit base** (only a small within-block offset stays in the 32-bit field)
@@ -445,7 +450,7 @@ under 2 GiB: the i32 path bounds its
 K/V buffer resources at that many `num_records`, and a load past them returns
 zero). Small caches keep the exact fast i32 path and only large caches pay the
 tiny per-block-base cost. Without it, large caches silently read garbage
-(verified `max_abs ≈ 1.4`).
+(measured `max_abs ≈ 1.4`, at the earlier $2^{31}$-byte cutoff).
 
 ### 7.3 fp8 KV cache (bf16-Q + fp8-KV)
 
@@ -530,8 +535,8 @@ shifts the diagonal by $S_k - S_q$: key $k$ is visible to query $q$ iff
 $k \le q + S_k - S_q$. The shift moves the mask compare, `n_upper` (ceil), `diag`
 (floor) and the LSE row mask together. With fixed lengths it is baked. With
 `varlen` the spec lengths are only maxima, so each sequence's shift
-$\text{kv\_len}_b - \text{q\_len}_b$ is computed at run time from its own
-lengths (§8.4), and the launcher checks $\text{q\_len}_b \le \text{kv\_len}_b$:
+$\text{kv\_len}_n - \text{q\_len}_n$ is computed at run time from its own
+lengths (§8.4), and the launcher checks $\text{q\_len}_n \le \text{kv\_len}_n$:
 a negative shift would hide keys the row should see.
 
 **head_size and the DMA loader.** One `async_buffer_load_lds` instruction moves
@@ -552,7 +557,7 @@ Same tiling and MFMA/LDS schedule, different outer work assignment:
 - **Persistent (grid-stride)** — a 1-D grid of `num_persistent` long-lived CTAs
   (256 = exactly one 8-wave block per CU on MI355X's 256 CUs at 2 waves/SIMD).
   Each CTA grid-strides over the flattened work-item space
-  $W = ⌈S_q/256⌉ \cdot H_q \cdot B$, so the fixed per-CTA cold-start is amortized
+  $N_{wi} = ⌈S_q/256⌉ \cdot H_q \cdot B$, so the fixed per-CTA cold-start is amortized
   once **per CU** instead of once per query block. The tile pipeline (LDS
   layout, MFMA schedule, prefetch) is shared; the softmax arithmetic is not. The
   default grid takes the row max on raw scores $\tilde s$, computes
@@ -562,7 +567,7 @@ Same tiling and MFMA/LDS schedule, different outer work assignment:
   the difference is the outer work loop, the work-item decode, and per-item
   state reset.
 
-**Persistent work-item decode (`persist_decode`).** How $W$ is unflattened to
+**Persistent work-item decode (`persist_decode`).** How $N_{wi}$ is unflattened to
 $(\text{qb}, h_q, \text{bt})$ decides load balance *and* L2 locality:
 
 - **`qb_major`** — `wi = qb·(H_q·B) + h_q·B + bt`. Putting the triangular causal
@@ -681,11 +686,11 @@ covers the whole cache (§7.2 for caches past that range).
   contiguous buffer bound gives. A partial query tile takes the §8.3 ragged path.
 - **Packed sequences** (`varlen=True`, any $B$): Q/O are packed
   `[total_q, H_q, d]` with `cu_seqlens_q`; each sequence's KV length is
-  `kv_lens[b]` (no `cu_seqlens_kv`). Top-left takes any pair of lengths: each
+  `kv_lens[n]` (no `cu_seqlens_kv`). Top-left takes any pair of lengths: each
   sequence's diagonal starts at its first key; under a window $W$ a row at or
-  past $\text{kv\_len}_b + W - 1$, and at $\text{kv\_len}_b = 0$ every row,
-  sees no key and stores zeros. Bottom-right allows $\text{q\_len}_b \le
-  \text{kv\_len}_b$ (prefix caching, chunked prefill) and shifts each sequence's
+  past $\text{kv\_len}_n + W - 1$, and at $\text{kv\_len}_n = 0$ every row,
+  sees no key and stores zeros. Bottom-right allows $\text{q\_len}_n \le
+  \text{kv\_len}_n$ (prefix caching, chunked prefill) and shifts each sequence's
   diagonal (§8.1). The spec's
   $S_q$/$S_k$ are the maxima and size the grid; query blocks past a sequence's end
   exit at once. Each sequence's tails are bounded in the kernel:
@@ -707,8 +712,8 @@ covers the whole cache (§7.2 for caches past that range).
   sequence as the fastest grid digit, each sequence would run on one XCD.
 
 That holds up to the i32 K/V buffer range that dense and unified share
-(`kv_cache_needs_i64_addr`). Past it, `use_i64_kv_addr` (dispatch sets it at
-binding from the cache size) moves the page into a 64-bit base, as §7.2 does
+(`kv_cache_needs_i64_addr`). Past it, `use_i64_kv_addr` (dispatch sets it at selection from
+the smallest cache that holds the request; binding raises it if the real cache needs it, never clears it) moves the page into a 64-bit base, as §7.2 does
 for the unified kernels: each wave builds one resource per K/V tile over its
 page, and only the in-page offset stays 32-bit. The page id is clamped to the
 last block first, because an unchecked id in a 64-bit base is an arbitrary

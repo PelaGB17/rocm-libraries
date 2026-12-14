@@ -18,8 +18,9 @@ arch modules, and adding an arch touches exactly one line here.
 
 from __future__ import annotations
 
+import re
 from dataclasses import replace
-from typing import Dict, Iterator, Mapping, Optional, Sequence, Tuple
+from typing import Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
 
 from rocke.dispatch.core import (
     CandidateRegistry,
@@ -387,7 +388,9 @@ _DENSE_AUTO_ORDER = {
 }
 
 
-def _dense_auto_pin(req: AttentionRequest) -> Optional[AttentionRequest]:
+def _dense_auto_pin(
+    req: AttentionRequest, refusals: Optional[List[str]] = None
+) -> Optional[AttentionRequest]:
     """Pin an unpinned ``layout='dense'`` or ``layout='paged'`` request with
     more than one query row to the first dense candidate of its arch's order
     that admits it.
@@ -400,6 +403,9 @@ def _dense_auto_pin(req: AttentionRequest) -> Optional[AttentionRequest]:
     and refuses it where it would compute another mask.
     Single-row (decode) requests go to the strided split-KV decode kernel
     (dense K/V, read as a strided view) or to unified (paged K/V).
+
+    ``refusals`` collects ``"<candidate>: <reason>"`` for each dense candidate
+    that declined, so the route that follows can say why dense did not take it.
     """
     if any(
         str(getattr(req, field, "auto")).strip().lower() not in ("auto", "")
@@ -415,8 +421,11 @@ def _dense_auto_pin(req: AttentionRequest) -> Optional[AttentionRequest]:
     for name in order(req):
         candidate = ATTENTION_REGISTRY.get(name)
         pinned = replace(req, algorithm=candidate.algorithm, spec_id=candidate.spec_id)
-        if candidate.admits(pinned)[0]:
+        ok, why = candidate.admits(pinned)
+        if ok:
             return pinned
+        if refusals is not None:
+            refusals.append(f"{candidate.name}: {why}")
     return None
 
 
@@ -449,8 +458,32 @@ def dispatch_attention(
     ``ranker`` is the engine-level selection seam; it defaults to
     :func:`priority_ranker`.
     """
-    req = _dense_auto_pin(req) or req
-    candidate = ATTENTION_REGISTRY.select(req, ranker=ranker or priority_ranker)
+    dense_refusals: List[str] = []
+    pinned = _dense_auto_pin(req, dense_refusals)
+    if pinned is not None:
+        # A later dense candidate served it: earlier refusals are not news.
+        dense_refusals = []
+        req = pinned
+    try:
+        candidate = ATTENTION_REGISTRY.select(req, ranker=ranker or priority_ranker)
+    except PinRefused:
+        raise
+    except ValueError as exc:
+        if not dense_refusals or not str(exc).startswith(
+            "no candidate supports request"
+        ):
+            raise
+        # ``select`` reports a dense candidate that auto routing declined as
+        # "opt-in: pin ...", which hides why the request was refused.
+        message = str(exc)
+        for line in dense_refusals:
+            name = line.split(": ", 1)[0]
+            message = re.sub(
+                re.escape(name) + r": opt-in: pin [^;]*",
+                lambda _m, line=line: line,
+                message,
+            )
+        raise ValueError(message) from exc
     spec = candidate.select_spec(req)
     request = (
         pin_to_spec(req, candidate, spec)
@@ -461,13 +494,20 @@ def dispatch_attention(
     # no `path` -- selecting one *is* the decision, with nothing left to route.
     path = getattr(spec, "path", "")
     selected = f"{path} path" if path else candidate.algorithm
-    return make_dispatch_result(
+    result = make_dispatch_result(
         request,
         candidate,
         spec,
         kernel_id=_kernel_id(request, candidate, spec),
         headline=f"selected {candidate.name} ({selected}) on {req.arch}",
     )
+    if dense_refusals:
+        result = replace(
+            result,
+            explanation=result.explanation
+            + tuple(f"dense declined: {line}" for line in dense_refusals),
+        )
+    return result
 
 
 def dispatch_for_arches(

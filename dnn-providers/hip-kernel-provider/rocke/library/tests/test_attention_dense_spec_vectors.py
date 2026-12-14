@@ -234,6 +234,23 @@ _CASES: tuple[dict, ...] = (
     ),
     dict(paged=True, block_size=16, num_kv_blocks=1 << 20, use_i64_kv_addr=True),
     dict(use_i64_kv_addr=True),
+    # A single page past the i32 buffer range: i64 cache addressing does not help,
+    # the page itself is the i32-addressed unit.
+    dict(
+        paged=True,
+        block_size=16,
+        num_kv_blocks=1,
+        num_query_heads=1 << 19,
+        num_kv_heads=1 << 19,
+    ),
+    dict(
+        paged=True,
+        block_size=16,
+        num_kv_blocks=1,
+        num_query_heads=1 << 19,
+        num_kv_heads=1 << 19,
+        use_i64_kv_addr=True,
+    ),
     # The i32 K/V bound itself (8 KiB pages): a cache of exactly
     # I32_KV_BUFFER_BYTES stays on i32 pages, one page more needs i64.
     dict(paged=True, block_size=16, num_kv_blocks=262136),

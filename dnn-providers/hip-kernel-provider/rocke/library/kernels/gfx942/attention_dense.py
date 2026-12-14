@@ -594,7 +594,9 @@ class Gfx942AttentionDenseSpec(RuntimeShapeSpecMixin, AttentionDenseSpec):
         super().__post_init__()
         require_bool("emit_lse", self.emit_lse)
         if self.emit_lse and self.paged and self.varlen:
-            raise ValueError("emit_lse is not yet supported with paged varlen")
+            raise ValueError(
+                "NOT_YET_IMPLEMENTED: emit_lse is not yet supported with paged varlen"
+            )
         # Reject, never coerce: bool("false") is True, so a truthiness read would
         # silently build the CFVST kernel the caller asked to turn off.
         if self.use_cfvst is not None and type(self.use_cfvst) is not bool:
@@ -970,7 +972,8 @@ def default_use_cfvst(head_size: int, dtype: str) -> bool:
         with 32 ds_read_b64, as on fp16.
     Gate on rows-per-DMA == 1 (D128) so the LDS budget and the body agree.
     Paged K/V too: its loader gives each wave the rows of its async K copy, so one
-    block-table lookup per wave serves them.
+    block-table lookup per wave serves them. The choice is measured:
+    re-measure it when the compiler or the bodies change.
     """
     del dtype  # both 2-byte dtypes take the same transposed-V path
     return _rows_per_instr(head_size) == 1
@@ -1853,9 +1856,7 @@ def _build_attention_dense_single_buffer(
     # own kv_len - q_len is read at run time instead (BR_RUNTIME).
     BR = causal and spec.causal_bottom_right
     BR_RUNTIME = BR and spec.varlen
-    # Top-left paged varlen clamps the causal bound to kv_len - 1 and keeps the
-    # partial last KV tile out of the mask-free phases (paged_kv_tail_tile).
-    KV_CLAMP = causal and spec.varlen and not BR
+    KV_CLAMP = spec.paged_varlen_kv_clamp
 
     def _diag_off():
         if spec.runtime_shape:

@@ -36,15 +36,16 @@ excludes them, and one compiled binary therefore serves every shape and head cou
 [runtime param field](../../../../../platform/dsl_docs/instances/attention.md#runtime-param-fields)).
 The persistent body also takes a host-computed fast-division magic/shift pair per
 work-decode divisor, so its grid-stride decode does no runtime division.
-Sub-modes that still bake the shape into the body — ragged, varlen, paged, moving
-bottom-right causal, and the `gqa_pair` / `gqa_pair_2phase` persistent orders (their
+Sub-modes that still bake the shape into the body — ragged, contiguous varlen, moving
+bottom-right causal, paged with a ragged single sequence, and the `gqa_pair` / `gqa_pair_2phase` persistent orders (their
 workgroup count is a formula of the shape) — keep per-shape identity. Baked grid kernels
 still take batch and both seqlens as parameters; that ABI does not make a baked
 diagonal safe to reuse for a different sequence-length difference.
 
 Paged K/V (one sequence, several, or packed varlen) reads the cache through one
 buffer resource over the whole cache with i32 offsets. A cache past the i32 K/V buffer
-range needs `use_i64_kv_addr`, which the spec requires and dispatch sets at binding;
+range needs `use_i64_kv_addr`, which the spec requires and dispatch sets at selection and binding raises, never clears,
+([when it is set](../../../../../platform/dsl_docs/instances/attention.md));
 the mechanism is in [ALGORITHM.md](../ALGORITHM.md) §7.2 and §8.4.
 
 Q, K, V and O are logical `[B, S, H, D]` views of any storage layout the host admits: every

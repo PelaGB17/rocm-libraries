@@ -2707,7 +2707,9 @@ def test_cfvst_kdb_vpf_pipeline_reuses_runtime_shape_binary():
             _DENSE_LAUNCHER_CACHE[keys[0]] = old_entry
 
 
-def _paged_varlen_spec(lens, block_size, d, dtype, num_kv_blocks, window=0):
+def _paged_varlen_spec(
+    lens, block_size, d, dtype, num_kv_blocks, window=0, hq=16, hkv=4
+):
     """The shipped (varlen) spec of a paged request for ``lens``, on a cache of
     ``num_kv_blocks``."""
     from dispatch.attention import AttentionRequest, tuning_spec_with_knobs
@@ -2716,8 +2718,8 @@ def _paged_varlen_spec(lens, block_size, d, dtype, num_kv_blocks, window=0):
     spec = tuning_spec_with_knobs(
         AttentionRequest(
             batch=len(lens),
-            nhead_q=16,
-            nhead_k=4,
+            nhead_q=hq,
+            nhead_k=hkv,
             seqlen_q=longest,
             seqlen_k=longest,
             hdim_q=d,
@@ -2752,6 +2754,13 @@ class TestDensePagedVarlenNumeric(PagedVarlenNumeric):
     # Whole query tiles too: the gfx942 single-sequence kernel has no ragged Q path.
     whole_tile_lens = [256, 768, 512]
 
+    def check_window_spec(self, spec, dtype, window, d):
+        if (dtype, window, d) != ("fp16", 256, 128):
+            return
+        # The geometry the paged_swa_fp16_bm128_bn32_wskip golden pins.
+        assert (spec.block_m, spec.block_n) == (128, 32)
+        assert spec.window_wave_skip
+
     @staticmethod
     def single_spec(n, num_kv_blocks, block_size, d):
         return single_sequence_paged_spec(
@@ -2785,12 +2794,14 @@ class TestDensePagedVarlenBottomRightNumeric:
         ``causal_diag_split``); ``diag_split=False`` takes the all-masked loop."""
         from dispatch.attention import AttentionRequest, tuning_spec_with_knobs
 
-        def make_spec(lens, block_size, d, dtype, num_kv_blocks, window=0):
+        def make_spec(
+            lens, block_size, d, dtype, num_kv_blocks, window=0, hq=16, hkv=4
+        ):
             spec = tuning_spec_with_knobs(
                 AttentionRequest(
                     batch=len(lens),
-                    nhead_q=16,
-                    nhead_k=4,
+                    nhead_q=hq,
+                    nhead_k=hkv,
                     seqlen_q=max(cls._Q_LENS),
                     seqlen_k=max(lens),
                     hdim_q=d,

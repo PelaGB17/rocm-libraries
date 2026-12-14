@@ -421,7 +421,9 @@ class Gfx950AttentionDenseSpec(RuntimeShapeSpecMixin, _AttentionDenseSpecBase):
             )
         require_bool("emit_lse", self.emit_lse)
         if self.emit_lse and self.paged and self.varlen:
-            raise ValueError("emit_lse is not yet supported with paged varlen")
+            raise ValueError(
+                "NOT_YET_IMPLEMENTED: emit_lse is not yet supported with paged varlen"
+            )
         if self.lds_v_row_pad < 0 or self.lds_v_row_pad % 8 != 0:
             raise ValueError(
                 "lds_v_row_pad must be a non-negative multiple of 8 bf16 "
@@ -967,9 +969,7 @@ def build_attention_dense(
     # Packed sequences over a paged cache: per-sequence Q and KV tails, so bounded Q
     # loads, a ceil KV tile count, zeroed V tail rows and a guarded O store.
     PAGED_VARLEN = varlen and spec.paged
-    # Top-left paged varlen clamps the causal bound to kv_len - 1 and keeps the
-    # partial last KV tile out of the mask-free phases (paged_kv_tail_tile).
-    KV_CLAMP = PAGED_VARLEN and causal and not spec.causal_bottom_right
+    KV_CLAMP = spec.paged_varlen_kv_clamp
     RAGGED = spec.ragged
     PAGED_I64 = spec.paged and spec.use_i64_kv_addr
     LAZY_RESCALE = spec.lazy_rescale

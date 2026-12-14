@@ -144,7 +144,8 @@ def paged_page_rsrc(b, base_ptr, block_id, num_kv_blocks, page_bytes):
     it is clamped (unsigned, so a negative id clamps too) to the last block: a
     corrupt table reads a real page instead of faulting; ``validate_paged`` still
     reports it on the host. ``num_records`` is one page, never the whole cache: a
-    range past the page's allocation could fault.
+    range past the page's allocation could fault. Reads past ``num_records`` return
+    zero (CDNA3/CDNA4 ISA, buffer range checking §9.1.5.1; LDS-DMA clamping §9.1.9.1).
     """
     block_id = b.readfirstlane(block_id)
     block_id = b.select(

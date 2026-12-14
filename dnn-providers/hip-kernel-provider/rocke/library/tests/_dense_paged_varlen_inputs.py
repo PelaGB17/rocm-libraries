@@ -111,20 +111,24 @@ def check_paged_varlen(
     window,
     q_lens=None,
     sinks=False,
+    hq=16,
+    hkv=4,
 ):
     """One packed launch of ``lens`` against ``reference(q, k, v, scale, window)``
     per sequence ([1, S, H, D] tensors). ``make_spec(lens, block_size, d, dtype,
-    num_kv_blocks, window=...)`` builds the arch's varlen spec. ``q_lens``: query
-    lengths that differ from the KV lengths ``lens`` (any under top-left,
-    ``q_len <= kv_len`` under bottom-right). ``sinks``:
-    per-head sink logits go to the launch and to ``reference(..., sinks=...)``."""
+    num_kv_blocks, window=..., hq=, hkv=)`` builds the arch's varlen spec.
+    ``q_lens``: query lengths that differ from the KV lengths ``lens`` (any under
+    top-left, ``q_len <= kv_len`` under bottom-right). ``sinks``: per-head sink
+    logits go to the launch and to ``reference(..., sinks=...)``."""
     torch.manual_seed(0)
     scale = 1.0 / math.sqrt(d)
     q, ks, vs, k_cache, v_cache, table, kv_lens, cu = paged_varlen_inputs(
-        lens, block_size, d, dtype, q_lens=q_lens
+        lens, block_size, d, dtype, hq=hq, hkv=hkv, q_lens=q_lens
     )
     q_lens = lens if q_lens is None else q_lens
-    spec = make_spec(lens, block_size, d, dtype, k_cache.shape[0], window=window)
+    spec = make_spec(
+        lens, block_size, d, dtype, k_cache.shape[0], window=window, hq=hq, hkv=hkv
+    )
     assert spec.varlen
     sink_kw = {}
     if sinks:
@@ -369,7 +373,50 @@ class PagedVarlenNumeric:
         [("fp16", 256, 128), ("fp16", 256, 64), ("bf16", 0, 128), ("bf16", 256, 64)],
     )
     def test_paged_varlen_window_and_bf16(self, dtype, window, d):
-        self._check(list(PAGED_VARLEN_EDGES), 16, d, dtype, window)
+        lens = list(PAGED_VARLEN_EDGES)
+        blocks = sum(-(-n // 16) for n in lens)
+        self.check_window_spec(
+            self.varlen_spec(lens, 16, d, dtype, blocks, window=window),
+            dtype,
+            window,
+            d,
+        )
+        self._check(lens, 16, d, dtype, window)
+
+    def check_window_spec(self, spec, dtype, window, d):
+        """Arch hook: ``spec`` is built from the lens the case launches; assert it
+        has the geometry the case is there to run."""
+
+    # Head counts the batch > 1 paged varlen block order depends on: 28 is no
+    # multiple of the 8 XCDs (qb_minor), MHA 8 is (hq_minor_swz).
+    @pytest.mark.parametrize(
+        "hq,hkv,decode", [(28, 4, "qb_minor"), (8, 8, "hq_minor_swz")]
+    )
+    def test_paged_varlen_head_configs_match_reference(self, hq, hkv, decode):
+        lens = [256, 1, 65, 0, 48, 17]
+        q_lens = [256, 1, 130, 0, 17, 40]
+        spec = self.varlen_spec(lens, 16, 128, "fp16", 64, hq=hq, hkv=hkv)
+        assert spec.varlen and spec.batch > 1
+        xcds = spec.chiplet_num_xcds
+        assert spec.resolved_nonpersist_decode == (
+            "hq_minor_swz" if hq % xcds == 0 else "qb_minor"
+        )
+        if xcds == 8:
+            assert spec.resolved_nonpersist_decode == decode
+        check_paged_varlen(
+            self.run,
+            self.varlen_spec,
+            self.plain_reference,
+            self.tolerance,
+            lens,
+            16,
+            128,
+            "fp16",
+            0,
+            q_lens=q_lens,
+            hq=hq,
+            hkv=hkv,
+        )
 
     @pytest.mark.parametrize("dtype,window,d", [("fp16", 256, 128), ("bf16", 0, 64)])
     def test_paged_varlen_sinks_matches_reference(self, dtype, window, d):

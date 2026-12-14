@@ -166,3 +166,56 @@ def test_one_resource_per_wave_per_kv_tile_load(arch, body, variant):
     assert i64["resources"] == i32["resources"] - 2 + tile_loads
     # The page lookup stays one per tile load, as on the i32 path.
     assert i64["page_loads"] == i32["page_loads"] == tile_loads
+
+
+def _page_base_ir(spec, arch):
+    """The paged K/V page bases in the lowered IR: the operands of the i64
+    multiply behind each K/V base pointer that makes a buffer resource; and the
+    unsigned page-id clamps."""
+    ir = _lower(spec, arch)
+    defs = dict(re.findall(r"^\s*(%\S+) = (.+)$", ir, re.M))
+    bases = re.findall(
+        r"(%\S+) = getelementptr inbounds i8, ptr addrspace\(1\) %[kv]_ptr, "
+        r"i64 (%\S+)",
+        ir,
+    )
+    rsrc_args = "".join(re.findall(r"make\.buffer\.rsrc\.p8\.p1\(([^\n]*)", ir))
+    page_bases = []
+    for ptr, offset in bases:
+        mul = re.fullmatch(r"mul (?:nsw |nuw )*i64 (\S+), (\S+)", defs.get(offset, ""))
+        if mul and re.search(re.escape(ptr) + r"\b", rsrc_args):
+            page_bases.append(mul.groups())
+    clamps = re.findall(r"icmp ult i32 \S+, %num_kv_blocks", ir)
+    return defs, page_bases, clamps
+
+
+def _widened(defs, op):
+    """The i32 value ``op`` zero-extends, or None."""
+    m = re.fullmatch(r"zext i32 (\S+) to i64", defs.get(op, ""))
+    return m and m.group(1)
+
+
+def _is_clamped_page_id(defs, value):
+    """``value`` selects the page id when it is below ``%num_kv_blocks``."""
+    sel = re.fullmatch(r"select i1 (\S+), i32 (\S+), i32 \S+", defs.get(value, ""))
+    return bool(sel) and defs.get(sel.group(1)) == (
+        f"icmp ult i32 {sel.group(2)}, %num_kv_blocks"
+    )
+
+
+@pytest.mark.parametrize("body", sorted(_BODIES))
+@pytest.mark.parametrize("arch", _ARCHS)
+def test_i64_page_base_is_formed_in_64_bits(arch, body):
+    """The clamped page id times the page's byte size is a 64-bit product of
+    zero-extended i32 operands (a 32-bit product wraps for the pages that need
+    i64); the i32 body forms no such base. An IR-form pin: the behavioural proof
+    is the bit-exact i64 GPU tests (`PagedI64Numeric`)."""
+    spec = _BODIES[body](arch)
+    defs, page_bases, _ = _page_base_ir(replace(spec, use_i64_kv_addr=True), arch)
+    assert page_bases
+    for operands in page_bases:
+        widened = [_widened(defs, op) for op in operands]
+        assert all(widened), operands
+        assert sum(_is_clamped_page_id(defs, v) for v in widened) == 1, operands
+    _, page_bases32, clamps32 = _page_base_ir(spec, arch)
+    assert not page_bases32 and not clamps32
