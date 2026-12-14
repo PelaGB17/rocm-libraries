@@ -25,9 +25,11 @@
 #include <atomic>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 using namespace hipdnn_backend;
@@ -542,6 +544,19 @@ TEST_F(TestEngineConfigDescriptor, WorkspaceLimitEdgeCasesCoverUnconstrainedBoun
         const auto* capped
             = flatbuffers::GetRoot<EngineConfig>(limited->getSerializedEngineConfig().ptr);
         EXPECT_EQ(capped->knobs()->Get(0)->value_as_IntValue()->value(), 256);
+
+        // Existing negative setting (-1 sentinel) also tightens to limit.
+        KnobSettingT negExisting;
+        negExisting.knob_id = NAME;
+        IntValueT negVal;
+        negVal.value = -1;
+        negExisting.value.Set(negVal);
+        const auto negCfg = makeConfig(negExisting);
+        const auto limitedExisting = runWithDetails(details, negCfg, 256);
+        ASSERT_NE(limitedExisting, nullptr);
+        const auto* cappedExisting
+            = flatbuffers::GetRoot<EngineConfig>(limitedExisting->getSerializedEngineConfig().ptr);
+        EXPECT_EQ(cappedExisting->knobs()->Get(0)->value_as_IntValue()->value(), 256);
     }
 }
 

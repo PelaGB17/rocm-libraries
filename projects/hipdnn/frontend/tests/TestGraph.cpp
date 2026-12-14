@@ -12811,9 +12811,9 @@ TEST_F(TestGraph, CanCapRankedPlanDeclinesEngineLookupOrKnobUnpackFailureAndInel
                                         "Float limit",
                                         false,
                                         HIPDNN_TYPE_DOUBLE,
-                                        double{500.0},
-                                        double{0.0},
-                                        double{500.0});
+                                        500.0,
+                                        0.0,
+                                        500.0);
 
         EXPECT_EQ(graph.check_support().code, ErrorCode::GRAPH_EXECUTION_PLAN_CREATION_FAILED);
     }
