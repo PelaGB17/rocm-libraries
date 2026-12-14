@@ -6976,7 +6976,11 @@ class Fn:
 
     def helper_entry(self, cls: str, meth: str):
         m = self.mod.tmap.class_module.get(cls)
-        return self.env.sig.helper(f"{m}:{cls}.{meth}") if m else None
+        e = self.env.sig.helper(f"{m}:{cls}.{meth}") if m else None
+        if e is None and cls in self.mod.tmap.class_source:
+            # a class of another rocke module paired through a header comment
+            e = self.env.sig.external_method(self.mod.tmap.class_source[cls], cls, meth)
+        return e
 
     def construct_imported(self, cls: str, node) -> CE:
         """An imported class with a C twin: a struct local plus its _init function."""
@@ -7030,7 +7034,24 @@ class Fn:
         if not recv.code.isidentifier():
             recv = self.bind(CE(recv.code, recv.t, False), cls.lower())
         self_arg = recv.code if st[1] else f"&{recv.code}"
-        args = self.c_args(cf, bound, slots, extra, node, self_arg=self_arg)
+        # a twin that takes the builder first (offset(b, d, ...)) has its receiver
+        # later: the receiver is the parameter of the class's own struct
+        pos = next(
+            (
+                n
+                for i, (t_, n) in enumerate(cf.params)
+                if i > 0
+                and t_ != T.B
+                and T.struct_of(t_)
+                and T.struct_of(t_)[0] == st[0]
+                and cf.params[0][0] == T.B
+            ),
+            None,
+        )
+        if pos is not None:
+            args = self.c_args(cf, bound, slots, extra, node, fixed={pos: self_arg})
+        else:
+            args = self.c_args(cf, bound, slots, extra, node, self_arg=self_arg)
         return self.gen_call(cf, args, attr, node)
 
     def call_replace(self, node) -> CE:

@@ -292,6 +292,16 @@ as not mechanical.
   `rocke_<stem>_<method>` when its header documents it as
   `<Class>.<method>`. A Python argument with no C parameter (for example
   `make_lds_view(exclusive=True)`) is a hole unless it is the default.
+- Imported classes: a class a package imports from another rocke module
+  (`PagedKvDescriptor` of `rocke.helpers.attention`) pairs with its C struct,
+  and its methods with their C entries, by the naming convention or by the
+  header comments of any header in the tree (the header need not be named after
+  the module): `Python: @dataclass class PagedKvDescriptor
+  (helpers/attention.py)` above the struct and `Python:
+  PagedKvDescriptor.offset(b, ...) -> Value` above the entry (the optional
+  `(<path>.py)` names the module file). Calling the class builds the struct
+  by field, a method call goes through the entry with the receiver wherever
+  the C parameter list has it (after the builder, for `offset`).
 - Generated entries are safe at the C boundary (NULL arguments, exceptions,
   long strings, `<kernel>_arch_supported`): `designs/generated_abi.md`.
 - Types come from a parity driver `<module>_emit` (`tr.record`); a module

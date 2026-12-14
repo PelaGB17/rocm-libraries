@@ -1133,6 +1133,7 @@ PENDING: tuple[PendingTest, ...] = (
         "platform/tools/translator/tests/test_derived_default.py",
         "platform/tools/translator/tests/test_except_as.py",
         "platform/tools/translator/tests/test_exception_boundary_rules.py",
+        "platform/tools/translator/tests/test_external_class_twin.py",
         "platform/tools/translator/tests/test_facts.py",
         "platform/tools/translator/tests/test_gfx950_gdn_decode_rules.py",
         "platform/tools/translator/tests/test_gfx950_kda_rules.py",

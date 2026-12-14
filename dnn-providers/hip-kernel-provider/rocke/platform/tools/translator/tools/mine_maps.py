@@ -652,6 +652,70 @@ def build_helper_sigs(
     return out, sorted(dropped)
 
 
+# `Python: PagedKvDescriptor.offset(b, ...)`, `Python: @dataclass class PagedKvDescriptor
+# (helpers/attention.py)`: the Python a declaration ports, as a header names it. The
+# optional `(<path>.py)` says which module file the name is of.
+_PY_COMMENT = re.compile(
+    r"\b(?:Python|py)\s*:\s*(?:@\w+\s+)*(?:class\s+)?([A-Za-z_][\w.]*)"
+    r"(?:\s*\(([^()]*\.py)\))?"
+)
+
+
+def python_comments(hdr_all: rsrc.CIndex) -> Dict[str, List[tuple]]:
+    """Python name -> [(declaration right below the comment, module path hint)]
+    for the top-level `Python: <name>` comments of every header (the headers that
+    are not named after their Python module included: the twin of a class of
+    rocke.helpers.attention may sit in attention_unified_selectors.h). The
+    declaration is the first symbol within 3 lines below the comment."""
+    by_file: Dict[str, List[cscan.Sym]] = {}
+    for s in hdr_all.syms:
+        if s.kind != "namespace" and not s.guard:
+            by_file.setdefault(s.file, []).append(s)
+    out: Dict[str, List[tuple]] = {}
+    for rel, comments in hdr_all.comments.items():
+        syms = sorted(by_file.get(rel, []), key=lambda s: s.line)
+        for c in comments:
+            if c.level == "body":
+                continue
+            for m in _PY_COMMENT.finditer(c.text):
+                below = [s for s in syms if 0 <= s.line - c.end_line <= 3]
+                if below:
+                    out.setdefault(m.group(1), []).append((below, m.group(2) or ""))
+    return out
+
+
+def by_comment(
+    comment_twins: Dict[str, List[tuple]],
+    hdr_all: rsrc.CIndex,
+    name: str,
+    kind: str,
+    pyrel: str,
+) -> List[cscan.Sym]:
+    """The C declaration a header comment names as the twin of Python `name`
+    (`Class.method` for a method) of the module file pyrel: a function for a
+    function or method, the `_t` typedef (else the struct tag) for a class.
+    Empty when no comment names it, or the comments disagree."""
+    found: List[cscan.Sym] = []
+    for below, hint in comment_twins.get(name, []):
+        if hint and not pyrel.endswith(hint):
+            continue
+        ok = [s for s in below if s.kind in rsrc._KIND_OK[kind]]
+        if kind == "class":
+            ok.sort(key=lambda s: not s.name.endswith("_t"))
+        if ok:
+            c = ok[0]
+            if kind == "class" and not c.name.endswith("_t"):
+                alias = [
+                    s
+                    for s in hdr_all.by_name.get(c.name + "_t", [])
+                    if s.file == c.file
+                ]
+                c = alias[0] if alias else c
+            found.append(c)
+    uniq = {(c.file, c.qualified) for c in found}
+    return found[:1] if len(uniq) == 1 else []
+
+
 def build_sigmap(tree: rsrc.Tree, tw: dict) -> dict:
     hdrs = tree.all_headers()
     hdr_all = rsrc.CIndex(tree, sorted(set(hdrs) | set(tree.bwd_cxx())))
@@ -660,6 +724,7 @@ def build_sigmap(tree: rsrc.Tree, tw: dict) -> dict:
     emits_map = helper_emits(tree, emit_ms)
     helpers, dropped = build_helper_sigs(tree, tw, hdr_all, emits_map, set())
     ext = {}
+    comment_twins = python_comments(hdr_all)
     for mod, names in sorted(external_imports(tree).items()):
         rel = mod.split(".")
         pyfile = os.path.join(tree.pyroot, *rel) + ".py"
@@ -687,6 +752,8 @@ def build_sigmap(tree: rsrc.Tree, tw: dict) -> dict:
             cands = [c for c in cands if c.kind in rsrc._KIND_OK[ps.kind]]
             same = [c for c in cands if rel[-1] in c.file]
             pick = (same or cands)[:1]
+            if not pick:
+                pick = by_comment(comment_twins, hdr_all, n, ps.kind, tree.rel(pyfile))
             e = {
                 "kind": ps.kind,
                 "python_line": ps.line,
@@ -709,6 +776,41 @@ def build_sigmap(tree: rsrc.Tree, tw: dict) -> dict:
                     )
             else:
                 e["c"] = None
+            if ps.kind == "class":
+                meths = {}
+                for q, mp in sorted(syms.items()):
+                    if mp.kind != "method" or q.split(".")[0] != n or "." not in q:
+                        continue
+                    mname = q.split(".", 1)[1]
+                    mc = [
+                        c
+                        for k in rsrc.py_keys(mp)
+                        for c in hdr_all.by_key.get(k, [])
+                        if c.kind == "function"
+                    ][:1] or by_comment(
+                        comment_twins, hdr_all, q, "method", tree.rel(pyfile)
+                    )
+                    if not mc:
+                        continue
+                    cps = c_params(mc[0])
+                    sm = slot_map(mp.params, cps, True, True)
+                    meths[mname] = {
+                        "kind": "method",
+                        "python_line": mp.line,
+                        "params": mp.params,
+                        "returns": mp.returns,
+                        "c": {
+                            "name": mc[0].qualified,
+                            "file": mc[0].file,
+                            "line": mc[0].line,
+                            "kind": "function",
+                            "params": cps,
+                            "slots": sm["slots"],
+                            "extra_c": sm["extra_c"],
+                        },
+                    }
+                if meths:
+                    e["methods"] = meths
             ent[n] = e
         ext[mod] = {"python_file": tree.rel(pyfile), "symbols": ent}
     # summary

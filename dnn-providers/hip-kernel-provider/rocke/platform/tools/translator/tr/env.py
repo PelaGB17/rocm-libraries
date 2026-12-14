@@ -402,6 +402,23 @@ class SigMap:
         py = {"params": e.get("params", []), "returns": e.get("returns") or ""}
         return {"python": py, "c": dict(c, extra_c=self._retag(py, c))}
 
+    def external_class_struct(self, module: str, name: str) -> str | None:
+        """The C struct (typedef name) the miner paired with a class of another
+        rocke module (PagedKvDescriptor of rocke.helpers.attention), or None."""
+        e = self.external.get(module, {}).get("symbols", {}).get(name)
+        c = e.get("c") if e and e.get("kind") == "class" else None
+        return c["name"] if c else None
+
+    def external_method(self, module: str, cls: str, meth: str) -> dict | None:
+        """A method of a class of another rocke module that has a C twin, in the
+        shape of a `helpers` entry. None when there is none."""
+        e = self.external.get(module, {}).get("symbols", {}).get(cls, {})
+        m = e.get("methods", {}).get(meth)
+        if not m or "slots" not in m.get("c", {}):
+            return None
+        py = {"params": m.get("params", []), "returns": m.get("returns") or ""}
+        return {"python": py, "c": dict(m["c"], extra_c=self._retag(py, m["c"]))}
+
     @staticmethod
     def _retag(py: dict, c: dict) -> list[dict]:
         """The extra C parameters of a twin, mine_maps tags the ones no Python
