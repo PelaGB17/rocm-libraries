@@ -21,6 +21,7 @@
  */
 #include "rocke/arch_domain.h"
 #include "rocke/arch_target.h"
+#include "rocke/checked_arith.h"
 #include "rocke/ir_internal.h"
 #include "rocke/lower_llvm_internal.h"
 #include "rocke/tf32_internal.h"
@@ -1314,7 +1315,7 @@ static bool ll_smem_seg_size(const rocke_type_t* stype, int64_t* out)
     int64_t seg = rocke_i_type_bytes(stype->elem);
     for(int d = 0; d < stype->rank; d++)
     {
-        if(__builtin_mul_overflow(seg, (int64_t)stype->shape[d], &seg))
+        if(rocke_mul_overflow_i64(seg, (int64_t)stype->shape[d], &seg))
             return false;
     }
     *out = seg; /* may be zero or negative: Python's int is */
@@ -1326,7 +1327,7 @@ static bool ll_smem_seg_size(const rocke_type_t* stype, int64_t* out)
 static int64_t ll_add64(rocke_lower_t* L, int64_t a, int64_t b)
 {
     int64_t r;
-    if(__builtin_add_overflow(a, b, &r))
+    if(rocke_add_overflow_i64(a, b, &r))
         rocke_ll_fail(L, ROCKE_ERR_VALUE, "smem_layout: pool size overflows 64 bits");
     return r;
 }
