@@ -51,6 +51,27 @@ METHODS = {
     ),
 }
 
+# Methods a class inherits from a rocke.* helper base class: (base class,
+# method) -> the C twin ("c"), the field the method stores into ("store") and
+# the fields (dotted paths from self) it reads, in the twin's parameter
+# order. The twin returns the value to store (a Python method that mutates
+# self has no other C shape). A call of one mutates self (tr/abi.py).
+INHERITED_METHODS = {
+    # WarpTileBlockSizeMixin._init_block_size(): block_size is derived from the
+    # warp grid while it is still the 0 sentinel
+    ("WarpTileBlockSizeMixin", "_init_block_size"): {
+        "c": "rocke_warp_tile_init_block_size",
+        "store": "block_size",
+        "args": (
+            "block_size",
+            "tile.warp_m",
+            "tile.warp_n",
+            "tile.warp_k",
+            "wave_size",
+        ),
+    },
+}
+
 
 # Attributes a C struct does not carry, derived as Python derives them.
 ATTRS = {
