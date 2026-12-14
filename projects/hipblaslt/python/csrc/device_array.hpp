@@ -27,6 +27,12 @@ namespace hipblaslt_py
         DeviceArray& operator=(const DeviceArray&) = delete;
 
         void free();
+        // Holds the array against free() (and copies) while a call outside the bindings uses its
+        // memory.
+        std::unique_lock<std::mutex> hold() const
+        {
+            return std::unique_lock<std::mutex>(mu_);
+        }
         void copy_from_host(const void* src, size_t nbytes);
         void copy_to_host(void* dst, size_t nbytes) const;
 
