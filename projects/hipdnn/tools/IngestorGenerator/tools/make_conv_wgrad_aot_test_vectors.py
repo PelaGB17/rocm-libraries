@@ -61,8 +61,21 @@ def _row(n, c, k, hi, wi, y, x, sh, sw, ph, pw, dh, dw, g, dtype="fp16"):
     struct's order): used for the hand-picked rows below, most of them lifted from the
     dgrad-sibling ad hoc golden table (``goldenRows()``)."""
     return _problem(
-        N=n, C=c, K=k, Hi=hi, Wi=wi, Y=y, X=x,
-        sH=sh, sW=sw, pH=ph, pW=pw, dH=dh, dW=dw, groups=g, dtype=dtype,
+        N=n,
+        C=c,
+        K=k,
+        Hi=hi,
+        Wi=wi,
+        Y=y,
+        X=x,
+        sH=sh,
+        sW=sw,
+        pH=ph,
+        pW=pw,
+        dH=dh,
+        dW=dw,
+        groups=g,
+        dtype=dtype,
     )
 
 
@@ -200,6 +213,24 @@ def synthetic_problems(specs) -> list:
         _row(1, 20, 320, 40, 40, 3, 3, 1, 1, 1, 1, 1, 1, 1),
         _row(1, 16, 288, 40, 40, 3, 3, 1, 1, 1, 1, 1, 1, 1),
         _row(2, 8, 8, 2, 2, 3, 3, 2, 2, 1, 1, 1, 1, 8),
+    ]
+    # An fp16 activation with an fp32 graph dW: implicit GEMM refuses it (it stores dW in
+    # the activation dtype), so only a direct instance may serve -- none does where the
+    # catalog ships no fp16 direct pipeline, which the vectors pin too.
+    rows += [
+        replace(_row(2, 64, 64, 28, 28, 3, 3, 1, 1, 1, 1, 1, 1, 1), dw_fp32=True),
+        replace(_row(4, 64, 64, 56, 56, 3, 3, 1, 1, 1, 1, 1, 1, 64), dw_fp32=True),
+        replace(_row(4, 3, 3, 64, 64, 11, 11, 1, 1, 5, 5, 1, 1, 3), dw_fp32=True),
+    ]
+    # The i32 bounds: X at exactly 2^31 bytes (one past I32_MAX: refused), the batch
+    # below it (2^31 - 2^25 bytes: served), and a two-stage scratch past
+    # MAX_WGRAD_WS_BYTES (groups * ws_replicas * K * Y * X * C/G f32) on a reduction
+    # one-stage binaries still serve.
+    rows += [
+        _row(64, 256, 64, 256, 256, 1, 1, 1, 1, 0, 0, 1, 1, 1),
+        _row(63, 256, 64, 256, 256, 1, 1, 1, 1, 0, 0, 1, 1, 1),
+        _row(2, 4096, 4096, 8, 8, 3, 3, 1, 1, 1, 1, 1, 1, 1),
+        replace(_row(2, 4096, 4096, 8, 8, 3, 3, 1, 1, 1, 1, 1, 1, 1), dtype="bf16"),
     ]
     directs = [s for s in specs if s.is_direct and not s.is_helper]
     helpers = [s for s in specs if s.is_helper]

@@ -232,7 +232,8 @@ def _direct_variant_fields() -> dict:
 
     order = list(_direct_knob_fields())
     stated = {
-        variant: set(mapping.values()) for variant, mapping in AOT_WGRAD_DIRECT_KNOBS.items()
+        variant: set(mapping.values())
+        for variant, mapping in AOT_WGRAD_DIRECT_KNOBS.items()
     }
     return {
         variant: tuple(f for f in order if f in fields)

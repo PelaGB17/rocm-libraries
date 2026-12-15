@@ -91,7 +91,9 @@ def test_every_two_stage_instance_has_its_stage2_in_the_catalog(specs):
     )
 
     shipped = {
-        (s.dtype, s.ws_replicas) for s in specs if s.direct_variant == "direct_wgrad_ws_reduce"
+        (s.dtype, s.ws_replicas)
+        for s in specs
+        if s.direct_variant == "direct_wgrad_ws_reduce"
     }
     for spec in specs:
         if spec.two_stage:
@@ -137,7 +139,9 @@ def test_every_direct_instance_has_its_cast_in_the_catalog(specs):
     )
 
     shipped = {
-        (s.dtype, s.ws_replicas) for s in specs if s.direct_variant == "direct_wgrad_ws_reduce"
+        (s.dtype, s.ws_replicas)
+        for s in specs
+        if s.direct_variant == "direct_wgrad_ws_reduce"
     }
     checked = 0
     for spec in specs:
@@ -205,9 +209,9 @@ def test_kernel_uuids_are_derived_and_stable_across_regenerations(specs):
 
 
 def test_kernel_uuids_differ_from_another_engines_namespace(specs):
-    assert tool.kernel_uuid(
-        specs[0].instance_id, "hipkernel:X"
-    ) != tool.kernel_uuid(specs[0].instance_id)
+    assert tool.kernel_uuid(specs[0].instance_id, "hipkernel:X") != tool.kernel_uuid(
+        specs[0].instance_id
+    )
 
 
 def test_every_shard_holds_only_its_own_family(specs):
@@ -283,7 +287,9 @@ def test_dumped_config_loads_back(specs):
 def test_unsupported_implicit_identities_are_named_with_their_reason(
     identities, change, reason
 ):
-    identity = copy.deepcopy(next(i for i in identities if i["algorithm"] == "implicit_gemm"))
+    identity = copy.deepcopy(
+        next(i for i in identities if i["algorithm"] == "implicit_gemm")
+    )
     identity.update(change)
     spec, why = tool.instance_spec(identity)
     assert spec is None and reason in why, why
@@ -296,8 +302,10 @@ def test_unsupported_implicit_identities_are_named_with_their_reason(
         ("direct_wgrad_dw_cols", {"direction": "direct_fwd"}, "direct_wgrad"),
         (
             "direct_wgrad_dw_cols",
-            {"knobs": '{"channels": 3, "strip": 16, "target_blocks": 2048, '
-            '"threads": 256, "nonsense": 1}'},
+            {
+                "knobs": '{"channels": 3, "strip": 16, "target_blocks": 2048, '
+                '"threads": 256, "nonsense": 1}'
+            },
             "nonsense",
         ),
     ],
@@ -332,7 +340,9 @@ def test_main_dedups_and_refuses_unsupported_unless_asked(tmp_path, identities, 
     assert "1 instance(s)" in capsys.readouterr().out
 
 
-def test_stabilize_ids_rewrites_kernel_uuids_and_refuses_referenced_ids(tmp_path, specs):
+def test_stabilize_ids_rewrites_kernel_uuids_and_refuses_referenced_ids(
+    tmp_path, specs
+):
     spec = next(s for s in specs if not s.is_direct)
     document = {
         "kernelDescriptors": [
@@ -352,3 +362,28 @@ def test_stabilize_ids_rewrites_kernel_uuids_and_refuses_referenced_ids(tmp_path
     assert fwd_tool.kernel_uuid(
         spec.instance_id, tool.PRODUCT_ENGINE
     ) != tool.kernel_uuid(spec.instance_id)
+
+
+def test_the_native_pack_states_the_python_arch_facts():
+    """Gfx942ConvWgradGeometry.hpp's gfx942 facts are rocKE's: the CU count the split-K
+    formula and the fallback order read (rocke.helpers.split_k.num_cus) and the LDS a
+    workgroup can allocate (ArchTarget.lds_capacity_bytes), one home each."""
+    import re
+
+    from rocke.core.arch.target import ArchTarget
+    from rocke.helpers.split_k import num_cus
+
+    header = (
+        _REPO
+        / "dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs"
+        / "Gfx942ConvWgradGeometry.hpp"
+    ).read_text()
+    cus = re.search(r"constexpr int64_t NUM_CUS = (\d+);", header)
+    target = re.search(r'Target GFX942\{"gfx942", (\d+), (\d+)\};', header)
+    assert cus and target
+    arch = ArchTarget.from_gfx("gfx942")
+    assert int(cus.group(1)) == num_cus("gfx942")
+    assert int(target.group(1)) == arch.wave_size
+    assert int(target.group(2)) == arch.lds_capacity_bytes
+    # planScore reads the one constant, not a second CU count.
+    assert "CU_COUNT = static_cast<double>(NUM_CUS)" in header
