@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import copy
 import json
 import multiprocessing
 import os
@@ -55,6 +56,16 @@ import make_conv_aot_config as _fwd  # noqa: E402
 
 #: The shipped wgrad engine: its own product engine (ids are uuid5 of instance_id).
 PRODUCT_ENGINE = "hipkernel:Gfx942ConvWgradAot"
+#: The trained sort_kernel_catalog ranker(s) the product engine's UED binds per arch,
+#: beside the native default, and the catalog they were trained on
+#: (tools/catalog_fingerprint.py over every shipped KDP of the bundle). The generator
+#: config carries both as engine.heuristics / engine.trained_catalog_sha256, and
+#: tests/test_trained_rankers.py fails when the shipped catalog moves away from the
+#: trained one: retrain (hipdnn-uhd skill) and update both, or drop the binding.
+TRAINED_RANKERS = {"gfx942": ["ae3dc037-19cf-4e86-ba82-cf5ed06edbb0"]}
+TRAINED_CATALOG_SHA256 = {
+    "gfx942": "6caa8d42085013368ed0fa8c60dfb79a4c9f287578afb6d9afc0a397de13c04e"
+}
 #: The rocKE adapter every kernel of the bundle is built by.
 ADAPTER_SOURCE = "builders/common/convolution_backward_filter.py"
 ADAPTER_BUILDER = "build_gfx942_conv_wgrad_aot"
@@ -612,15 +623,20 @@ def build_config(
     }
     if engine_name != PRODUCT_ENGINE:
         engine["native_symbols_from"] = PRODUCT_ENGINE
+    elif TRAINED_RANKERS:
+        # Another engine name is another catalog: only the product engine ships them.
+        engine["heuristics"] = {"sort_kernel_catalog": copy.deepcopy(TRAINED_RANKERS)}
+        engine["trained_catalog_sha256"] = dict(TRAINED_CATALOG_SHA256)
     return {
         "dialect": "packaged",
         "authored_subpath": authored_subpath or f"rocKE/{engine_slug(engine_name)}",
         "engine": engine,
         "kmd_fields": kmd_fields(),
         "kernel_source_kind": "rocke",
-        # The wgrad launch bakes no sub-GEMM record table or MFMA weight scratch; the
-        # native handler needs no per-problem workspace sizing.
-        "workspace_policy": "none",
+        # The plans lay out a workspace (a two-stage instance's f32 scratch, the folded
+        # pipelines' partial slots, a direct pipeline's fp32 dW on a 16-bit graph dW),
+        # sized per problem by the native handler's workspaceBytes.
+        "workspace_policy": "derived",
         "graph_match": {"shape": "shared_shape", "discriminator": "none"},
         "specialization": {
             "metadata_fields": metadata,

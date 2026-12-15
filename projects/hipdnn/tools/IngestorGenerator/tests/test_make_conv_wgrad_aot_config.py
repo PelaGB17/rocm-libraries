@@ -1,14 +1,10 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""Tests for tools/make_conv_wgrad_aot_config.py.
-
-Phase 1 only: there is no shipped hipkernel:Gfx942ConvWgradAot bundle yet (the native
-pack and its generated KDPs are a later phase), so this covers what Phase 1 owns --
-instance_spec conversion correctness, sharding, UUID stability, and the generator
-config this tool emits loading back -- not the descriptors/artifacts a build would
-produce. Compare tests/test_make_conv_dgrad_aot_config.py, the sibling whose bundle
-already ships.
+"""Tests for tools/make_conv_wgrad_aot_config.py: instance_spec conversion correctness,
+sharding, UUID stability, the trained-ranker binding, and the generator config this
+tool emits loading back. The shipped hipkernel:Gfx942ConvWgradAot bundle's ranker is
+gated by tests/test_trained_rankers.py. Compare tests/test_make_conv_dgrad_aot_config.py.
 """
 
 import collections
@@ -244,12 +240,27 @@ def test_generated_config_expands_to_one_kernel_per_instance(tmp_path, specs):
 def test_the_config_borrows_no_native_symbols(specs):
     config = tool.build_config(specs)
     assert "native_symbols_from" not in config["engine"]
-    assert config["workspace_policy"] == "none"
+    assert config["workspace_policy"] == "derived"
     other = tool.build_config(specs[:3], "hipkernel:Gfx942ConvWgradAotSeed")
     assert other["engine"]["native_symbols_from"] == tool.PRODUCT_ENGINE
+    # Only the product engine binds the trained ranker (another name, another catalog).
+    assert "heuristics" not in other["engine"]
     assert tool.kernel_uuid(specs[0].instance_id, "hipkernel:X") != tool.kernel_uuid(
         specs[0].instance_id
     )
+
+
+def test_the_config_binds_the_trained_ranker_and_its_catalog(tmp_path, specs):
+    """The generator config, not a hand edit of the UED, binds the shipped ranker,
+    beside the catalog it was trained on (tests/test_trained_rankers.py gates both)."""
+    engine = tool.build_config(specs)["engine"]
+    assert engine["heuristics"] == {"sort_kernel_catalog": tool.TRAINED_RANKERS}
+    assert engine["trained_catalog_sha256"] == tool.TRAINED_CATALOG_SHA256
+    path = tmp_path / "wgrad.yaml"
+    path.write_text(tool.dump_config(tool.build_config(specs)))
+    config = load_config(path)
+    assert config.engine.heuristics["sort_kernel_catalog"] == tool.TRAINED_RANKERS
+    assert config.engine.trained_catalog_sha256 == tool.TRAINED_CATALOG_SHA256
 
 
 def test_dumped_config_loads_back(specs):
