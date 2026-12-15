@@ -25,6 +25,7 @@ Documentation for rocRAND is available at
 
 * Improved MTGP32 host API performance by using one block-wide barrier per generation step instead of two, and by loading block-uniform generator parameters into registers once per kernel instead of reloading them from shared memory every step. The generated values are unchanged.
 * Improved the performance of the MTGP32 device API functions `rocrand_normal` and `rocrand_log_normal` (`float`) by using hardware `log`, `sqrt` and `exp` instructions in the inverse-CDF transform. The values returned by these functions differ slightly from previous versions; their statistical distribution is unchanged. The host API is not affected.
+* Improved the performance of the device API functions `rocrand_normal`, `rocrand_normal2`, `rocrand_normal4`, `rocrand_log_normal`, `rocrand_log_normal2` and `rocrand_log_normal4` (`float`) for the XORWOW, Philox, MRG31k3p, MRG32k3a, LFSR113 and Threefry generators by using hardware `log` and `sqrt` instructions in the Box-Muller transform. The values returned by these functions differ slightly from previous versions (normal values by at most 2 ulp); their statistical distribution is unchanged. Define `ROCRAND_PRECISE_BOX_MULLER` before including rocRAND headers to get the previous values. The host API is not affected.
 
 ### Resolved Issues
 

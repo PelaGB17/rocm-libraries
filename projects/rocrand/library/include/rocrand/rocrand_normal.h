@@ -309,6 +309,116 @@ float normal_distribution_fast(unsigned int x)
 #endif
 }
 
+#if defined(__HIP_DEVICE_COMPILE__) && defined(__AMDGCN__) && !defined(ROCRAND_PRECISE_BOX_MULLER)
+/// \brief Box-Muller radius sqrt(-2 ln(u)) using the hardware instructions (v_log_f32,
+///   v_sqrt_f32, about 1 ulp each) instead of the full-precision, denormal-safe sequences that
+///   logf() and sqrtf() expand to by default.
+///
+/// The denormal handling is never needed here: u is in [2^-32, 1], so it is never denormal and
+/// -2 ln(u) is either 0 or >= 2^-23. ln(2) is folded into the constant, since v_log_f32
+/// computes log2: -2 ln(u) = -2 ln(2) log2(u).
+__forceinline__ __device__
+float box_muller_radius_fast(float u)
+{
+    #if defined(__has_builtin) && __has_builtin(__builtin_amdgcn_logf)
+    return fast_sqrtf(-1.3862943611198906f * __builtin_amdgcn_logf(u)); // -2 ln(2) * log2(u)
+    #else
+    return fast_sqrtf(-2.0f * fast_logf(u));
+    #endif
+}
+#endif
+
+/// \brief Faster variant of box_muller(), used only by the device API.
+///
+/// On AMD GPUs the radius sqrt(-2 ln(u)) is computed with the hardware log and square root
+/// (see box_muller_radius_fast()). Both radii are within about 1 ulp of the exact value, so
+/// individual results differ from box_muller() by at most 2 ulp; the distribution is unchanged.
+/// The angle still uses __sincosf(), as box_muller() does. The host API keeps using
+/// box_muller(), so its output is unchanged.
+///
+/// Define ROCRAND_PRECISE_BOX_MULLER before including rocRAND headers to make this function
+/// return exactly the same values as box_muller().
+__forceinline__ __device__ __host__
+float2 box_muller_fast(unsigned int x, unsigned int y)
+{
+#if defined(__HIP_DEVICE_COMPILE__) && defined(__AMDGCN__) && !defined(ROCRAND_PRECISE_BOX_MULLER)
+    float2 result;
+    float  u = fmaf(x, ROCRAND_2POW32_INV, ROCRAND_2POW32_INV);
+    float  v = fmaf(y, ROCRAND_2POW32_INV_2PI, ROCRAND_2POW32_INV_2PI);
+    float  s = box_muller_radius_fast(u);
+    __sincosf(v, &result.x, &result.y);
+    result.x *= s;
+    result.y *= s;
+    return result;
+#else
+    return ::rocrand_device::detail::box_muller(x, y);
+#endif
+}
+
+__forceinline__ __device__ __host__
+float2 box_muller_fast(unsigned long long v)
+{
+    unsigned int x = static_cast<unsigned int>(v);
+    unsigned int y = static_cast<unsigned int>(v >> 32);
+
+    return box_muller_fast(x, y);
+}
+
+/// \brief Faster variant of mrg_box_muller(), used only by the device API.
+///
+/// Same approach and opt-out (ROCRAND_PRECISE_BOX_MULLER) as box_muller_fast(). u is in
+/// (0, 1] with a granularity of at least 2^-32, so it is never denormal.
+template<typename state_type>
+__forceinline__ __device__ __host__
+float2 mrg_box_muller_fast(unsigned int x, unsigned int y)
+{
+#if defined(__HIP_DEVICE_COMPILE__) && defined(__AMDGCN__) && !defined(ROCRAND_PRECISE_BOX_MULLER)
+    float2 result;
+    float  u = rocrand_device::detail::mrg_uniform_distribution<state_type>(x);
+    float  v = rocrand_device::detail::mrg_uniform_distribution<state_type>(y) * ROCRAND_2PI;
+    float  s = box_muller_radius_fast(u);
+    __sincosf(v, &result.x, &result.y);
+    result.x *= s;
+    result.y *= s;
+    return result;
+#else
+    return ::rocrand_device::detail::mrg_box_muller<state_type>(x, y);
+#endif
+}
+
+__forceinline__ __device__ __host__
+float2 normal_distribution2_fast(unsigned int v1, unsigned int v2)
+{
+    return ::rocrand_device::detail::box_muller_fast(v1, v2);
+}
+
+__forceinline__ __device__ __host__
+float2 normal_distribution2_fast(uint2 v)
+{
+    return ::rocrand_device::detail::box_muller_fast(v.x, v.y);
+}
+
+__forceinline__ __device__ __host__
+float2 normal_distribution2_fast(unsigned long long v)
+{
+    return ::rocrand_device::detail::box_muller_fast(v);
+}
+
+__forceinline__ __device__ __host__
+float4 normal_distribution4_fast(uint4 v)
+{
+    float2 r1 = ::rocrand_device::detail::box_muller_fast(v.x, v.y);
+    float2 r2 = ::rocrand_device::detail::box_muller_fast(v.z, v.w);
+    return float4{r1.x, r1.y, r2.x, r2.y};
+}
+
+template<typename state_type>
+__forceinline__ __device__ __host__
+float2 mrg_normal_distribution2_fast(unsigned int v1, unsigned int v2)
+{
+    return ::rocrand_device::detail::mrg_box_muller_fast<state_type>(v1, v2);
+}
+
 __forceinline__ __device__ __host__
 float2 normal_distribution2(unsigned int v1, unsigned int v2)
 {
@@ -447,7 +557,7 @@ float rocrand_normal(rocrand_state_philox4x32_10* state)
     auto state1 = rocrand(state);
     auto state2 = rocrand(state);
 
-    float2 r = rocrand_device::detail::normal_distribution2(state1, state2);
+    float2 r = rocrand_device::detail::normal_distribution2_fast(state1, state2);
     bm_helper::save_float(state, r.y);
     return r.x;
 }
@@ -473,7 +583,7 @@ float2 rocrand_normal2(rocrand_state_philox4x32_10* state)
     auto state1 = rocrand(state);
     auto state2 = rocrand(state);
 
-    return rocrand_device::detail::normal_distribution2(state1, state2);
+    return rocrand_device::detail::normal_distribution2_fast(state1, state2);
 }
 
 /**
@@ -493,7 +603,7 @@ float2 rocrand_normal2(rocrand_state_philox4x32_10* state)
 __forceinline__ __device__ __host__
 float4 rocrand_normal4(rocrand_state_philox4x32_10* state)
 {
-    return rocrand_device::detail::normal_distribution4(rocrand4(state));
+    return rocrand_device::detail::normal_distribution4_fast(rocrand4(state));
 }
 
 /**
@@ -598,7 +708,8 @@ float rocrand_normal(rocrand_state_mrg31k3p* state)
     auto state2 = state->next();
 
     float2 r
-        = rocrand_device::detail::mrg_normal_distribution2<rocrand_state_mrg31k3p>(state1, state2);
+        = rocrand_device::detail::mrg_normal_distribution2_fast<rocrand_state_mrg31k3p>(state1,
+                                                                                        state2);
     bm_helper::save_float(state, r.y);
     return r.x;
 }
@@ -624,7 +735,8 @@ float2 rocrand_normal2(rocrand_state_mrg31k3p* state)
     auto state1 = state->next();
     auto state2 = state->next();
 
-    return rocrand_device::detail::mrg_normal_distribution2<rocrand_state_mrg31k3p>(state1, state2);
+    return rocrand_device::detail::mrg_normal_distribution2_fast<rocrand_state_mrg31k3p>(state1,
+                                                                                         state2);
 }
 
 /**
@@ -716,7 +828,8 @@ float rocrand_normal(rocrand_state_mrg32k3a* state)
     auto state2 = state->next();
 
     float2 r
-        = rocrand_device::detail::mrg_normal_distribution2<rocrand_state_mrg32k3a>(state1, state2);
+        = rocrand_device::detail::mrg_normal_distribution2_fast<rocrand_state_mrg32k3a>(state1,
+                                                                                        state2);
     bm_helper::save_float(state, r.y);
     return r.x;
 }
@@ -742,7 +855,8 @@ float2 rocrand_normal2(rocrand_state_mrg32k3a* state)
     auto state1 = state->next();
     auto state2 = state->next();
 
-    return rocrand_device::detail::mrg_normal_distribution2<rocrand_state_mrg32k3a>(state1, state2);
+    return rocrand_device::detail::mrg_normal_distribution2_fast<rocrand_state_mrg32k3a>(state1,
+                                                                                         state2);
 }
 
 /**
@@ -831,7 +945,7 @@ float rocrand_normal(rocrand_state_xorwow* state)
     }
     auto   state1 = rocrand(state);
     auto   state2 = rocrand(state);
-    float2 r      = rocrand_device::detail::normal_distribution2(state1, state2);
+    float2 r      = rocrand_device::detail::normal_distribution2_fast(state1, state2);
     bm_helper::save_float(state, r.y);
     return r.x;
 }
@@ -856,7 +970,7 @@ float2 rocrand_normal2(rocrand_state_xorwow* state)
 {
     auto state1 = rocrand(state);
     auto state2 = rocrand(state);
-    return rocrand_device::detail::normal_distribution2(state1, state2);
+    return rocrand_device::detail::normal_distribution2_fast(state1, state2);
 }
 
 /**
@@ -960,7 +1074,7 @@ float2 rocrand_normal2(rocrand_state_mtgp32* state)
 {
     auto state1 = rocrand(state);
     auto state2 = rocrand(state);
-    return rocrand_device::detail::normal_distribution2(state1, state2);
+    return rocrand_device::detail::normal_distribution2_fast(state1, state2);
 }
 
 /**
@@ -1189,7 +1303,7 @@ float2 rocrand_normal2(rocrand_state_lfsr113* state)
     auto state1 = rocrand(state);
     auto state2 = rocrand(state);
 
-    return rocrand_device::detail::normal_distribution2(state1, state2);
+    return rocrand_device::detail::normal_distribution2_fast(state1, state2);
 }
 
 /**
@@ -1271,7 +1385,7 @@ float rocrand_normal(rocrand_state_threefry2x32_20* state)
 __forceinline__ __device__ __host__
 float2 rocrand_normal2(rocrand_state_threefry2x32_20* state)
 {
-    return rocrand_device::detail::normal_distribution2(rocrand2(state));
+    return rocrand_device::detail::normal_distribution2_fast(rocrand2(state));
 }
 
 /**
@@ -1351,7 +1465,7 @@ float rocrand_normal(rocrand_state_threefry2x64_20* state)
 __forceinline__ __device__ __host__
 float2 rocrand_normal2(rocrand_state_threefry2x64_20* state)
 {
-    return rocrand_device::detail::normal_distribution2(rocrand(state));
+    return rocrand_device::detail::normal_distribution2_fast(rocrand(state));
 }
 
 /**
@@ -1430,7 +1544,7 @@ float2 rocrand_normal2(rocrand_state_threefry4x32_20* state)
     auto state1 = rocrand(state);
     auto state2 = rocrand(state);
 
-    return rocrand_device::detail::normal_distribution2(state1, state2);
+    return rocrand_device::detail::normal_distribution2_fast(state1, state2);
 }
 
 /**
@@ -1509,7 +1623,7 @@ float2 rocrand_normal2(rocrand_state_threefry4x64_20* state)
     auto state1 = rocrand(state);
     auto state2 = rocrand(state);
 
-    return rocrand_device::detail::normal_distribution2(state1, state2);
+    return rocrand_device::detail::normal_distribution2_fast(state1, state2);
 }
 
 /**
