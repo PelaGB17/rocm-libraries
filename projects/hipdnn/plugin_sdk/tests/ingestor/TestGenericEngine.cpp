@@ -147,15 +147,18 @@ TEST(TestIngestorGenericEngine, GetDetailsReportsTheEnginesKnobs)
     // The UED name, so a graph-time record identifies its engine the same way the
     // getEngineName entry point does.
     EXPECT_EQ(wrapper.name(), "test:engine");
-    // GenericEngine::getDetails() always prepends the out-of-band benchmarking knob (Task 1.4).
-    ASSERT_EQ(wrapper.knobCount(), 3U);
+    // GenericEngine::getDetails() always prepends the out-of-band global knobs
+    // (benchmarking and workspace_size_limit).
+    ASSERT_EQ(wrapper.knobCount(), 4U);
     EXPECT_EQ(wrapper.getKnobByName(BLOCK_SIZE).knobId(), BLOCK_SIZE);
     const auto& knobs = wrapper.knobWrappers();
-    ASSERT_EQ(knobs.size(), 3U);
+    ASSERT_EQ(knobs.size(), 4U);
     EXPECT_EQ(knobs[0]->knobId(), "global.benchmarking");
     EXPECT_EQ(knobs[0]->description(), "Enable benchmarking");
-    EXPECT_EQ(knobs[1]->knobId(), "block_size");
-    EXPECT_EQ(knobs[2]->knobId(), "dtype");
+    EXPECT_EQ(knobs[1]->knobId(), "global.workspace_size_limit");
+    EXPECT_EQ(knobs[1]->description(), "Workspace size limit in bytes");
+    EXPECT_EQ(knobs[2]->knobId(), "block_size");
+    EXPECT_EQ(knobs[3]->knobId(), "dtype");
 }
 
 /// Absent numerical_notes stays absent in the buffer (the backend reads that as unknown);
@@ -256,9 +259,11 @@ TEST(TestIngestorGenericEngine, GetDetailsAdvertisesExactlyTheBenchmarkingKnobWh
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::EngineDetailsWrapper wrapper(details.ptr,
                                                                                      details.size);
     ASSERT_TRUE(wrapper.isValid());
-    ASSERT_EQ(wrapper.knobCount(), 1U);
+    ASSERT_EQ(wrapper.knobCount(), 2U);
     EXPECT_EQ(wrapper.getKnobByName(hipdnn_plugin_sdk::BENCHMARKING_KNOB_NAME).knobId(),
               hipdnn_plugin_sdk::BENCHMARKING_KNOB_NAME);
+    EXPECT_EQ(wrapper.getKnobByName(hipdnn_plugin_sdk::WORKSPACE_SIZE_LIMIT_KNOB_NAME).knobId(),
+              hipdnn_plugin_sdk::WORKSPACE_SIZE_LIMIT_KNOB_NAME);
 }
 
 /// The out-of-band knob never enters EngineDescriptor.knobs, so a UED declaring no

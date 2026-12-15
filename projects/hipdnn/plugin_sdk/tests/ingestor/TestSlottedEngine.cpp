@@ -332,6 +332,7 @@ TEST_F(TestSlottedEngineDefault, AdvertisesOneKnobPerSlotFieldWithValuesOverThat
 
     EXPECT_EQ(ids,
               (std::set<std::string>{hipdnn_plugin_sdk::BENCHMARKING_KNOB_NAME,
+                                     hipdnn_plugin_sdk::WORKSPACE_SIZE_LIMIT_KNOB_NAME,
                                      "prep.block_m",
                                      "dkdv.block_m",
                                      "dq.block_m"}));
