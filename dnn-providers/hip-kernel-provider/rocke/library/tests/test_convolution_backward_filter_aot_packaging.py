@@ -374,13 +374,14 @@ def test_implicit_gemm_split_k_matches_resolve_conv_split_k(catalog, shape):
 
 
 def test_direct_plans_match_the_dispatchers_grid_block_and_buffers(catalog):
-    """The direct-family plan (grid, block, buffers) on an fp32 graph dW -- the
-    dW the dispatcher's direct plans write -- matches
-    ``dispatch.grouped_convolution.launch_plan_for`` exactly, for every shape
-    and dtype reaching a direct instance."""
+    """The direct-family plan on the graph's 16-bit dW -- its pass, the fold of
+    a folded family, the cast of the fp32 dW -- matches
+    ``dispatch.grouped_convolution.launch_plan_for`` exactly (grid, block,
+    buffers, every by-value argument, the scratch sizes and what is zeroed),
+    for every shape and dtype reaching a direct instance: the dispatcher's
+    direct plans write the request's 16-bit dW too."""
     checked = 0
     for name, problem in {**_SHAPES, **_SHAPES_BF16}.items():
-        problem = replace(problem, dw_fp32=True)
         req = _req(problem)
         for inst_spec in registered_conv_grouped_instances(_ARCH, direction="wgrad"):
             ident = inst_spec.identity
@@ -395,10 +396,26 @@ def test_direct_plans_match_the_dispatchers_grid_block_and_buffers(catalog):
             assert plan is not None, (ident.label(), why)
             theirs = gc.launch_plan_for(req, inst_spec)
             assert len(plan.steps) == len(theirs.steps), ident.label()
+            assert {n: size for n, _, size in plan.workspaces} == dict(
+                theirs.workspaces
+            ), ident.label()
+            zeroed = {"dw"} if plan.zero_dw else set()
+            if plan.zero_ws:
+                zeroed.add("ws")
+            assert set(theirs.zero) == zeroed, ident.label()
+            sizes = {
+                n: plan.buffer_bytes(n)
+                for n in ("dy", "x", "dw", *(n for n, _, _ in plan.workspaces))
+            }
+            ptrs = dict.fromkeys(sizes, 0)
             for mine, step in zip(plan.steps, theirs.steps):
                 assert mine.grid == step.grid, (ident.label(), mine.grid, step.grid)
                 assert (mine.block, 1, 1) == step.block, ident.label()
                 assert mine.buffers == step.buffers, ident.label()
+                values = theirs.values(step, ptrs, sizes)
+                assert {n: values[n] for n, _ in mine.values} == dict(
+                    mine.values
+                ), ident.label()
             checked += 1
     assert checked > 0
 

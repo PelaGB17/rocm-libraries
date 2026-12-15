@@ -79,6 +79,7 @@ from builders.common.conv_aot_launch import (
 )
 from dispatch.grouped_convolution import (
     DEFAULT_LLVM_FLAVORS,
+    DIRECT_WGRAD_CAST_WS_REPLICAS,
     ConvGroupedRequest,
     direct_geometry,
     implicit_wgrad_grid,
@@ -939,8 +940,8 @@ def gfx942_conv_wgrad_aot_ws_reduce_fields(spec: Gfx942ConvWgradAotSpec) -> dict
 
 #: The ``ws_replicas`` of the Stage 2 fold a direct instance launches as the
 #: cast of its fp32 dW into a 16-bit graph dW: one slab, so the fold is a single
-#: load and a convert.
-CAST_WS_REPLICAS = 1
+#: load and a convert -- the dispatcher's own cast.
+CAST_WS_REPLICAS = DIRECT_WGRAD_CAST_WS_REPLICAS
 
 
 def gfx942_conv_wgrad_aot_cast_fields(spec: Gfx942ConvWgradAotSpec) -> dict:

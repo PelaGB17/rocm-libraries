@@ -799,6 +799,24 @@ def _cache_side_plan(spec, req, ptrs, sizes):
         return [step, _stage2_step(ident, problem, ptrs, sizes)], workspaces, rt.table
     plan, why, helpers = _direct_plan(spec, req)
     assert plan is not None, why
+    run_steps = list(plan.steps)
+    workspaces = dict(plan.workspaces)
+    cast = None
+    if ident.direction == "direct_wgrad" and ident.dtype_a != "fp32":
+        # The run path times the fp32 dW the pipeline accumulates, written
+        # straight into dw; the dispatcher writes the request's 16-bit dw:
+        # that fp32 dW is a scratch (after a folded family's partial slots
+        # in ws) and a one-slab Stage 2 casts it into dw, as the gfx942 AOT
+        # adapter's plan does.
+        dw32 = "ws_dw" if ident.algorithm in DIRECT_WGRAD_FOLDED else "ws"
+        run_steps = [
+            dataclasses.replace(
+                st, buffers=tuple(dw32 if b == "dw" else b for b in st.buffers)
+            )
+            for st in run_steps
+        ]
+        cast = _direct_wgrad_cast(ident, _direct_problem(req), dw32, ptrs, sizes)
+        workspaces[dw32] = cast[-1]
     steps = [
         (
             identity,
@@ -815,17 +833,53 @@ def _cache_side_plan(spec, req, ptrs, sizes):
             (ident, *helpers)
             if gc._split_c(ident) > 1 or ident.algorithm in DIRECT_WGRAD_FOLDED
             else (*helpers, ident),
-            plan.steps,
+            run_steps,
             strict=True,
         )
     ]
-    return steps, dict(plan.workspaces), ()
+    if cast is not None:
+        steps.append(cast[:-1])
+    return steps, workspaces, ()
+
+
+def _direct_wgrad_cast(ident, problem, src, ptrs, sizes):
+    """The cast step a 16-bit direct wgrad plan ends with, as the gfx942 AOT
+    adapter builds it, plus its fp32 dW's byte size."""
+    from kernels.common.conv_wgrad_workspace_reduce import (
+        wgrad_reduce_aot_spec,
+        wgrad_reduce_signature,
+    )
+    from kernels.conv.direct_aot_jobs import wgrad_ws_reduce_identity
+
+    reduce_spec = wgrad_reduce_aot_spec(ident.dtype_a, 1)
+    wg_m, wg_n = problem.total_k, problem.KH * problem.KW * problem.cpg
+    cast_id = dataclasses.replace(
+        wgrad_ws_reduce_identity(ident.arch, ident.wave_size, 1, ident.dtype_a),
+        llvm_flavor=ident.llvm_flavor,
+    )
+    return (
+        cast_id,
+        (-(-wg_n // reduce_spec.tile_n), -(-wg_m // reduce_spec.tile_m), 1),
+        (reduce_spec.block_size, 1, 1),
+        [a["name"] for a in wgrad_reduce_signature(reduce_spec)],
+        (src, None, "dw"),
+        {
+            "ws_ptr": ptrs[src],
+            "dw_ptr": ptrs["dw"],
+            "wg_M": wg_m,
+            "wg_N": wg_n,
+            "ws_bytes": sizes[src],
+            "dw_bytes": sizes["dw"],
+            "groups": 1,
+        },
+        4 * wg_m * wg_n,
+    )
 
 
 _PTRS = {
     name: 0x1000 * (i + 1)
     for i, name in enumerate(
-        ("x", "w", "y", "dy", "dx", "dw", "ws", "ws_t", "ws_coa", "ws_split")
+        ("x", "w", "y", "dy", "dx", "dw", "ws", "ws_dw", "ws_t", "ws_coa", "ws_split")
     )
 }
 _PTRS["sub_gemms"] = _UploadRecorder.PTR
@@ -861,7 +915,7 @@ def test_launch_plan_matches_the_aot_run_path(arch, direction, shape):
         own = plan.steps[
             0
             if gc._split_c(_ident) > 1
-            or _ident.algorithm in DIRECT_WGRAD_FOLDED
+            or _ident.direction == "direct_wgrad"
             or _ident.needs_stage2
             else -1
         ]
@@ -1426,6 +1480,35 @@ def test_two_stage_wgrad_serves_odd_and_even_dw_rows():
             assert conv.workspace == "ws" and fold.buffers == ("ws", None, "dw")
             assert fold.identity == r.spec.helpers[0]
             assert {a["name"] for a in conv.signature} >= {"ws_ptr", "ws_bytes"}
+
+
+def test_direct_wgrad_plans_write_the_requests_16_bit_dw():
+    """Every direct wgrad pipeline accumulates fp32; on a 16-bit request only
+    the last step, the one-slab Stage 2 cast, writes ``dw`` (sized for the
+    request's dtype), reading the fp32 dW from a scratch sized for fp32."""
+    checked = 0
+    for name in sorted(_WGRAD_SHAPES):
+        req = _case_req(_WGRAD_ARCH, "wgrad", name)
+        for r in gc.dispatch_conv_grouped_all(req):
+            ident = r.spec.identity
+            if not ident.is_direct:
+                continue
+            assert ident.dtype_a == req.dtype != "fp32"
+            plan = gc.launch_plan_for(r.request, r.spec)
+            *body, cast = plan.steps
+            assert all(st.buffers[2] != "dw" for st in body), ident.label()
+            assert cast.identity == r.spec.helpers[-1]
+            assert (cast.identity.algorithm, json.loads(cast.identity.knobs)) == (
+                "direct_wgrad_ws_reduce",
+                {"ws_replicas": gc.DIRECT_WGRAD_CAST_WS_REPLICAS},
+            )
+            assert cast.identity.dtype_d == req.dtype
+            assert cast.buffers[1:] == (None, "dw")
+            k = req.K
+            dw_elems = k * req.Y * req.X * (req.C // req.G)
+            assert plan.workspaces[cast.buffers[0]] == 4 * dw_elems, ident.label()
+            checked += 1
+    assert checked
 
 
 def test_one_stage_split_wgrad_zeroes_dw():

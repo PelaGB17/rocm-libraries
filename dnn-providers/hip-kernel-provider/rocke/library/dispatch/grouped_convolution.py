@@ -683,6 +683,20 @@ def _split_c(identity: KernelIdentity) -> int:
     return int(_instance_knobs(identity).get("split_c", 1))
 
 
+#: The ``ws_replicas`` of the Stage 2 fold (``direct_wgrad_ws_reduce``) a direct
+#: wgrad instance launches as the cast of its fp32 dW into the request's
+#: 16-bit dW: one slab, so the fold is a single load and a convert. The gfx942
+#: wgrad AOT adapter's cast is the same binary.
+DIRECT_WGRAD_CAST_WS_REPLICAS = 1
+
+
+def _direct_wgrad_casts_dw(identity: KernelIdentity) -> bool:
+    """Whether a direct wgrad instance's fp32 dW is cast into a 16-bit one:
+    every direct wgrad pipeline accumulates fp32, the request's dW is in its
+    activation dtype."""
+    return identity.direction == "direct_wgrad" and identity.dtype_a != "fp32"
+
+
 def _instance_helpers(identity: KernelIdentity) -> tuple[KernelIdentity, ...]:
     """The helper binaries an instance launches besides its own kernel.
 
@@ -712,22 +726,39 @@ def _instance_helpers(identity: KernelIdentity) -> tuple[KernelIdentity, ...]:
             identity.arch, identity.wave_size, split_c, identity.dtype_a
         )
         return (dataclasses.replace(reduce_id, llvm_flavor=identity.llvm_flavor),)
-    if identity.algorithm in DIRECT_WGRAD_FOLDED:
-        from kernels.conv.direct_aot_jobs import _caps_of, _helper_identity
+    if identity.direction == "direct_wgrad":
+        helpers = []
+        if identity.algorithm in DIRECT_WGRAD_FOLDED:
+            from kernels.conv.direct_aot_jobs import _caps_of, _helper_identity
 
-        caps = _caps_of(identity)
-        fold_knobs = direct_wgrad_fold_knobs(
-            identity.algorithm, caps.KH, caps.KW, caps.cpg
+            caps = _caps_of(identity)
+            fold_knobs = direct_wgrad_fold_knobs(
+                identity.algorithm, caps.KH, caps.KW, caps.cpg
+            )
+            helpers.append(
+                _helper_identity(
+                    identity.arch,
+                    identity.wave_size,
+                    DIRECT_WGRAD_FOLD,
+                    caps,
+                    fold_knobs,
+                    identity.dtype_a,
+                )
+            )
+        if _direct_wgrad_casts_dw(identity):
+            from kernels.conv.direct_aot_jobs import wgrad_ws_reduce_identity
+
+            helpers.append(
+                wgrad_ws_reduce_identity(
+                    identity.arch,
+                    identity.wave_size,
+                    DIRECT_WGRAD_CAST_WS_REPLICAS,
+                    identity.dtype_a,
+                )
+            )
+        return tuple(
+            dataclasses.replace(h, llvm_flavor=identity.llvm_flavor) for h in helpers
         )
-        fold_id = _helper_identity(
-            identity.arch,
-            identity.wave_size,
-            DIRECT_WGRAD_FOLD,
-            caps,
-            fold_knobs,
-            identity.dtype_a,
-        )
-        return (dataclasses.replace(fold_id, llvm_flavor=identity.llvm_flavor),)
     if identity.algorithm not in DIRECT_MFMA_DGRAD:
         return ()
     return tuple(
@@ -969,8 +1000,10 @@ class ConvLaunchPlan:
     dgrad ``sub_gemms``, a device copy of the i32 table ``sub_gemm_table``
     (``num_sub_gemms`` records). ``zero`` names the buffers to clear before
     every run, because a step accumulates into them: dW under an
-    implicit-GEMM wgrad's packed split-K atomic or an unfolded direct wgrad
-    pipeline's atomic add, the f32 scratch under a two-stage wgrad.
+    implicit-GEMM wgrad's packed split-K atomic, the fp32 dW (scratch ``ws`` on
+    a 16-bit request, which a cast then writes ``dw`` from) under an unfolded
+    direct wgrad pipeline's atomic add, the f32 scratch under a two-stage
+    wgrad. ``dw`` is always in the request's dtype.
     """
 
     steps: tuple[ConvLaunchStep, ...]
@@ -1082,6 +1115,8 @@ def launch_plan_for(req: ConvGroupedRequest, spec: ConvInstanceSpec) -> ConvLaun
             num_sub_gemms=len(sub_gemms),
         )
     problem, _ = _direct_problem(req)
+    if spec.direction == "wgrad":
+        return _direct_wgrad_plan(req, spec, problem, step)
     if not spec.helpers:
         # See direct_dgrad_kernarg_direction: which problem orientation a
         # FPROP_SINGLE instance's kernargs come from must agree with the AOT
@@ -1091,42 +1126,7 @@ def launch_plan_for(req: ConvGroupedRequest, spec: ConvInstanceSpec) -> ConvLaun
             args = ConvArgs.from_problem(launch_spec.problem, direction="fwd")
         else:
             args = ConvArgs.from_problem(problem, direction=spec.direction)
-        # The unfolded direct wgrad pipelines atomic-add into their fp32 dW.
-        zero = ("dw",) if spec.direction == "wgrad" else ()
-        return ConvLaunchPlan((step(args),), zero=zero)
-    if ident.algorithm in DIRECT_WGRAD_FOLDED:
-        # The pass stores one partial slot per partition into the scratch
-        # ``ws``; the fold sums them into dW (written whole, no zeroing), as
-        # benchmarks/common/direct_kernel_sweep.direct_plan's wgrad-fold leg.
-        from kernels.common.conv_direct_dw_wgrad import (
-            DW_WGRAD_FOLD_ARGS,
-            dw_wgrad_fold_signature,
-        )
-
-        (fold_id,) = spec.helpers
-        launch_spec, _ = _direct_launch_spec(ident, req)
-        args = ConvArgs.from_problem(problem, direction="wgrad")
-        conv = dataclasses.replace(step(args), buffers=("dy", "x", "ws"))
-        fold_spec = make_direct_spec(
-            DIRECT_WGRAD_FOLD, problem, _instance_knobs(fold_id)
-        )
-        channels = (
-            launch_spec.fold_channels()
-            if hasattr(launch_spec, "fold_channels")
-            else problem.groups
-        )
-        grid, block = fold_spec.launch_geometry(channels)
-        fold = ConvLaunchStep(
-            fold_id,
-            grid,
-            block,
-            tuple(dw_wgrad_fold_signature(fold_spec)),
-            ("ws", None, "dw"),
-            scalars=tuple(
-                zip(DW_WGRAD_FOLD_ARGS, (launch_spec.n_partitions(), channels))
-            ),
-        )
-        return ConvLaunchPlan((conv, fold), {"ws": launch_spec.workspace_bytes()})
+        return ConvLaunchPlan((step(args),))
     split_c = _split_c(ident)
     if split_c > 1:
         # Split-C: the conv pass writes fp32 partial sums into a workspace and
@@ -1190,6 +1190,114 @@ def launch_plan_for(req: ConvGroupedRequest, spec: ConvInstanceSpec) -> ConvLaun
         )
     )
     return ConvLaunchPlan(tuple(steps), direct_dgrad_workspaces(problem, knobs))
+
+
+def _direct_wgrad_plan(
+    req: ConvGroupedRequest,
+    spec: ConvInstanceSpec,
+    problem: DirectConvProblem,
+    step,
+) -> ConvLaunchPlan:
+    """A direct wgrad instance's launch: its pass, the fold of its partial
+    slots for a folded family, then the cast of its fp32 dW into the
+    request's 16-bit ``dw``.
+
+    Every direct wgrad pipeline accumulates an fp32 dW
+    (:func:`kernels.common.conv_abi.conv_direct_output_dtype`), so on a 16-bit
+    request that dW is a scratch (``ws``; ``ws_dw`` past a folded family's
+    partial slots in ``ws``) and the Stage 2 fold at
+    :data:`DIRECT_WGRAD_CAST_WS_REPLICAS` -- a pure fp32 -> dtype cast over dW
+    as one ``[K, KH*KW*cpg]`` slab -- writes ``dw`` from it, as the gfx942
+    wgrad AOT adapter's plan does. The unfolded pipelines atomic-add into the
+    fp32 dW, which is cleared first; a folded one's pass stores one partial
+    slot per partition into the scratch ``ws`` and the fold sums them into the
+    fp32 dW, written whole (as
+    benchmarks/common/direct_kernel_sweep.direct_plan's wgrad-fold leg).
+    """
+    from kernels.common.conv_args import ConvArgs
+
+    ident = spec.identity
+    casts = _direct_wgrad_casts_dw(ident)
+    folded = ident.algorithm in DIRECT_WGRAD_FOLDED
+    # The fp32 dW: the request's own dw, or on a 16-bit request the scratch
+    # the cast reads -- named as the adapter's plan names it.
+    dw32 = ("ws_dw" if folded else "ws") if casts else "dw"
+    args = ConvArgs.from_problem(problem, direction="wgrad")
+    workspaces: dict[str, int] = {}
+    zero: tuple[str, ...] = ()
+    if folded:
+        from kernels.common.conv_direct_dw_wgrad import (
+            DW_WGRAD_FOLD_ARGS,
+            dw_wgrad_fold_signature,
+        )
+
+        fold_id = spec.helpers[0]
+        launch_spec, _ = _direct_launch_spec(ident, req)
+        fold_spec = make_direct_spec(
+            DIRECT_WGRAD_FOLD, problem, _instance_knobs(fold_id)
+        )
+        channels = (
+            launch_spec.fold_channels()
+            if hasattr(launch_spec, "fold_channels")
+            else problem.groups
+        )
+        grid, block = fold_spec.launch_geometry(channels)
+        fold = ConvLaunchStep(
+            fold_id,
+            grid,
+            block,
+            tuple(dw_wgrad_fold_signature(fold_spec)),
+            ("ws", None, dw32),
+            scalars=tuple(
+                zip(DW_WGRAD_FOLD_ARGS, (launch_spec.n_partitions(), channels))
+            ),
+        )
+        steps = [dataclasses.replace(step(args), buffers=("dy", "x", "ws")), fold]
+        workspaces["ws"] = launch_spec.workspace_bytes()
+    else:
+        steps = [dataclasses.replace(step(args), buffers=("dy", "x", dw32))]
+        zero = (dw32,)
+    if casts:
+        cast, dw32_bytes = _direct_wgrad_cast_step(spec.helpers[-1], problem, dw32)
+        steps.append(cast)
+        workspaces[dw32] = dw32_bytes
+    return ConvLaunchPlan(tuple(steps), workspaces, zero=zero)
+
+
+def _direct_wgrad_cast_step(
+    cast_id: KernelIdentity, problem: DirectConvProblem, src: str
+) -> tuple[ConvLaunchStep, int]:
+    """The cast of a direct wgrad instance's fp32 dW (scratch ``src``) into the
+    16-bit ``dw``, and the fp32 dW's byte size: the shape-generic Stage 2 fold
+    at :data:`DIRECT_WGRAD_CAST_WS_REPLICAS` over dW as one ``[K, KH*KW*cpg]``
+    slab (elementwise, so the group split is moot)."""
+    from rocke.helpers.spec import ceil_div
+
+    from kernels.common.conv_wgrad_workspace_reduce import (
+        wgrad_reduce_aot_spec,
+        wgrad_reduce_signature,
+    )
+
+    reduce_spec = wgrad_reduce_aot_spec(cast_id.dtype_d, DIRECT_WGRAD_CAST_WS_REPLICAS)
+    wg_m = problem.total_k
+    wg_n = problem.KH * problem.KW * problem.cpg
+    step = ConvLaunchStep(
+        cast_id,
+        (ceil_div(wg_n, reduce_spec.tile_n), ceil_div(wg_m, reduce_spec.tile_m), 1),
+        (reduce_spec.block_size, 1, 1),
+        tuple(wgrad_reduce_signature(reduce_spec)),
+        (src, None, "dw"),
+        kernargs=(
+            ("buf", src, 0),
+            ("buf", "dw", 0),
+            ("i32", wg_m),
+            ("i32", wg_n),
+            ("bytes", src),
+            ("bytes", "dw"),
+            ("i32", 1),
+        ),
+    )
+    return step, 4 * wg_m * wg_n
 
 
 def _wgrad_two_stage_plan(
