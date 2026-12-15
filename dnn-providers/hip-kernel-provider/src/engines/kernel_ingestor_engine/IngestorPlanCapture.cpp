@@ -269,7 +269,6 @@ serialization::IngestorMultiKernelPayload multiKernelPayload(std::vector<Capture
 
 serialization::IngestorSavedPlan
     captureSlotProgram(const hipdnn_plugin_sdk::ingestor::SlotProgramPlan<Handle>& program,
-                       const hipdnn_plugin_sdk::IPlan<Handle>& originalPlan,
                        const Handle& handle)
 {
     const auto& slots = program.stages();
@@ -321,16 +320,48 @@ serialization::IngestorSavedPlan
         serialization::SlotProgramPayload payload;
         payload.graph = *program.savedGraph();
         payload.alignedSharedBytes = program.alignedSharedBytes();
-        // Preserve workspace advertised by a benchmark, including unselected candidates.
-        payload.workspaceBytes = originalPlan.getWorkspaceSize(handle);
+        payload.workspaceBytes = program.getWorkspaceSize(handle);
         payload.providerVersion = HIP_KERNEL_PROVIDER_VERSION_STRING;
         payload.stages.reserve(slots.size());
         for(const auto& stage : slots)
         {
-            const auto& dispatch
-                = dynamic_cast<const ISlottedDispatchSerialization&>(stage.plan->handler());
-            payload.stages.push_back(dispatch.captureSlot(
-                stage.plan->kernel(), stage.plan->prepared(), stage.plan->scratchBytes()));
+            const auto& kernel = stage.plan->kernel();
+            const std::string subject
+                = hipdnn_plugin_sdk::ingestor::describeDescriptor(
+                      "kernel", kernel.name, kernel.kernelId)
+                  + (stage.slot.empty() ? std::string() : " of slot '" + stage.slot + "'");
+            const auto& handler = stage.plan->handler();
+            const auto& dispatch = dynamic_cast<const ISlottedDispatchSerialization&>(handler);
+            auto stagePayload
+                = dispatch.captureSlot(kernel, stage.plan->prepared(), stage.plan->scratchBytes());
+            for(const auto& launch : stagePayload.launches)
+            {
+                requireSerializableSourceKind(launch.second.sourceKind, subject);
+            }
+            if(stagePayload.launches.size() > 1)
+            {
+                for(const auto& launch : stagePayload.launches)
+                {
+                    if(launch.first.empty())
+                    {
+                        throw hipdnn_plugin_sdk::HipdnnPluginException(
+                            HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+                            "the dispatch handler of " + subject
+                                + " launches several kernels and names one of them with an empty "
+                                  "launch name");
+                    }
+                }
+            }
+            if(hipdnn_plugin_sdk::ingestor::DispatchRegistry<Handle>::tryResolve(
+                   stagePayload.dispatch.dispatchSymbol)
+               != &handler)
+            {
+                serialization::refuseIngestorPlanSave(
+                    IngestorPlanRefusal::INCOMPATIBLE,
+                    "dispatch alias '" + stagePayload.dispatch.dispatchSymbol
+                        + "' is not registered to this handler, which saved " + subject);
+            }
+            payload.stages.push_back(std::move(stagePayload));
         }
         return payload;
     }
@@ -369,12 +400,12 @@ serialization::IngestorSavedPlan captureIngestorPlan(const hipdnn_plugin_sdk::IP
         {
             refuseUnchosenPlan();
         }
-        return captureSlotProgram(*served, plan, handle);
+        return captureSlotProgram(*served, handle);
     }
     if(const auto* program
        = dynamic_cast<const hipdnn_plugin_sdk::ingestor::SlotProgramPlan<Handle>*>(&plan))
     {
-        return captureSlotProgram(*program, plan, handle);
+        return captureSlotProgram(*program, handle);
     }
 
     const auto* saveable = plan.saveablePlan();

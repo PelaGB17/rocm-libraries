@@ -455,6 +455,7 @@ if(EXISTS "${HIPDNN_IT_GTEST_CATEGORIES_YAML}"
         _apply_provider_ctest_category_labels(${HIPDNN_IT_SDPA_BWD_GENERATOR_TEST})
     endif()
     _apply_provider_ctest_category_labels(${HIPDNN_IT_BENCHMARK_REFERENCE_REFUSAL_TEST})
+    _apply_provider_ctest_category_labels(${HIPDNN_IT_REQUIRE_VERIFIED_ON_ARCH_REFUSAL_TEST})
 else()
     message(STATUS "hipdnn-integration-tests: shared/ctest or test_categories.yaml not found, using legacy CTest labels")
 endif()

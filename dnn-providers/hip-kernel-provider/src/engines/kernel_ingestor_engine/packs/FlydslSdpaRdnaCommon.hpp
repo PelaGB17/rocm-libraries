@@ -353,8 +353,16 @@ inline std::optional<int64_t> biasSliceReach(const BiasStrides& strides,
                                              BiasAccess access,
                                              int64_t queryTileRows = 1)
 {
+    if(access == BiasAccess::QUERY_TILE_SCALAR && queryTileRows <= 0)
+    {
+        return std::nullopt;
+    }
     const auto biasRows
         = access == BiasAccess::QUERY_TILE_SCALAR ? std::min(seqLenQ, queryTileRows) : seqLenQ;
+    if(biasRows <= 0)
+    {
+        return std::nullopt;
+    }
     const auto overread = access == BiasAccess::LEGACY_TILE_LOAD ? KV_TILE_OVERREAD : 0;
     const auto lastQuery = checkedProduct({biasRows - 1, strides[2]});
     const auto lastKey = checkedProduct({seqLenKv - 1 + overread, strides[3]});

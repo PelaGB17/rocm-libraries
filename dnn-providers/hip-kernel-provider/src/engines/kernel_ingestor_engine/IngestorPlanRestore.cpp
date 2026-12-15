@@ -61,6 +61,27 @@ std::unique_ptr<hipdnn_plugin_sdk::IPlan<Handle>>
             IngestorPlanRefusal::DAMAGED,
             "saved slot program shared workspace exceeds total workspace");
     }
+    if(payload.stages.empty())
+    {
+        serialization::refuseIngestorPlan(IngestorPlanRefusal::DAMAGED,
+                                          "saved slot program has no stages");
+    }
+    const uint64_t maxScratchBytes = payload.workspaceBytes - payload.alignedSharedBytes;
+    for(const auto& stage : payload.stages)
+    {
+        if(stage.launches.empty())
+        {
+            serialization::refuseIngestorPlan(IngestorPlanRefusal::DAMAGED,
+                                              "saved slot program stage has no launches");
+        }
+        if(stage.scratchBytes > maxScratchBytes)
+        {
+            serialization::refuseIngestorPlan(
+                IngestorPlanRefusal::DAMAGED,
+                "saved slot program stage scratch workspace exceeds remaining workspace");
+        }
+    }
+
     const auto device = resolver.deviceId(handle);
     if(device < 0)
     {
@@ -68,6 +89,19 @@ std::unique_ptr<hipdnn_plugin_sdk::IPlan<Handle>>
             HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR, "cannot resolve device for saved slot program");
     }
     const auto& props = resolver.deviceProperties(device);
+    for(const auto& stage : payload.stages)
+    {
+        for(const auto& launch : stage.launches)
+        {
+            const auto& code = launch.second;
+            if(!isCodeObjectTargetCompatible(code.sourceKind, code.target, props.gcnArchName))
+            {
+                serialization::refuseIngestorPlan(IngestorPlanRefusal::INCOMPATIBLE,
+                                                  "saved slot code target does not match device");
+            }
+        }
+    }
+
     const sdk::MatchContext context{graph, device, props};
     constexpr auto& SPLIT_NAMES = RestoredSlotProgram::SLOT_NAMES;
     const auto count = payload.stages.size();
@@ -80,8 +114,8 @@ std::unique_ptr<hipdnn_plugin_sdk::IPlan<Handle>>
     const auto* names = count == 1 ? &SDPA_BWD_DECODE_SLOT : SPLIT_NAMES.data() + (direct ? 1 : 0);
 
     registerNativeIngestorSymbols();
-    std::array<const ISlottedDispatchSerialization*, SPLIT_NAMES.size()> dispatches;
-    std::array<RestoredSlotProgram::Stage, SPLIT_NAMES.size()> stages;
+    std::array<const ISlottedDispatchSerialization*, SPLIT_NAMES.size()> dispatches{};
+    std::array<RestoredSlotProgram::Stage, SPLIT_NAMES.size()> stages{};
     for(size_t i = 0; i < count; ++i)
     {
         const auto& stage = payload.stages[i];
@@ -93,20 +127,6 @@ std::unique_ptr<hipdnn_plugin_sdk::IPlan<Handle>>
         {
             serialization::refuseIngestorPlan(IngestorPlanRefusal::INCOMPATIBLE,
                                               "saved slot or dispatch out of order");
-        }
-        if(stage.launches.empty())
-        {
-            serialization::refuseIngestorPlan(IngestorPlanRefusal::DAMAGED,
-                                              "saved slot program stage has no launches");
-        }
-        for(const auto& launch : stage.launches)
-        {
-            const auto& code = launch.second;
-            if(!isCodeObjectTargetCompatible(code.sourceKind, code.target, props.gcnArchName))
-            {
-                serialization::refuseIngestorPlan(IngestorPlanRefusal::INCOMPATIBLE,
-                                                  "saved slot code target does not match device");
-            }
         }
     }
     for(size_t i = 0; i < count; ++i)

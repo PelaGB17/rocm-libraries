@@ -139,14 +139,17 @@ class Problem:
     def _ragged_offset(self, side: str, pos: torch.Tensor) -> str:
         role = f"ragged_offset_{side}"
         if role not in self.slots:
-            if pos.dtype != torch.int32:
-                if pos.dtype != torch.int64:
-                    raise ValueError("packed position tables must use INT32 or INT64")
-                if pos.numel() and (int(pos.min()) < 0 or int(pos.max()) > _INT32_MAX):
+            if pos.dtype not in (torch.int32, torch.int64):
+                raise ValueError("packed position tables must use INT32 or INT64")
+            if pos.numel() and pos.device.type != "meta":
+                if int(pos.min()) < 0 or (
+                    pos.dtype == torch.int64 and int(pos.max()) > _INT32_MAX
+                ):
                     raise EngineDeclined(
                         self.direction,
                         f"adapter: packed {side} token offsets exceed the nonnegative INT32 range",
                     )
+            if pos.dtype != torch.int32:
                 pos = pos.to(torch.int32)
             self._add(role, pos.view(-1, 1, 1, 1))
         return role
