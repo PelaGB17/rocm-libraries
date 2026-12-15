@@ -1446,6 +1446,15 @@ def _implicit_plan(
     )
 
 
+def gfx942_lds_capacity_bytes() -> int:
+    """The LDS one gfx942 workgroup can allocate (``ArchTarget``'s
+    ``lds_capacity_bytes``): a direct instance needing more is refused, as the
+    native pack's ``DIRECT_LDS_BUDGET_BYTES`` refuses it."""
+    from rocke.core.arch import ArchTarget
+
+    return ArchTarget.from_gfx(_ARCH).lds_capacity_bytes
+
+
 def _direct_plan(
     spec: Gfx942ConvWgradAotSpec, problem: Gfx942ConvWgradProblem
 ) -> tuple[Gfx942ConvWgradPlan | None, str]:
@@ -1470,6 +1479,12 @@ def _direct_plan(
     )
     if rocke_spec is None:
         return None, why
+    # rocKE's validators budget 160 KiB of LDS for every arch; gfx942 has less.
+    lds = rocke_spec.lds_bytes() if hasattr(rocke_spec, "lds_bytes") else 0
+    if lds > gfx942_lds_capacity_bytes():
+        return None, (
+            f"LDS of {lds} B exceeds gfx942's {gfx942_lds_capacity_bytes()} B"
+        )
     tensors = problem.tensor_bytes(dw_bytes=4)
     if max(tensors) > INT32_MAX:
         return None, "a tensor exceeds the direct kernels' 2^31-byte operand addressing"

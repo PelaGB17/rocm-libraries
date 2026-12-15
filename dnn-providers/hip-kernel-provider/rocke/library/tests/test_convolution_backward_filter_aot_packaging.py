@@ -542,6 +542,33 @@ def test_one_stage_baked_split_clears_dw_at_degree_1():
         assert theirs.zero == (("dw",) if zero_dw else ())
 
 
+def test_direct_plan_refuses_an_instance_past_gfx942_lds():
+    """rocKE's direct wgrad validators budget 160 KiB of LDS on every arch;
+    gfx942 has 64 KiB, so a column-strip instance whose KW x C fp32 block
+    reduction outgrows it is refused (as the native pack refuses it), while
+    the shipped one fits."""
+    import json
+
+    from builders.common.convolution_backward_filter import (
+        gfx942_lds_capacity_bytes,
+    )
+
+    (base,) = [
+        i.identity
+        for i in gc.registered_conv_grouped_instances(_ARCH, "wgrad")
+        if i.identity.algorithm == "direct_wgrad_dw_cols"
+    ][:1]
+    problem = _SHAPES_BF16["stem_c3_11x11_bf16"]
+    plan, why = gfx942_conv_wgrad_aot_plan(_spec(base), problem)
+    assert plan is not None, why
+    knobs = {**json.loads(base.knobs), "threads": 512}
+    # 512 threads x KW 11 x C 3 x 4 B: past 64 KiB, inside rocKE's 160 KiB.
+    assert gfx942_lds_capacity_bytes() < 512 * 11 * 3 * 4 <= 160 * 1024
+    big = replace(base, knobs=json.dumps(knobs, sort_keys=True))
+    plan, why = gfx942_conv_wgrad_aot_plan(_spec(big), problem)
+    assert plan is None and "LDS" in why, why
+
+
 def _byte_values(dispatch_values: dict, names: list) -> tuple:
     return tuple((name, dispatch_values[name]) for name in names)
 
