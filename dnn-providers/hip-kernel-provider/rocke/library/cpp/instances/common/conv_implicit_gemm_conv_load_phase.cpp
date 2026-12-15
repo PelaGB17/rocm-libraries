@@ -575,8 +575,15 @@ rocke_value_t* rocke_conv_b_descriptor(rocke_ir_builder_t* b,
 
     if(ctx->patch)
     {
-        /* W is a row-major [K, Y*C] matrix: no decode. */
-        rocke_value_t* off = rocke_b_add(b, rocke_b_mul(b, k_out, ctx->p_B_stride_k), kg);
+        /* W is [K, Y, C] (X == 1): k_gemm = y*C + c, one divide (as A's). The
+         * row goes through the runtime filter stride, so a filter whose rows
+         * are not packed (stride_y != C) is read as laid out. */
+        rocke_value_t* base = rocke_b_mul(b, k_out, ctx->p_B_stride_k);
+        rocke_value_t *y, *c;
+        rocke_conv_magic_divmod(
+            b, kg, ctx->p_magic_k_cpg_mult, ctx->p_magic_k_cpg_shift, ctx->p_cpg, true, &y, &c);
+        rocke_value_t* y_off = rocke_conv_mul_u24(b, y, ctx->p_B_stride_y);
+        rocke_value_t* off = rocke_b_add(b, rocke_b_add(b, base, y_off), c);
         *out_valid = rocke_b_cmp_lt(b, kg, ctx->patch_kgemm);
         return off;
     }

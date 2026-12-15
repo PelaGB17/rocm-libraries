@@ -1938,10 +1938,20 @@ def _build_implicit_gemm_conv_impl(
             c_ok = b_.cmp_lt(kg, _c_C_ir)
             return off, b_.land(k_ok, c_ok)
         if spec.patch:
-            # W is a row-major [K, Y*C] matrix: no decode.
-            return b_.add(b_.mul(k_out, params["p_B_stride_k"]), kg), b_.cmp_lt(
-                kg, patch_kgemm
+            # W is [K, Y, C] (X == 1): k_gemm = y*C + c, one divide (as A's).
+            # The row goes through the runtime filter stride, so a filter
+            # whose rows are not packed (stride_y != C) is read as laid out.
+            base = b_.mul(k_out, params["p_B_stride_k"])
+            y, c = magic_divmod(
+                b_,
+                kg,
+                params["p_magic_k_cpg_mult"],
+                params["p_magic_k_cpg_shift"],
+                p_cpg,
+                u24=True,
             )
+            off = b_.add(b_.add(base, mul_u24(b_, y, params["p_B_stride_y"])), c)
+            return off, b_.cmp_lt(kg, patch_kgemm)
         if split_ab:
             return b_offset_split(b_, k_out, kg)
         return B_desc.offset(b_, k_out=k_out, k_gemm=kg)

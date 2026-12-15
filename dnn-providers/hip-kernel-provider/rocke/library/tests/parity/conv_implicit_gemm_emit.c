@@ -909,6 +909,21 @@ static int make_cfg_pgr(int idx, rocke_implicit_gemm_conv_spec_t* spec, const ch
     }
 }
 
+/* The forward patch-embedding GEMM (patch) on gfx950: config 66 unsplit on a
+ * width-folded 4x4 stride-4 patch embedding (X == 1, Y == sH == 4, C 64). Its
+ * B load reads the filter rows through the runtime filter stride. Mirrors
+ * _patch_spec() in conv_implicit_gemm_emit.py.
+ *   98: mem/cshuffle, 32x32x64 tile, 2x2 warps, 16x16x32 warp tile */
+static int make_cfg_patch(rocke_implicit_gemm_conv_spec_t* spec, const char** arch)
+{
+    if(make_cfg_split_k_mfma(66, spec, arch) != 0)
+        return -1;
+    spec->split_k = 1;
+    spec->patch = true;
+    spec->problem = rocke_conv_problem_make(2, 32, 8, 64, 64, 4, 1, 4, 1, 0, 0, 1, 1);
+    return 0;
+}
+
 /* The default epilogue stores one element per lane, so the validator rejects
  * it with the vec_c the spec would auto-derive from kpg (8 here). Configs that
  * leave vector_size_c unset get vector_size_c=1 -- otherwise they do not build
@@ -944,6 +959,11 @@ static int make_cfg(int idx, rocke_implicit_gemm_conv_spec_t* spec, const char**
     else if(idx >= 86 && idx <= 97)
     {
         if(make_cfg_pgr(idx, spec, arch) != 0)
+            return -1;
+    }
+    else if(idx == 98)
+    {
+        if(make_cfg_patch(spec, arch) != 0)
             return -1;
     }
     else if(make_cfg_raw(idx, spec, arch) != 0)
