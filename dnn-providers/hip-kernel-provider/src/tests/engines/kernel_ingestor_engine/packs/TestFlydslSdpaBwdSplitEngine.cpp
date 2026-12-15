@@ -1378,7 +1378,9 @@ TEST(TestFlydslSdpaBwdSplitKernel, FloatWmmaRejectsUnqualifiedShapesAndStatsLayo
         spec = spec.withEdit([](SdpaBwdGraph& graph) {
             for(auto& tensor : graph.tensors)
             {
-                const auto h = tensor.dims[1], s = tensor.dims[2], d = tensor.dims[3];
+                const auto h = tensor.dims[1];
+                const auto s = tensor.dims[2];
+                const auto d = tensor.dims[3];
                 tensor.strides = tensor.name == "stats"
                                      ? denseStrides(tensor.dims)
                                      : decltype(tensor.strides){h * s * d, d, h * d, 1};
@@ -1389,8 +1391,16 @@ TEST(TestFlydslSdpaBwdSplitKernel, FloatWmmaRejectsUnqualifiedShapesAndStatsLayo
         for(const auto slot : {Slot::DKDV, Slot::DQ})
         {
             auto row = makeRow(slot, rowSpec);
-            row.metadata["gfx1250_long_causal_bshd"]
-                = int64_t{width == 32 ? 1002 : (width == 128 ? 1001 : 1000)};
+            int64_t longCausalPolicy = 1000;
+            if(width == 32)
+            {
+                longCausalPolicy = 1002;
+            }
+            else if(width == 128)
+            {
+                longCausalPolicy = 1001;
+            }
+            row.metadata["gfx1250_long_causal_bshd"] = longCausalPolicy;
             row.metadata["block_threads"] = int64_t{64};
             if(slot == Slot::DKDV)
             {
@@ -1479,7 +1489,8 @@ TEST(TestFlydslSdpaBwdSplitKernel, D64MqaC4RequiresQualifiedPaddedLayout)
         {
             if(tensor.name != "stats")
             {
-                const auto h = tensor.dims[1], s = tensor.dims[2];
+                const auto h = tensor.dims[1];
+                const auto s = tensor.dims[2];
                 tensor.strides = {h * s * 64, 64, h * 64, 1};
             }
         }
@@ -1543,7 +1554,8 @@ TEST(TestFlydslSdpaBwdSplitKernel, HalfD256MqaKeepsOtherGeometryOnFallback)
         {
             if(tensor.dims.size() == 4 && tensor.dims[3] == 256)
             {
-                const auto h = tensor.dims[1], s = tensor.dims[2];
+                const auto h = tensor.dims[1];
+                const auto s = tensor.dims[2];
                 tensor.strides = {h * s * 256, 256, h * 256, 1};
             }
         }
@@ -1563,7 +1575,7 @@ TEST(TestFlydslSdpaBwdSplitKernel, HalfD256MqaKeepsOtherGeometryOnFallback)
         const auto bound = matchesGraph(pack, fixture.context());
         ASSERT_TRUE(bound);
         EXPECT_TRUE(matchesKernel(pack, fixture.context(), generic, *bound));
-        for(int64_t policy : {47, 48, 49})
+        for(const int64_t policy : {47, 48, 49})
         {
             auto candidate = generic;
             candidate.metadata["gfx1250_long_causal_bshd"] = policy;
@@ -1584,7 +1596,8 @@ TEST(TestFlydslSdpaBwdSplitKernel, HalfTransposeRequiresDenseAlignedBshd)
         {
             if(tensor.name != "stats")
             {
-                const auto h = tensor.dims[1], s = tensor.dims[2];
+                const auto h = tensor.dims[1];
+                const auto s = tensor.dims[2];
                 tensor.strides = {h * s * 128, 128, h * 128, 1};
             }
         }
@@ -1598,7 +1611,8 @@ TEST(TestFlydslSdpaBwdSplitKernel, HalfTransposeRequiresDenseAlignedBshd)
     const auto padded = packed.withEdit([](SdpaBwdGraph& graph) { addSeqLens(graph); });
     auto rectangle = packed;
     rectangle.seqKv = 4096;
-    auto dense = packed.withEdit([](SdpaBwdGraph& graph) { graph.attributes.leftBound.reset(); });
+    const auto dense
+        = packed.withEdit([](SdpaBwdGraph& graph) { graph.attributes.leftBound.reset(); });
     auto longGrouped = dense;
     longGrouped.seqQ = longGrouped.seqKv = 4096;
     auto longWindowed = packed;
@@ -1684,7 +1698,8 @@ TEST(TestFlydslSdpaBwdSplitKernel, PinnedD256ProducerPreservesShortIncumbent)
             {
                 if(tensor.name != "stats")
                 {
-                    const auto h = tensor.dims[1], s = tensor.dims[2];
+                    const auto h = tensor.dims[1];
+                    const auto s = tensor.dims[2];
                     tensor.strides = {h * s * 256, 256, h * 256, 1};
                 }
             }
@@ -1733,7 +1748,7 @@ TEST(TestFlydslSdpaBwdSplitKernel, HalfPlainTransposeRequiresPackedHeadMajorOper
     });
     const auto mixedPitch = packed.withEdit([](SdpaBwdGraph& graph) {
         auto& dq = graph.tensor("dq");
-        dq.strides = {48 * 1024 * 128, 128, 48 * 128, 1};
+        dq.strides = {int64_t{48} * 1024 * 128, 128, int64_t{48} * 128, 1};
     });
     auto neighbor = packed;
     neighbor.seqQ = neighbor.seqKv = 2048;
@@ -1774,7 +1789,8 @@ TEST(TestFlydslSdpaBwdSplitKernel, D64DqTdmRequiresPackedDenseLayout)
         {
             if(tensor.name != "stats")
             {
-                const auto h = tensor.dims[1], s = tensor.dims[2];
+                const auto h = tensor.dims[1];
+                const auto s = tensor.dims[2];
                 tensor.strides = {h * s * 64, 64, h * 64, 1};
             }
         }
@@ -1836,7 +1852,8 @@ TEST(TestFlydslSdpaBwdSplitKernel, D64RecoveryKeepsUnmeasuredShapesOnFallback)
         {
             if(tensor.name != "stats")
             {
-                const auto h = tensor.dims[1], s = tensor.dims[2];
+                const auto h = tensor.dims[1];
+                const auto s = tensor.dims[2];
                 tensor.strides = {h * s * 64, 64, h * 64, 1};
             }
         }
@@ -1918,7 +1935,8 @@ TEST(TestFlydslSdpaBwdSplitKernel, D32PairedTdmKeepsOtherRectanglesAndLayoutsOnF
             {
                 if(tensor.name != "stats")
                 {
-                    const auto h = tensor.dims[1], s = tensor.dims[2];
+                    const auto h = tensor.dims[1];
+                    const auto s = tensor.dims[2];
                     tensor.strides = {h * s * 32, 32, h * 32, 1};
                 }
             }
@@ -1967,7 +1985,8 @@ TEST(TestFlydslSdpaBwdSplitKernel, Bf16PlainTransposeKeepsUnqualifiedLayoutsOnFa
             {
                 if(tensor.name != "stats")
                 {
-                    const auto h = tensor.dims[1], s = tensor.dims[2];
+                    const auto h = tensor.dims[1];
+                    const auto s = tensor.dims[2];
                     tensor.strides = {h * s * width, width, h * width, 1};
                 }
             }
@@ -2019,7 +2038,8 @@ TEST(TestFlydslSdpaBwdSplitKernel, ExpandedD128LongSquareKeepsNonpackedGraphsOnF
         {
             if(tensor.name != "stats")
             {
-                const auto h = tensor.dims[1], s = tensor.dims[2];
+                const auto h = tensor.dims[1];
+                const auto s = tensor.dims[2];
                 tensor.strides = {h * s * 128, 128, h * 128, 1};
             }
         }
@@ -2092,7 +2112,8 @@ TEST(TestFlydslSdpaBwdSplitKernel, D128PlainRecoveryKeepsUnqualifiedSequenceOnFa
         {
             if(tensor.name != "stats")
             {
-                const auto h = tensor.dims[1], s = tensor.dims[2];
+                const auto h = tensor.dims[1];
+                const auto s = tensor.dims[2];
                 tensor.strides = {h * s * 128, 128, h * 128, 1};
             }
         }
@@ -2138,7 +2159,8 @@ TEST(TestFlydslSdpaBwdSplitKernel, D128ShortGqaProducersRequireQualifiedGeometry
         {
             if(tensor.name != "stats")
             {
-                const auto h = tensor.dims[1], s = tensor.dims[2];
+                const auto h = tensor.dims[1];
+                const auto s = tensor.dims[2];
                 tensor.strides = {h * s * 128, 128, h * 128, 1};
             }
         }
@@ -2322,7 +2344,8 @@ TEST(TestFlydslSdpaBwdSplitKernel, HalfD256PairedRelayKeepsUnqualifiedGraphsOnFa
         {
             if(tensor.name != "stats")
             {
-                const auto h = tensor.dims[1], s = tensor.dims[2];
+                const auto h = tensor.dims[1];
+                const auto s = tensor.dims[2];
                 tensor.strides = {h * s * 256, 256, h * 256, 1};
             }
         }
@@ -2402,7 +2425,7 @@ TEST(TestFlydslSdpaBwdSplitKernel, Q1DecodeRequiresPackedDenseContractAndMatchin
                     {"producer_threads", int64_t{128}}};
     EXPECT_TRUE(matchesKernel(decode, packed.context(), row, *bound));
     EXPECT_EQ(dispatchHandler(decode).workspaceBytes(packed.context(), *bound, row),
-              32 * 16 * 128 * sizeof(float));
+              size_t{32} * 16 * 128 * sizeof(float));
     row.metadata["tiles"] = int64_t{48};
     EXPECT_FALSE(matchesKernel(decode, packed.context(), row, *bound));
     for(const auto& unsupported : {withCausal(spec), spec.withEdit([](SdpaBwdGraph& graph) {
@@ -2438,7 +2461,7 @@ TEST(TestFlydslSdpaBwdSplitKernel,
         int64_t dqThreads;
     };
 
-    constexpr std::array<PolicyCase, 13> cases{{
+    constexpr std::array<PolicyCase, 13> CASES{{
         {"bf16_d128_causal",
          DataType::BFLOAT16,
          "bf16",
@@ -2563,7 +2586,7 @@ TEST(TestFlydslSdpaBwdSplitKernel,
         }
     };
 
-    for(const auto& c : cases)
+    for(const auto& c : CASES)
     {
         SCOPED_TRACE(c.name);
         auto base = dimsSpec(2, 8, 97, 193, c.tile);

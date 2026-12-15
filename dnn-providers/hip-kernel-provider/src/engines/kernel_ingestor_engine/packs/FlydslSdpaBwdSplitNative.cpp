@@ -1706,8 +1706,6 @@ bool matchesQualifiedD256(const MatchContext& context,
         scheduleFits = (square && sq >= 8192) || longKeyRect;
         break;
     case D256Schedule::DQ_WIDE:
-        scheduleFits = square && sq >= 2048 && sq <= 16384;
-        break;
     case D256Schedule::Q16_PRODUCER:
         scheduleFits = square && sq >= 2048 && sq <= 16384;
         break;

@@ -261,7 +261,8 @@ bool matchesDirectOdd(const MatchContext& context,
     const auto tile = candidateTile(kernel);
     const auto headDimMax = integerMetadata(kernel, HEAD_DIM_MAX_FIELD);
     if((!bf16 && !half) || !tile || !headDimMax || width > *headDimMax || tile->blockM != 32
-       || tile->blockN != 32 || integerMetadata(kernel, CAUSAL_FIELD) != static_cast<int64_t>(causal)
+       || tile->blockN != 32
+       || integerMetadata(kernel, CAUSAL_FIELD) != static_cast<int64_t>(causal)
        || integerMetadata(kernel, HEAD_DIM_FIELD) != GENERIC_HEAD_DIM
        || integerMetadata(kernel, HEAD_DIM_V_FIELD) != GENERIC_HEAD_DIM
        || integerMetadata(kernel, V_MASK_FIELD) != 1
@@ -968,63 +969,6 @@ bool matchOriginalOrPaddedGraph(const MatchContext& context,
 }
 
 } // namespace
-
-bool shouldPreferWideTransportGfx1250(const MatchContext& context,
-                                      const std::vector<DescriptorSet>& sets)
-{
-    const auto bound = flydslSdpaGfx1250GraphMatches(context);
-    if(!bound)
-    {
-        return false;
-    }
-    const auto binding = flydslSdpaRdnaBinding(*bound);
-    const auto& v = requireTensor(context, binding.v);
-    auto p = problemFor(requireTensor(context, binding.q), requireTensor(context, binding.k));
-    p.numVHeads = v.dims()->Get(HEAD_AXIS);
-    p.headDimV = v.dims()->Get(HEAD_DIM_AXIS);
-    if((p.headDim == 192 && p.headDimV == 128) || !matchesWideTransport(binding, p))
-    {
-        return false;
-    }
-    const auto dtype = kernelDataTypeName(p.dataType);
-    static const std::string s_headDimMax{HEAD_DIM_MAX_FIELD};
-    for(const auto& set : sets)
-    {
-        if(set.engine.name != "hipkernel:flydsl_sdpa_gfx1250")
-        {
-            continue;
-        }
-        for(const auto& pack : set.packs)
-        {
-            for(const auto& row : pack.kernels)
-            {
-                const auto it = row.metadata.find("wide_transport");
-                const auto* value
-                    = it == row.metadata.end() ? nullptr : std::get_if<int64_t>(&it->second);
-                const auto& arch = row.arch.empty() ? pack.arch : row.arch;
-                if(value == nullptr || *value != 1
-                   || std::find(arch.begin(), arch.end(), "gfx1250") == arch.end())
-                {
-                    continue;
-                }
-                const auto widthIt = row.metadata.find(s_headDimMax);
-                const auto typeIt = row.metadata.find("dtype");
-                const auto* width = widthIt == row.metadata.end()
-                                        ? nullptr
-                                        : std::get_if<int64_t>(&widthIt->second);
-                const auto* type = typeIt == row.metadata.end()
-                                       ? nullptr
-                                       : std::get_if<std::string>(&typeIt->second);
-                if(width != nullptr && *width == p.headDim && type != nullptr && dtype
-                   && *type == *dtype)
-                {
-                    return true;
-                }
-            }
-        }
-    }
-    return false;
-}
 
 void registerFlydslSdpaGfx1250Symbols(SymbolScope<Handle>& scope)
 {

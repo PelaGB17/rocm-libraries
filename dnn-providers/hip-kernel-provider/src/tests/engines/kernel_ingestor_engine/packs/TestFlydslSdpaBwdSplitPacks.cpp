@@ -430,12 +430,12 @@ size_t kernelCount(const SlotDescriptorSet& slot)
 
 int64_t guardedSchedule(const KernelDescriptor& kernel)
 {
-    constexpr auto field = "gfx1250_long_causal_bshd";
-    if(kernel.metadata.count(field) == 0)
+    constexpr auto FIELD = "gfx1250_long_causal_bshd";
+    if(kernel.metadata.count(FIELD) == 0)
     {
         return 0; // The KMD default is not materialized on the incumbent rows.
     }
-    const auto* value = tryGetMetadataField<int64_t>(kernel.metadata, field);
+    const auto* value = tryGetMetadataField<int64_t>(kernel.metadata, FIELD);
     EXPECT_NE(value, nullptr) << kernel.name;
     return value == nullptr ? 0 : *value;
 }
@@ -1225,7 +1225,8 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, EveryKernelDeclaresItsSlotsSignature)
                             kernel.metadata, "gfx1250_long_causal_bshd");
                         expectSignature(kernel.name + " merge",
                                         kernel.sources.at("merge"),
-                                        policy && *policy == 64 ? c2MergeRuntime : c2Merge);
+                                        policy != nullptr && *policy == 64 ? c2MergeRuntime
+                                                                           : c2Merge);
                         continue;
                     }
                     // A dkdv row of V heads of its own: the dK-only and dV-only launches take
@@ -2276,7 +2277,7 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ServesStampedRaggedGraphsAndDeclinesTheField
 
 TEST(TestFlydslSdpaBwdGfx1250FixedSchedules, ServesExplicitAlignmentAtItsSchemaFloor)
 {
-    const auto packed = [](SdpaBwdSpec spec, float scale) {
+    const auto packed = [](const SdpaBwdSpec& spec, float scale) {
         return spec.withEdit([scale](SdpaBwdGraph& graph) {
             for(const auto* name : {"q", "k", "v", "o", "do", "dq", "dk", "dv"})
             {

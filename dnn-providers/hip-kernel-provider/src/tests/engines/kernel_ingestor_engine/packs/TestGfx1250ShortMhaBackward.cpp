@@ -228,7 +228,7 @@ void addRngDump(SdpaBwdGraph& graph)
 
 TEST(TestGfx1250ShortMhaBackward, GroupedDeclinesReadOnlyBiasAndSinkTokens)
 {
-    constexpr size_t CAP = 16 * 1024 * 1024;
+    constexpr size_t CAP = size_t{16} * 1024 * 1024;
     const auto control = floatGroupedSpec();
     const auto base = preview(control, "gfx1250", 32, CAP);
     ASSERT_TRUE(base.has_value());

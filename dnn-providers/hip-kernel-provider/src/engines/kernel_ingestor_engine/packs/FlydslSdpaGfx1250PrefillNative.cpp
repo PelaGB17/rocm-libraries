@@ -51,10 +51,8 @@ constexpr int32_t VARLEN_STRIDED_SIDE = 0x13;
 constexpr int32_t VARLEN_SEQUSED_PACKED_SIDE = 0x15;
 constexpr int32_t BOTTOM_RIGHT_BIT = 1 << 17;
 constexpr int64_t ALIGNED_CAUSAL_QUERY_TILE = 32;
-constexpr int64_t ALIGNED_CAUSAL_PREFER_MIN_SEQUENCE = 256;
 constexpr int64_t ALIGNED_CAUSAL_WIDTH = 256;
 constexpr int64_t CARRY_ZERO_INCUMBENT_MIN_SEQUENCE = 16384;
-constexpr int64_t CARRY_ZERO_PREFER_MIN_SEQUENCE = 512;
 constexpr std::string_view ALIGNED_CAUSAL_FIELD = "aligned_causal";
 constexpr std::string_view SINGLE_KV_TILE_FIELD = "single_kv_tile";
 constexpr std::string_view CARRY_ZERO_FIELD = "carry_zero";
@@ -70,9 +68,8 @@ std::optional<BoundTokens> graphMatches(const MatchContext& context)
         return std::nullopt;
     }
     const auto binding = flydslSdpaRdnaBinding(*bound);
-    if((binding.padded() && !binding.packed())
-       || binding.bias != NO_BIAS || binding.dropsOut() || binding.rngDump != NO_RNG_DUMP
-       || (binding.sink != NO_SINK && !binding.sinkFloat))
+    if((binding.padded() && !binding.packed()) || binding.bias != NO_BIAS || binding.dropsOut()
+       || binding.rngDump != NO_RNG_DUMP || (binding.sink != NO_SINK && !binding.sinkFloat))
     {
         return std::nullopt;
     }
@@ -230,8 +227,7 @@ bool prefillTensorsFit(const MatchContext& context,
 bool matchesCarryZeroGraph(const MatchContext& context, const FlydslSdpaRdnaBinding& binding)
 {
     if((binding.padded() && !binding.packed()) || binding.bias != NO_BIAS || binding.sink != NO_SINK
-       || binding.dropsOut()
-       || binding.rngDump != NO_RNG_DUMP)
+       || binding.dropsOut() || binding.rngDump != NO_RNG_DUMP)
     {
         return false;
     }
@@ -661,134 +657,6 @@ const flydsl_sdpa::HeadPadDispatchHandler& dispatchHandler()
 
 using Matchers = flydsl_sdpa::HeadPadMatchers<&graphMatches, &kernelMatches, &score>;
 } // namespace
-
-bool shouldPreferCarryZeroGfx1250Prefill(const MatchContext& context,
-                                         const std::vector<DescriptorSet>& sets)
-{
-    const auto bound = graphMatches(context);
-    if(!bound || !matchesCarryZeroGraph(context, flydslSdpaRdnaBinding(*bound)))
-    {
-        return false;
-    }
-    const auto binding = flydslSdpaRdnaBinding(*bound);
-    const auto p = problemFor(requireTensor(context, binding.q), requireTensor(context, binding.k));
-    if(p.seqLenQ < CARRY_ZERO_PREFER_MIN_SEQUENCE)
-    {
-        return false;
-    }
-    const int64_t causal
-        = binding.leftBound != UNBOUNDED || binding.rightBound != UNBOUNDED ? 1 : 0;
-    for(const auto& set : sets)
-    {
-        if(set.engine.name != "hipkernel:flydsl_sdpa_gfx1250_prefill")
-        {
-            continue;
-        }
-        for(const auto& pack : set.packs)
-        {
-            for(const auto& row : pack.kernels)
-            {
-                const auto is = [&](const char* key, int64_t expected) {
-                    const auto it = row.metadata.find(key);
-                    const auto* value
-                        = it == row.metadata.end() ? nullptr : std::get_if<int64_t>(&it->second);
-                    return value && *value == expected;
-                };
-                if(!is("carry_zero", 1))
-                {
-                    continue;
-                }
-                const auto& arch = row.arch.empty() ? pack.arch : row.arch;
-                const auto dtype = row.metadata.find("dtype");
-                const auto* dt = dtype == row.metadata.end()
-                                     ? nullptr
-                                     : std::get_if<std::string>(&dtype->second);
-                if(dt != nullptr && *dt == "bf16"
-                   && std::find(arch.begin(), arch.end(), "gfx1250") != arch.end()
-                   && is("head_dim", 128) && is("head_dim_v", 128) && is("head_dim_max", 128)
-                   && is("gqa_ratio", p.numHeads / p.numKvHeads) && is("causal", causal)
-                   && is("query_tiles", 2) && is("block_m", 256) && is("block_n", 128)
-                   && is("block_threads", 256) && is("has_sink", 0) && is("has_bias", 0)
-                   && is("has_dropout", 0)
-                   && (row.metadata.count("aligned_causal") == 0 || is("aligned_causal", 0))
-                   && (row.metadata.count("single_kv_tile") == 0 || is("single_kv_tile", 0)))
-                {
-                    return true;
-                }
-            }
-        }
-    }
-    return false;
-}
-
-bool shouldPreferAlignedGfx1250Prefill(const MatchContext& context)
-{
-    const auto bound = graphMatches(context);
-    if(!bound.has_value())
-    {
-        return false;
-    }
-    const auto binding = flydslSdpaRdnaBinding(*bound);
-    const auto& q = requireTensor(context, binding.q);
-    return q.dims()->Get(SEQ_AXIS) >= ALIGNED_CAUSAL_PREFER_MIN_SEQUENCE
-           && matchesAlignedCausalGraph(binding,
-                                        q,
-                                        requireTensor(context, binding.k),
-                                        requireTensor(context, binding.v),
-                                        requireTensor(context, binding.o))
-           && statsSpanFits(context, binding);
-}
-
-bool shouldPreferDenseGfx1250Prefill(const MatchContext& context)
-{
-    const auto bound = graphMatches(context);
-    if(!bound)
-    {
-        return false;
-    }
-    const auto binding = flydslSdpaRdnaBinding(*bound);
-    if(binding.packed() || binding.padded() || binding.bias != NO_BIAS || binding.sink != NO_SINK
-       || binding.leftBound != UNBOUNDED || binding.alignBottomRight != 0 || binding.dropsOut()
-       || binding.rngDump != NO_RNG_DUMP
-       || (binding.rightBound != UNBOUNDED && binding.rightBound != 0)
-       || binding.scaleSource != ScaleSource::BAKED)
-    {
-        return false;
-    }
-    const auto& q = requireTensor(context, binding.q);
-    const auto& k = requireTensor(context, binding.k);
-    const auto& v = requireTensor(context, binding.v);
-    const auto& o = requireTensor(context, binding.o);
-    const auto p = problemFor(q, k);
-    const auto group = p.numHeads / p.numKvHeads;
-    const bool mixed = p.headDim == 192 && (group == 1 || group == 4 || group == 8)
-                       && v.dims()->Get(HEAD_DIM_AXIS) == 128
-                       && o.dims()->Get(HEAD_DIM_AXIS) == 128;
-    const bool narrow = p.headDim == 64 && group == 1 && binding.rightBound == UNBOUNDED
-                        && v.dims()->Get(HEAD_DIM_AXIS) == 64 && o.dims()->Get(HEAD_DIM_AXIS) == 64
-                        && p.seqLenQ >= 4096;
-    if(p.dataType != data_objects::DataType::BFLOAT16 || (!mixed && !narrow)
-       || p.seqLenQ != p.seqLenKv || p.seqLenQ < 2048 || p.seqLenQ > 32768 || p.seqLenQ % 128 != 0
-       || !statsSpanFits(context, binding))
-    {
-        return false;
-    }
-    for(const auto* t : {&q, &k, &v, &o})
-    {
-        const auto width = t->dims()->Get(HEAD_DIM_AXIS);
-        const auto heads = t == &k || t == &v ? p.numKvHeads : p.numHeads;
-        const auto row = checkedProduct({heads, width});
-        const auto batch = checkedProduct({p.seqLenQ, heads, width});
-        if(!row || !batch || t->dims()->Get(HEAD_AXIS) != heads
-           || t->strides()->Get(HEAD_DIM_AXIS) != 1 || t->strides()->Get(HEAD_AXIS) != width
-           || t->strides()->Get(SEQ_AXIS) != *row
-           || (p.batch > 1 && t->strides()->Get(BATCH_AXIS) != *batch))
-        {
-            return false;
-        }
-    }
-    return true;
-}
 
 void registerFlydslSdpaGfx1250PrefillSymbols(SymbolScope<Handle>& scope)
 {

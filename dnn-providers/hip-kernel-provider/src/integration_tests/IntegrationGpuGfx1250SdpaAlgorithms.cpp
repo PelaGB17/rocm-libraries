@@ -60,8 +60,8 @@ constexpr int64_t DBIAS_UID = 11;
 
 enum class WorkspaceMode
 {
-    Default,
-    Zero,
+    DEFAULT,
+    ZERO,
 };
 
 std::shared_ptr<TensorAttributes>
@@ -115,7 +115,9 @@ protected:
         }
     }
 
-    void initializeBundle(const Graph&, GraphTensorBundle& bundle, unsigned int seed) override
+    void initializeBundle(const Graph& /*graph*/,
+                          GraphTensorBundle& bundle,
+                          unsigned int seed) override
     {
         // Different operands must not have identical data (e.g. K and V).
         for(const auto& [uid, tensor] : bundle.tensors)
@@ -140,7 +142,7 @@ protected:
             << "The source-built engine declined its required gfx1250 test shape";
 
         std::vector<KnobSetting> knobs;
-        if(explicitCap >= 0 || GetParam() == WorkspaceMode::Zero)
+        if(explicitCap >= 0 || GetParam() == WorkspaceMode::ZERO)
         {
             knobs.emplace_back(hipdnn_plugin_sdk::WORKSPACE_SIZE_LIMIT_KNOB_NAME,
                                std::max(int64_t{0}, explicitCap));
@@ -179,7 +181,7 @@ protected:
         int64_t bytes = -1;
         auto result = graph.get_workspace_size(bytes);
         ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
-        if(GetParam() == WorkspaceMode::Zero)
+        if(GetParam() == WorkspaceMode::ZERO)
         {
             ASSERT_EQ(bytes, 0);
         }
@@ -187,7 +189,7 @@ protected:
         {
             ASSERT_GT(bytes, fallbackWorkspace);
         }
-        Workspace workspace(static_cast<size_t>(bytes)); // nullptr for the zero-cap case
+        const Workspace workspace(static_cast<size_t>(bytes)); // nullptr for the zero-cap case
         VerificationRun run;
         ASSERT_NO_FATAL_FAILURE(prepareVerification(context, 17, run));
         if(bytes != 0)
@@ -251,8 +253,8 @@ protected:
                 fresh(handle, hipdnnDestroy);
             ASSERT_EQ(hipdnnSetStream(handle, stream()), HIPDNN_STATUS_SUCCESS);
             Graph restored;
-            auto loaded = planOnly ? restored.from_compiled_plan_binary(handle, bytes)
-                                   : restored.from_binary(handle, bytes);
+            const auto loaded = planOnly ? restored.from_compiled_plan_binary(handle, bytes)
+                                         : restored.from_binary(handle, bytes);
             ASSERT_TRUE(loaded.is_good()) << loaded.get_message();
             int64_t size = 0;
             const auto sized = restored.get_workspace_size(size);
@@ -277,9 +279,9 @@ TEST_P(IntegrationGpuGfx1250SdpaSplitKv, OutputAndStatsMatchCpuThroughCapture)
     graph.set_io_data_type(DTYPE)
         .set_intermediate_data_type(DataType::FLOAT)
         .set_compute_data_type(DataType::FLOAT);
-    auto q = makeTensor(Q_UID, "Q", DTYPE, qDims);
-    auto k = makeTensor(K_UID, "K", DTYPE, kvDims);
-    auto v = makeTensor(V_UID, "V", DTYPE, kvDims);
+    const auto q = makeTensor(Q_UID, "Q", DTYPE, qDims);
+    const auto k = makeTensor(K_UID, "K", DTYPE, kvDims);
+    const auto v = makeTensor(V_UID, "V", DTYPE, kvDims);
     SdpaAttributes attributes;
     attributes.set_attn_scale(SCALE)
         .set_diagonal_alignment(DiagonalAlignment::BOTTOM_RIGHT)
@@ -301,7 +303,10 @@ TEST_P(IntegrationGpuGfx1250SdpaSplitKv, OutputAndStatsMatchCpuThroughCapture)
 TEST_P(IntegrationGpuGfx1250SdpaSplitKv, DenseDecodeUsesIntermediateSplitsUnderCap)
 {
     constexpr auto DTYPE = DataType::BFLOAT16;
-    constexpr int64_t H = 32, HK = 8, KV = 2048, D = 128;
+    constexpr int64_t H = 32;
+    constexpr int64_t HK = 8;
+    constexpr int64_t KV = 2048;
+    constexpr int64_t D = 128;
     constexpr int64_t WORKSPACE_SLACK = 31;
     constexpr int64_t CAP = 8 * H * (D + 2) * sizeof(float) + WORKSPACE_SLACK;
     const std::vector<int64_t> qDims{1, H, 1, D};
@@ -310,9 +315,9 @@ TEST_P(IntegrationGpuGfx1250SdpaSplitKv, DenseDecodeUsesIntermediateSplitsUnderC
     graph.set_io_data_type(DTYPE)
         .set_intermediate_data_type(DataType::FLOAT)
         .set_compute_data_type(DataType::FLOAT);
-    auto q = makeTensor(Q_UID, "Q", DTYPE, qDims);
-    auto k = makeTensor(K_UID, "K", DTYPE, kvDims);
-    auto v = makeTensor(V_UID, "V", DTYPE, kvDims);
+    const auto q = makeTensor(Q_UID, "Q", DTYPE, qDims);
+    const auto k = makeTensor(K_UID, "K", DTYPE, kvDims);
+    const auto v = makeTensor(V_UID, "V", DTYPE, kvDims);
     k->set_stride({KV * HK * D, D, HK * D, 1});
     v->set_stride(k->get_stride());
     auto [o, stats] = graph.sdpa(
@@ -322,7 +327,7 @@ TEST_P(IntegrationGpuGfx1250SdpaSplitKv, DenseDecodeUsesIntermediateSplitsUnderC
         SdpaAttributes().set_attn_scale(1.0F / std::sqrt(float(D))).set_generate_stats(true));
     setOutput(o, DTYPE, qDims);
     setOutput(stats, DataType::FLOAT, {1, H, 1, 1});
-    const auto cap = GetParam() == WorkspaceMode::Zero ? int64_t{0} : CAP;
+    const auto cap = GetParam() == WorkspaceMode::ZERO ? int64_t{0} : CAP;
     ASSERT_NO_FATAL_FAILURE(buildPinnedPlan(graph, SPLIT_KV_ENGINE_NAME, cap));
     int64_t bytes = -1;
     const auto result = graph.get_workspace_size(bytes);
@@ -344,9 +349,9 @@ TEST_P(IntegrationGpuGfx1250SdpaSplitKv, FirstExecuteCapturesGloballyWithoutWarm
     graph.set_io_data_type(DTYPE)
         .set_intermediate_data_type(DataType::FLOAT)
         .set_compute_data_type(DataType::FLOAT);
-    auto q = makeTensor(Q_UID, "Q", DTYPE, qDims);
-    auto k = makeTensor(K_UID, "K", DTYPE, kvDims);
-    auto v = makeTensor(V_UID, "V", DTYPE, kvDims);
+    const auto q = makeTensor(Q_UID, "Q", DTYPE, qDims);
+    const auto k = makeTensor(K_UID, "K", DTYPE, kvDims);
+    const auto v = makeTensor(V_UID, "V", DTYPE, kvDims);
     SdpaAttributes attributes;
     attributes.set_attn_scale(SCALE)
         .set_diagonal_alignment(DiagonalAlignment::BOTTOM_RIGHT)
@@ -362,7 +367,7 @@ TEST_P(IntegrationGpuGfx1250SdpaSplitKv, FirstExecuteCapturesGloballyWithoutWarm
     int64_t bytes = -1;
     auto result = graph.get_workspace_size(bytes);
     ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
-    if(GetParam() == WorkspaceMode::Zero)
+    if(GetParam() == WorkspaceMode::ZERO)
     {
         ASSERT_EQ(bytes, 0);
     }
@@ -371,7 +376,7 @@ TEST_P(IntegrationGpuGfx1250SdpaSplitKv, FirstExecuteCapturesGloballyWithoutWarm
         ASSERT_GT(bytes, 0);
     }
 
-    Workspace workspace(static_cast<size_t>(bytes));
+    const Workspace workspace(static_cast<size_t>(bytes));
     GraphVerificationContext context(graph);
     ASSERT_NO_FATAL_FAILURE(registerValidator(context, o, 3e-3f, 1e-2f));
     ASSERT_NO_FATAL_FAILURE(registerValidator(context, stats, 2e-4f, 1e-5f));
@@ -411,16 +416,16 @@ TEST_P(IntegrationGpuGfx1250SdpaSplitKv, FloatPrefixOutputAndStatsMatchCpuThroug
     const std::vector<int64_t> qDims{1, H, SQ, D};
     const std::vector<int64_t> kvDims{1, HK, SK, D};
     const std::vector<int64_t> statsDims{1, H, SQ, 1};
-    const auto setBshd = [](const std::shared_ptr<TensorAttributes>& tensor,
-                            const std::vector<int64_t>& dims) {
-        tensor->set_stride({dims[1] * dims[2] * dims[3], dims[3], dims[1] * dims[3], 1});
-    };
+    const auto setBshd
+        = [](const std::shared_ptr<TensorAttributes>& tensor, const std::vector<int64_t>& dims) {
+              tensor->set_stride({dims[1] * dims[2] * dims[3], dims[3], dims[1] * dims[3], 1});
+          };
 
     Graph graph;
     graph.set_io_data_type(DTYPE).set_intermediate_data_type(DTYPE).set_compute_data_type(DTYPE);
-    auto q = makeTensor(Q_UID, "Q", DTYPE, qDims);
-    auto k = makeTensor(K_UID, "K", DTYPE, kvDims);
-    auto v = makeTensor(V_UID, "V", DTYPE, kvDims);
+    const auto q = makeTensor(Q_UID, "Q", DTYPE, qDims);
+    const auto k = makeTensor(K_UID, "K", DTYPE, kvDims);
+    const auto v = makeTensor(V_UID, "V", DTYPE, kvDims);
     setBshd(q, qDims);
     setBshd(k, kvDims);
     setBshd(v, kvDims);
@@ -456,26 +461,32 @@ void IntegrationGpuGfx1250SdpaPagedSplitKv::verifyPagedLargeValues(int64_t width
     constexpr int32_t KV = 4096;
     constexpr int32_t PAGE = 32;
     constexpr int32_t PAGES = KV / PAGE;
-    const auto D = width;
+    const auto d = width;
     constexpr uint16_t VALUE = (127 + 117) << 7; // BF16 bits for 2^117
-    constexpr int64_t TABLE_UID = 7, Q_LEN_UID = 8, KV_LEN_UID = 9;
-    const std::vector<int64_t> qDims{1, 1, queryRows, D};
-    const std::vector<int64_t> cacheDims{PAGES, 1, PAGE, D};
-    const auto outputElements = static_cast<size_t>(queryRows * D);
+    constexpr int64_t TABLE_UID = 7;
+    constexpr int64_t Q_LEN_UID = 8;
+    constexpr int64_t KV_LEN_UID = 9;
+    const std::vector<int64_t> qDims{1, 1, queryRows, d};
+    const std::vector<int64_t> cacheDims{PAGES, 1, PAGE, d};
+    const auto outputElements = static_cast<size_t>(queryRows * d);
     const auto statsElements = static_cast<size_t>(queryRows);
-    const auto cacheElements = static_cast<size_t>(KV * D);
+    const auto cacheElements = static_cast<size_t>(KV * d);
     const auto outputBytes = outputElements * sizeof(uint16_t);
     const auto statsBytes = statsElements * sizeof(float);
-    Workspace qBuffer(outputBytes), oBuffer(outputBytes);
+    const Workspace qBuffer(outputBytes);
+    const Workspace oBuffer(outputBytes);
     const auto cacheBytes = cacheElements * sizeof(uint16_t);
-    Workspace kBuffer(cacheBytes), vBuffer(cacheBytes);
-    Workspace tableBuffer(PAGES * sizeof(int32_t)), statsBuffer(statsBytes);
-    Workspace qLengthBuffer(sizeof(int32_t)), kvLengthBuffer(sizeof(int32_t));
+    const Workspace kBuffer(cacheBytes);
+    const Workspace vBuffer(cacheBytes);
+    const Workspace tableBuffer(PAGES * sizeof(int32_t));
+    const Workspace statsBuffer(statsBytes);
+    const Workspace qLengthBuffer(sizeof(int32_t));
+    const Workspace kvLengthBuffer(sizeof(int32_t));
     std::vector<uint16_t> values(cacheElements);
     for(size_t i = 0; i < cacheElements; ++i)
     {
         values[i]
-            = i % static_cast<size_t>(D) < static_cast<size_t>(D / 2) ? VALUE : VALUE - (1 << 7);
+            = i % static_cast<size_t>(d) < static_cast<size_t>(d / 2) ? VALUE : VALUE - (1 << 7);
     }
     std::vector<int32_t> pages(PAGES);
     std::iota(pages.begin(), pages.end(), 0);
@@ -502,7 +513,7 @@ void IntegrationGpuGfx1250SdpaPagedSplitKv::verifyPagedLargeValues(int64_t width
         graph.set_io_data_type(DTYPE)
             .set_intermediate_data_type(DataType::FLOAT)
             .set_compute_data_type(DataType::FLOAT);
-        auto table = makeTensor(TABLE_UID, "PageTable", DataType::INT32, {1, 1, PAGES, 1});
+        const auto table = makeTensor(TABLE_UID, "PageTable", DataType::INT32, {1, 1, PAGES, 1});
         SdpaAttributes attributes;
         attributes.set_attn_scale(SCALE)
             .set_diagonal_alignment(DiagonalAlignment::BOTTOM_RIGHT)
@@ -528,7 +539,7 @@ void IntegrationGpuGfx1250SdpaPagedSplitKv::verifyPagedLargeValues(int64_t width
         auto result = graph.get_workspace_size(bytes);
         ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
         ASSERT_EQ(bytes, cap);
-        Workspace workspace(static_cast<size_t>(bytes));
+        const Workspace workspace(static_cast<size_t>(bytes));
         std::unordered_map<int64_t, void*> pack{{Q_UID, qBuffer.get()},
                                                 {K_UID, kBuffer.get()},
                                                 {V_UID, vBuffer.get()},
@@ -557,8 +568,8 @@ void IntegrationGpuGfx1250SdpaPagedSplitKv::verifyPagedLargeValues(int64_t width
             for(int32_t row = 0; row < queryRows; ++row)
             {
                 const auto rowLse = lse[static_cast<size_t>(row)];
-                ASSERT_TRUE(std::equal(output.begin() + row * D,
-                                       output.begin() + (row + 1) * D,
+                ASSERT_TRUE(std::equal(output.begin() + row * d,
+                                       output.begin() + (row + 1) * d,
                                        values.begin(),
                                        [active = row < length](uint16_t observed, uint16_t value) {
                                            return observed == (active ? value : 0);
@@ -633,22 +644,22 @@ protected:
 
 TEST_P(IntegrationGpuGfx1250SdpaGroupedBackward, KvOwnedDispatchHonorsWorkspaceBoundary)
 {
-    constexpr std::array<std::array<int64_t, 3>, 5> cases{{{32, 16, 264192},
+    constexpr std::array<std::array<int64_t, 3>, 5> CASES{{{32, 16, 264192},
                                                            {64, 8, 526336},
                                                            {128, 8, 2101248},
                                                            {64, 32, 2105344},
                                                            {128, 32, 8404992}}};
-    for(const auto& geometry : cases)
+    for(const auto& geometry : CASES)
     {
-        const auto SEQ = geometry[0];
-        const auto HEADS = geometry[1];
+        const auto seq = geometry[0];
+        const auto heads = geometry[1];
         constexpr int64_t WORKSPACE_SLACK = 31;
-        const auto BYTES = geometry[2] + WORKSPACE_SLACK;
-        SCOPED_TRACE(SEQ);
-        SCOPED_TRACE(HEADS);
+        const auto bytes = geometry[2] + WORKSPACE_SLACK;
+        SCOPED_TRACE(seq);
+        SCOPED_TRACE(heads);
         constexpr auto DTYPE = DataType::BFLOAT16;
-        const std::vector<int64_t> dims{1, HEADS, SEQ, HEAD_DIM};
-        const std::vector<int64_t> bshd{SEQ * HEADS * HEAD_DIM, HEAD_DIM, HEADS * HEAD_DIM, 1};
+        const std::vector<int64_t> dims{1, heads, seq, HEAD_DIM};
+        const std::vector<int64_t> bshd{seq * heads * HEAD_DIM, HEAD_DIM, heads * HEAD_DIM, 1};
         const auto makeGraph = [&] {
             auto graph = std::make_unique<Graph>();
             graph->set_io_data_type(DTYPE)
@@ -667,7 +678,7 @@ TEST_P(IntegrationGpuGfx1250SdpaGroupedBackward, KvOwnedDispatchHonorsWorkspaceB
                 data(V_UID, "V"),
                 data(O_UID, "O"),
                 data(DO_UID, "dO"),
-                makeTensor(STATS_UID, "Stats", DataType::FLOAT, {1, HEADS, SEQ, 1}),
+                makeTensor(STATS_UID, "Stats", DataType::FLOAT, {1, heads, seq, 1}),
                 attributes);
             for(const auto& grad : {dq, dk, dv})
             {
@@ -686,21 +697,22 @@ TEST_P(IntegrationGpuGfx1250SdpaGroupedBackward, KvOwnedDispatchHonorsWorkspaceB
         const auto flydsl = engineNameToId("hipkernel:flydsl_sdpa_bwd_split");
         ASSERT_NE(std::find(ranked.begin(), ranked.end(), native), ranked.end());
         const std::vector<KnobSetting> fitKnobs{
-            {hipdnn_plugin_sdk::WORKSPACE_SIZE_LIMIT_KNOB_NAME, BYTES}};
+            {hipdnn_plugin_sdk::WORKSPACE_SIZE_LIMIT_KNOB_NAME, bytes}};
         ASSERT_TRUE(graph->create_execution_plan_ext(native, fitKnobs).is_good());
         ASSERT_TRUE(graph->check_support().is_good());
         ASSERT_TRUE(graph->build_plans().is_good());
-        int64_t selected{}, workspace{};
+        int64_t selected{};
+        int64_t workspace{};
         ASSERT_TRUE(graph->get_execution_plan_engine_id(selected).is_good());
         EXPECT_EQ(selected, native);
         ASSERT_TRUE(graph->get_workspace_size(workspace).is_good());
-        EXPECT_EQ(workspace, BYTES);
+        EXPECT_EQ(workspace, bytes);
 
         auto underCap = makeGraph();
         ASSERT_TRUE(underCap->validate().is_good());
         ASSERT_TRUE(underCap->build_operation_graph(_handle).is_good());
         const std::vector<KnobSetting> underKnobs{
-            {hipdnn_plugin_sdk::WORKSPACE_SIZE_LIMIT_KNOB_NAME, BYTES - 1}};
+            {hipdnn_plugin_sdk::WORKSPACE_SIZE_LIMIT_KNOB_NAME, bytes - 1}};
         const bool declinedUnderCap
             = !underCap->create_execution_plan_ext(native, underKnobs).is_good()
               || !underCap->check_support().is_good() || !underCap->build_plans().is_good();
@@ -711,14 +723,14 @@ TEST_P(IntegrationGpuGfx1250SdpaGroupedBackward, KvOwnedDispatchHonorsWorkspaceB
             auto limited = makeGraph();
             ASSERT_TRUE(limited->validate().is_good());
             ASSERT_TRUE(limited->build_operation_graph(_handle).is_good());
-            limited->deselect_workspace_greater_than(BYTES - 1);
+            limited->deselect_workspace_greater_than(bytes - 1);
             ASSERT_TRUE(limited->create_execution_plans({HeuristicMode::FALLBACK}).is_good());
             ASSERT_TRUE(limited->check_support().is_good());
             ASSERT_TRUE(limited->build_plans().is_good());
             ASSERT_TRUE(limited->get_execution_plan_engine_id(selected).is_good());
             EXPECT_NE(selected, native);
             ASSERT_TRUE(limited->get_workspace_size(workspace).is_good());
-            EXPECT_LT(workspace, BYTES);
+            EXPECT_LT(workspace, bytes);
         }
     }
 }
@@ -732,12 +744,12 @@ TEST_P(IntegrationGpuGfx1250SdpaGroupedBackward, AllGradientsMatchCpuThroughCapt
     constexpr auto DTYPE = DataType::FLOAT;
     Graph graph;
     graph.set_io_data_type(DTYPE).set_intermediate_data_type(DTYPE).set_compute_data_type(DTYPE);
-    auto q = makeTensor(Q_UID, "Q", DTYPE, qDims);
-    auto k = makeTensor(K_UID, "K", DTYPE, kvDims);
-    auto v = makeTensor(V_UID, "V", DTYPE, kvDims);
-    auto o = makeTensor(O_UID, "O", DTYPE, qDims);
-    auto dO = makeTensor(DO_UID, "dO", DTYPE, qDims);
-    auto stats = makeTensor(STATS_UID, "Stats", DTYPE, statsDims);
+    const auto q = makeTensor(Q_UID, "Q", DTYPE, qDims);
+    const auto k = makeTensor(K_UID, "K", DTYPE, kvDims);
+    const auto v = makeTensor(V_UID, "V", DTYPE, kvDims);
+    const auto o = makeTensor(O_UID, "O", DTYPE, qDims);
+    const auto dO = makeTensor(DO_UID, "dO", DTYPE, qDims);
+    const auto stats = makeTensor(STATS_UID, "Stats", DTYPE, statsDims);
     SdpaBackwardAttributes attributes;
     attributes.set_attn_scale(SCALE);
     auto [dq, dk, dv] = graph.sdpa_backward(q, k, v, o, dO, stats, attributes);
@@ -754,7 +766,7 @@ TEST_P(IntegrationGpuGfx1250SdpaGroupedBackward, AllGradientsMatchCpuThroughCapt
     // Pure-HIP FP32 backward uses the row-Delta workspace with default cap and zero at zero cap.
     constexpr int64_t DELTA_WORKSPACE
         = BATCH * QUERY_HEADS * SEQ_Q * sizeof(float) + alignof(float) - 1;
-    EXPECT_EQ(bytes, GetParam() == WorkspaceMode::Zero ? int64_t{0} : DELTA_WORKSPACE);
+    EXPECT_EQ(bytes, GetParam() == WorkspaceMode::ZERO ? int64_t{0} : DELTA_WORKSPACE);
 
     GraphVerificationContext context(graph);
     for(const auto& grad : {dq, dk, dv})
@@ -812,7 +824,7 @@ TEST_P(IntegrationGpuGfx1250SdpaGroupedBackward, ShortMhaDirectAndKvOwnedMatchCp
 {
     // Direct zero-workspace schedule runs at Sq=16 (H=8); KV-owned split schedule runs at
     // Sq=32 (H=16) and requires exact partial + Delta workspace.
-    const bool direct = GetParam() == WorkspaceMode::Zero;
+    const bool direct = GetParam() == WorkspaceMode::ZERO;
     const int64_t heads = direct ? 8 : 16;
     const int64_t seq = direct ? 16 : 32;
     constexpr auto DTYPE = DataType::BFLOAT16;
@@ -866,9 +878,12 @@ using IntegrationGpuGfx1250SdpaTrainingPair = NativeSdpaVerification;
 
 TEST_P(IntegrationGpuGfx1250SdpaTrainingPair, SplitBackwardConsumesGeneralForwardSavedState)
 {
-    constexpr int64_t SQ = 17, SK = 67;
-    const std::vector<int64_t> qDims{1, 4, SQ, HEAD_DIM}, kDims{1, 2, SK, HEAD_DIM};
-    const std::vector<int64_t> statsDims{1, 4, SQ, 1}, biasDims{1, 1, SQ, SK};
+    constexpr int64_t SQ = 17;
+    constexpr int64_t SK = 67;
+    const std::vector<int64_t> qDims{1, 4, SQ, HEAD_DIM};
+    const std::vector<int64_t> kDims{1, 2, SK, HEAD_DIM};
+    const std::vector<int64_t> statsDims{1, 4, SQ, 1};
+    const std::vector<int64_t> biasDims{1, 1, SQ, SK};
     for(const auto dtype : {DataType::HALF, DataType::BFLOAT16})
     {
         for(const bool useBias : {false, true})
@@ -953,8 +968,8 @@ TEST_P(IntegrationGpuGfx1250SdpaTrainingPair, SplitBackwardConsumesGeneralForwar
             const auto generateSavedState = [&](unsigned int seed) {
                 initializeBundle(backward, run.cpuBundle, seed);
                 initializeBundle(backward, run.gpuBundle, seed);
-                auto gpuPack = run.gpuBundle.toDeviceVariantPack();
-                auto cpuPack = run.cpuBundle.toHostVariantPack();
+                const auto gpuPack = run.gpuBundle.toDeviceVariantPack();
+                const auto cpuPack = run.cpuBundle.toHostVariantPack();
                 const auto forwardPack = [&](const auto& pack) {
                     std::unordered_map<int64_t, void*> inputs;
                     for(const auto uid : {Q_UID, K_UID, V_UID, O_UID, STATS_UID, BIAS_UID})
@@ -1015,13 +1030,13 @@ TEST_P(IntegrationGpuGfx1250SdpaTrainingPair, SplitBackwardConsumesGeneralForwar
 
 INSTANTIATE_TEST_SUITE_P(Standard,
                          IntegrationGpuGfx1250SdpaTrainingPair,
-                         ::testing::Values(WorkspaceMode::Default));
+                         ::testing::Values(WorkspaceMode::DEFAULT));
 #endif
 
 #ifdef HKP_TEST_GFX1250_SPLIT_PLAN_SERIALIZATION
 TEST_P(IntegrationGpuGfx1250SdpaGroupedBackward, FlydslSplitPlanRoundTripsWithSharedWorkspace)
 {
-    if(GetParam() == WorkspaceMode::Zero)
+    if(GetParam() == WorkspaceMode::ZERO)
     {
         GTEST_SKIP() << "FlyDSL split backward needs shared workspace";
     }
@@ -1029,14 +1044,15 @@ TEST_P(IntegrationGpuGfx1250SdpaGroupedBackward, FlydslSplitPlanRoundTripsWithSh
     constexpr auto TYPE = DataType::FLOAT;
     const auto checkRoundTrip = [&](int64_t width) {
         SCOPED_TRACE(width);
-        const std::vector<int64_t> qDims{2, 4, 17, width}, kvDims{2, 2, 67, width};
+        const std::vector<int64_t> qDims{2, 4, 17, width};
+        const std::vector<int64_t> kvDims{2, 2, 67, width};
         const auto useBshd = [](const auto& tensor, const auto& dims) {
             tensor->set_stride({dims[1] * dims[2] * dims[3], dims[3], dims[1] * dims[3], 1});
         };
         const auto makeGraph = [&](Graph& graph) {
             graph.set_io_data_type(TYPE).set_intermediate_data_type(TYPE).set_compute_data_type(
                 TYPE);
-            auto k = makeTensor(K_UID, "K", TYPE, kvDims);
+            const auto k = makeTensor(K_UID, "K", TYPE, kvDims);
             useBshd(k, kvDims);
             auto [dq, dk, dv]
                 = graph.sdpa_backward(makeTensor(Q_UID, "Q", TYPE, qDims),
@@ -1134,7 +1150,9 @@ void IntegrationGpuGfx1250SdpaMqaC4::verifySplitRoundTrip(DataType type,
                                                           bool causal)
 {
     constexpr auto ENGINE = "hipkernel:flydsl_sdpa_bwd_split";
-    constexpr int64_t H = 8, Q = 1023, K = 1024;
+    constexpr int64_t H = 8;
+    constexpr int64_t Q = 1023;
+    constexpr int64_t K = 1024;
     _batch = batch;
     _scale = width == 64 ? 0.125F : 0.0625F;
     _causal = causal;
@@ -1142,7 +1160,8 @@ void IntegrationGpuGfx1250SdpaMqaC4::verifySplitRoundTrip(DataType type,
     const int64_t splits = width == 64 ? 4 : 8;
     const int64_t exact
         = shared + 2 * batch * splits * K * width * static_cast<int64_t>(sizeof(float));
-    const std::vector<int64_t> qDims{batch, H, Q, width}, kvDims{batch, 1, K, width};
+    const std::vector<int64_t> qDims{batch, H, Q, width};
+    const std::vector<int64_t> kvDims{batch, 1, K, width};
     const auto useBshd = [width](const auto& tensor, const auto& dims) {
         tensor->set_stride({dims[1] * dims[2] * width, width, dims[1] * width, 1});
     };
@@ -1203,7 +1222,7 @@ TEST_P(IntegrationGpuGfx1250SdpaMqaC4, HalfD256PrivatePartialsSurviveSaveLoadAnd
 
 INSTANTIATE_TEST_SUITE_P(Standard,
                          IntegrationGpuGfx1250SdpaMqaC4,
-                         ::testing::Values(WorkspaceMode::Default));
+                         ::testing::Values(WorkspaceMode::DEFAULT));
 
 using IntegrationGpuGfx1250SdpaHeadSplitFp32 = IntegrationGpuGfx1250SdpaGroupedBackward;
 
@@ -1211,11 +1230,16 @@ TEST_P(IntegrationGpuGfx1250SdpaHeadSplitFp32, OddWidthPartialPlanesSurviveSaveL
 {
     constexpr auto ENGINE = "hipkernel:flydsl_sdpa_bwd_split";
     constexpr auto TYPE = DataType::FLOAT;
-    constexpr int64_t H = 10, HK = 2, Q = 143, K = 579, D = 203;
+    constexpr int64_t H = 10;
+    constexpr int64_t HK = 2;
+    constexpr int64_t Q = 143;
+    constexpr int64_t K = 579;
+    constexpr int64_t D = 203;
     constexpr int64_t REPACK = 8625664;
     constexpr int64_t PARTIALS = 2 * H * K * D * static_cast<int64_t>(sizeof(float));
     constexpr int64_t EXACT = REPACK + PARTIALS;
-    const std::vector<int64_t> qDims{1, H, Q, D}, kvDims{1, HK, K, D};
+    const std::vector<int64_t> qDims{1, H, Q, D};
+    const std::vector<int64_t> kvDims{1, HK, K, D};
     const auto makeGraph = [&](Graph& graph) {
         graph.set_io_data_type(TYPE).set_intermediate_data_type(TYPE).set_compute_data_type(TYPE);
         auto [dq, dk, dv] = graph.sdpa_backward(makeTensor(Q_UID, "Q", TYPE, qDims),
@@ -1246,19 +1270,24 @@ TEST_P(IntegrationGpuGfx1250SdpaHeadSplitFp32, OddWidthPartialPlanesSurviveSaveL
 
 INSTANTIATE_TEST_SUITE_P(Standard,
                          IntegrationGpuGfx1250SdpaHeadSplitFp32,
-                         ::testing::Values(WorkspaceMode::Default));
+                         ::testing::Values(WorkspaceMode::DEFAULT));
 
 TEST_P(IntegrationGpuGfx1250SdpaGroupedBackward, FlydslDecodePlanRoundTripsWithPrivateWorkspace)
 {
-    if(GetParam() == WorkspaceMode::Zero)
+    if(GetParam() == WorkspaceMode::ZERO)
     {
         GTEST_SKIP() << "FlyDSL backward decode needs partial dQ workspace";
     }
     constexpr auto ENGINE = "hipkernel:flydsl_sdpa_bwd_decode";
     constexpr auto TYPE = DataType::BFLOAT16;
-    constexpr int64_t H = 32, HK = 8, S = 512, D = 128, TILES = 16;
+    constexpr int64_t H = 32;
+    constexpr int64_t HK = 8;
+    constexpr int64_t S = 512;
+    constexpr int64_t D = 128;
+    constexpr int64_t TILES = 16;
     constexpr int64_t WORKSPACE = H * TILES * D * sizeof(float);
-    const std::vector<int64_t> qDims{1, H, 1, D}, kvDims{1, HK, S, D};
+    const std::vector<int64_t> qDims{1, H, 1, D};
+    const std::vector<int64_t> kvDims{1, HK, S, D};
     const auto useBshd = [](const auto& tensor, const auto& dims) {
         tensor->set_stride({dims[1] * dims[2] * dims[3], dims[3], dims[1] * dims[3], 1});
     };
@@ -1343,7 +1372,8 @@ void IntegrationGpuGfx1250SdpaOddDecode::verifyTightPitchRoundTrip(int64_t width
     SCOPED_TRACE(width);
     const int64_t workspace
         = B * H * 37 * ((width + 31) / 32) * 32 * static_cast<int64_t>(sizeof(float));
-    const std::vector<int64_t> qDims{B, H, 1, width}, kvDims{B, H, K, width};
+    const std::vector<int64_t> qDims{B, H, 1, width};
+    const std::vector<int64_t> kvDims{B, H, K, width};
     const auto useBshd = [width](const auto& tensor, const auto& dims) {
         tensor->set_stride({dims[1] * dims[2] * width, width, dims[1] * width, 1});
     };
@@ -1406,7 +1436,7 @@ TEST_P(IntegrationGpuGfx1250SdpaOddDecode, RuntimeWidthsKeepTightPitchAcrossBuck
 
 INSTANTIATE_TEST_SUITE_P(Standard,
                          IntegrationGpuGfx1250SdpaOddDecode,
-                         ::testing::Values(WorkspaceMode::Default));
+                         ::testing::Values(WorkspaceMode::DEFAULT));
 
 class IntegrationGpuGfx1250SdpaOddDirect : public NativeSdpaVerification
 {
@@ -1415,14 +1445,23 @@ protected:
     static constexpr auto TYPE = DataType::HALF;
     using Half = hipdnn_data_sdk::types::half;
 
-    void initializeBundle(const Graph&, GraphTensorBundle& bundle, unsigned int seed) override
+    void initializeBundle(const Graph& /*graph*/,
+                          GraphTensorBundle& bundle,
+                          unsigned int seed) override
     {
         // Zero Q/K and constant V give uniform attention. Batch zero is an
         // empty saved row state (-inf LSE); it contributes nothing.
         for(const auto uid : {Q_UID, K_UID, V_UID, O_UID, DO_UID})
         {
-            const float value = uid == DO_UID ? static_cast<float>(1u + seed % 4u) * 0.125f
-                                              : (uid == V_UID || uid == O_UID ? 0.5f : 0.0f);
+            float value = 0.0f;
+            if(uid == DO_UID)
+            {
+                value = static_cast<float>(1u + seed % 4u) * 0.125f;
+            }
+            else if(uid == V_UID || uid == O_UID)
+            {
+                value = 0.5f;
+            }
             bundle.getTensor(uid).fillTensorWithValue(value);
         }
         std::vector<float> stats(B * H * S, static_cast<float>(std::log(S)));
@@ -1431,7 +1470,7 @@ protected:
         ASSERT_EQ(bundle.getTensor(STATS_UID).fillWithData(stats.data(), bytes), bytes);
     }
 
-    void compareWithReference(VerificationRun& run, const Graph&) override
+    void compareWithReference(VerificationRun& run, const Graph& /*graph*/) override
     {
         const auto* dO = static_cast<const Half*>(run.cpuBundle.getTensor(DO_UID).rawHostData());
         std::vector<Half> expectedV(B * H * S * D, dO[0]);
@@ -1458,7 +1497,8 @@ protected:
 TEST_P(IntegrationGpuGfx1250SdpaOddDirect, ZeroCapFallsBackAndSavedPlanReplays)
 {
     constexpr auto ENGINE = "hipkernel:flydsl_sdpa_bwd_direct";
-    const std::vector<int64_t> dims{B, H, S, D}, strides{H * S * D, D, H * D, 1};
+    const std::vector<int64_t> dims{B, H, S, D};
+    const std::vector<int64_t> strides{H * S * D, D, H * D, 1};
     const auto makeGraph = [&](Graph& graph) {
         graph.set_io_data_type(TYPE)
             .set_intermediate_data_type(DataType::FLOAT)
@@ -1513,19 +1553,21 @@ TEST_P(IntegrationGpuGfx1250SdpaOddDirect, ZeroCapFallsBackAndSavedPlanReplays)
 
 INSTANTIATE_TEST_SUITE_P(Standard,
                          IntegrationGpuGfx1250SdpaOddDirect,
-                         ::testing::Values(WorkspaceMode::Zero));
+                         ::testing::Values(WorkspaceMode::ZERO));
 #endif
 
 TEST_P(IntegrationGpuGfx1250SdpaGroupedBackward, ScalarBiasGradientMatchesCpuThroughCapture)
 {
-    constexpr int64_t SQ = 37, SK = 73;
+    constexpr int64_t SQ = 37;
+    constexpr int64_t SK = 73;
     constexpr auto TYPE = DataType::FLOAT;
-    const std::vector<int64_t> qDims{1, 1, SQ, HEAD_DIM}, kvDims{1, 1, SK, HEAD_DIM};
+    const std::vector<int64_t> qDims{1, 1, SQ, HEAD_DIM};
+    const std::vector<int64_t> kvDims{1, 1, SK, HEAD_DIM};
     const std::vector<int64_t> scalarDims{1, 1, 1, 1};
     Graph graph;
     graph.set_io_data_type(TYPE).set_intermediate_data_type(TYPE).set_compute_data_type(TYPE);
-    auto bias = makeTensor(BIAS_UID, "Bias", TYPE, scalarDims);
-    auto dbias = makeTensor(DBIAS_UID, "dBias", TYPE, scalarDims);
+    const auto bias = makeTensor(BIAS_UID, "Bias", TYPE, scalarDims);
+    const auto dbias = makeTensor(DBIAS_UID, "dBias", TYPE, scalarDims);
     setOutput(dbias, TYPE, scalarDims);
     const auto tensor = [&](int64_t uid, const char* name, const std::vector<int64_t>& dims) {
         return makeTensor(uid, name, TYPE, dims);
@@ -1557,8 +1599,15 @@ class IntegrationGpuGfx1250SdpaPaddedDecodeBackward : public NativeSdpaVerificat
 
 TEST_P(IntegrationGpuGfx1250SdpaPaddedDecodeBackward, UsesSavedStateAndOverwritesAllGradients)
 {
-    constexpr int64_t B = 4, H = 9, K = 147, D = 128;
-    constexpr int64_t DQ_UID = 7, DK_UID = 8, DV_UID = 9, QLEN_UID = 12, KLEN_UID = 13;
+    constexpr int64_t B = 4;
+    constexpr int64_t H = 9;
+    constexpr int64_t K = 147;
+    constexpr int64_t D = 128;
+    constexpr int64_t DQ_UID = 7;
+    constexpr int64_t DK_UID = 8;
+    constexpr int64_t DV_UID = 9;
+    constexpr int64_t QLEN_UID = 12;
+    constexpr int64_t KLEN_UID = 13;
     constexpr auto TYPE = DataType::BFLOAT16;
     const auto packed = [](int64_t uid, const char* name, int64_t seq) {
         auto result = makeTensor(uid, name, TYPE, {B, H, seq, D});
@@ -1613,10 +1662,19 @@ TEST_P(IntegrationGpuGfx1250SdpaPaddedDecodeBackward, UsesSavedStateAndOverwrite
     ASSERT_EQ(graph.get_workspace_size(scratch).code, ErrorCode::OK);
     ASSERT_EQ(scratch, 0);
 
-    constexpr size_t qElements = B * H * D, kvElements = B * K * H * D;
-    Workspace q(qElements * 2), o(qElements * 2), dout(qElements * 2), dqOut(qElements * 2);
-    Workspace k(kvElements * 2), v(kvElements * 2), dkOut(kvElements * 2), dvOut(kvElements * 2);
-    Workspace lse(B * H * sizeof(float)), qlen(B * sizeof(int32_t)), klen(B * sizeof(int32_t));
+    constexpr size_t Q_ELEMENTS = B * H * D;
+    constexpr size_t KV_ELEMENTS = B * K * H * D;
+    Workspace q(Q_ELEMENTS * 2);
+    Workspace o(Q_ELEMENTS * 2);
+    Workspace dout(Q_ELEMENTS * 2);
+    Workspace dqOut(Q_ELEMENTS * 2);
+    Workspace k(KV_ELEMENTS * 2);
+    Workspace v(KV_ELEMENTS * 2);
+    Workspace dkOut(KV_ELEMENTS * 2);
+    Workspace dvOut(KV_ELEMENTS * 2);
+    Workspace lse(B * H * sizeof(float));
+    Workspace qlen(B * sizeof(int32_t));
+    Workspace klen(B * sizeof(int32_t));
     const auto upload = [](Workspace<>& buffer, const auto& data) {
         EXPECT_EQ(hipMemcpy(buffer.get(),
                             data.data(),
@@ -1624,10 +1682,10 @@ TEST_P(IntegrationGpuGfx1250SdpaPaddedDecodeBackward, UsesSavedStateAndOverwrite
                             hipMemcpyHostToDevice),
                   hipSuccess);
     };
-    upload(q, std::vector<uint16_t>(qElements, 0x3e80)); // 0.25
-    upload(o, std::vector<uint16_t>(qElements, 0));
-    upload(dout, std::vector<uint16_t>(qElements, 0x3c00)); // 1/128
-    auto kv = std::vector<uint16_t>(kvElements, 0x7fc0); // Masked keys are NaN.
+    upload(q, std::vector<uint16_t>(Q_ELEMENTS, 0x3e80)); // 0.25
+    upload(o, std::vector<uint16_t>(Q_ELEMENTS, 0));
+    upload(dout, std::vector<uint16_t>(Q_ELEMENTS, 0x3c00)); // 1/128
+    auto kv = std::vector<uint16_t>(KV_ELEMENTS, 0x7fc0); // Masked keys are NaN.
     for(size_t b = 0; b < B; ++b)
     {
         std::fill_n(kv.begin() + static_cast<std::ptrdiff_t>(b * K * H * D), H * D, 0x3f00);
@@ -1655,7 +1713,8 @@ TEST_P(IntegrationGpuGfx1250SdpaPaddedDecodeBackward, UsesSavedStateAndOverwrite
                                             {QLEN_UID, qlen.get()},
                                             {KLEN_UID, klen.get()}};
     const auto check = [](Workspace<>& out, size_t elements, uint16_t firstBatchValue) {
-        std::vector<uint16_t> actual(elements), expected(elements, 0);
+        std::vector<uint16_t> actual(elements);
+        std::vector<uint16_t> expected(elements, 0);
         std::fill_n(expected.begin(), H * D, firstBatchValue);
         ASSERT_EQ(hipMemcpy(actual.data(), out.get(), elements * 2, hipMemcpyDeviceToHost),
                   hipSuccess);
@@ -1663,16 +1722,16 @@ TEST_P(IntegrationGpuGfx1250SdpaPaddedDecodeBackward, UsesSavedStateAndOverwrite
         EXPECT_EQ(mismatch.first - actual.begin(), static_cast<std::ptrdiff_t>(elements));
     };
     const auto poison = [&] {
-        ASSERT_EQ(hipMemsetAsync(dqOut.get(), 0xff, qElements * 2, stream()), hipSuccess);
-        ASSERT_EQ(hipMemsetAsync(dkOut.get(), 0xff, kvElements * 2, stream()), hipSuccess);
-        ASSERT_EQ(hipMemsetAsync(dvOut.get(), 0xff, kvElements * 2, stream()), hipSuccess);
+        ASSERT_EQ(hipMemsetAsync(dqOut.get(), 0xff, Q_ELEMENTS * 2, stream()), hipSuccess);
+        ASSERT_EQ(hipMemsetAsync(dkOut.get(), 0xff, KV_ELEMENTS * 2, stream()), hipSuccess);
+        ASSERT_EQ(hipMemsetAsync(dvOut.get(), 0xff, KV_ELEMENTS * 2, stream()), hipSuccess);
     };
     ASSERT_NO_FATAL_FAILURE(poison());
     ASSERT_EQ(graph.execute(_handle, pack, nullptr).code, ErrorCode::OK);
     ASSERT_EQ(hipStreamSynchronize(stream()), hipSuccess);
-    check(dqOut, qElements, 0x3d00);
-    check(dkOut, kvElements, 0x3c80);
-    check(dvOut, kvElements, 0x3b80);
+    check(dqOut, Q_ELEMENTS, 0x3d00);
+    check(dkOut, KV_ELEMENTS, 0x3c80);
+    check(dvOut, KV_ELEMENTS, 0x3b80);
     CapturedGraph captured;
     ASSERT_EQ(hipStreamBeginCapture(stream(), hipStreamCaptureModeThreadLocal), hipSuccess);
     const auto result = graph.execute(_handle, pack, nullptr);
@@ -1683,14 +1742,14 @@ TEST_P(IntegrationGpuGfx1250SdpaPaddedDecodeBackward, UsesSavedStateAndOverwrite
     ASSERT_NO_FATAL_FAILURE(poison());
     ASSERT_EQ(hipGraphLaunch(captured.executable, stream()), hipSuccess);
     ASSERT_EQ(hipStreamSynchronize(stream()), hipSuccess);
-    check(dqOut, qElements, 0x3d00);
-    check(dkOut, kvElements, 0x3c80);
-    check(dvOut, kvElements, 0x3b80);
+    check(dqOut, Q_ELEMENTS, 0x3d00);
+    check(dkOut, KV_ELEMENTS, 0x3c80);
+    check(dvOut, KV_ELEMENTS, 0x3b80);
 }
 
 INSTANTIATE_TEST_SUITE_P(Standard,
                          IntegrationGpuGfx1250SdpaPaddedDecodeBackward,
-                         ::testing::Values(WorkspaceMode::Zero));
+                         ::testing::Values(WorkspaceMode::ZERO));
 
 using IntegrationGpuGfx1250SdpaSingleVisibleBackward = IntegrationGpuGfx1250SdpaGroupedBackward;
 
@@ -1710,10 +1769,10 @@ TEST_P(IntegrationGpuGfx1250SdpaSingleVisibleBackward, DenseMlaMatchesCpuThrough
     const std::vector<int64_t> vDims{B, 1, SK, DV};
     const std::vector<int64_t> oDims{B, H, 1, DV};
     const std::vector<int64_t> statsDims{B, H, 1, 1};
-    const auto setBshd = [](const std::shared_ptr<TensorAttributes>& tensor,
-                            const std::vector<int64_t>& dims) {
-        tensor->set_stride({dims[1] * dims[2] * dims[3], dims[3], dims[1] * dims[3], 1});
-    };
+    const auto setBshd
+        = [](const std::shared_ptr<TensorAttributes>& tensor, const std::vector<int64_t>& dims) {
+              tensor->set_stride({dims[1] * dims[2] * dims[3], dims[3], dims[1] * dims[3], 1});
+          };
     const auto makeBshd = [&](int64_t uid, const char* name, const std::vector<int64_t>& dims) {
         auto tensor = makeTensor(uid, name, DTYPE, dims);
         setBshd(tensor, dims);
@@ -1728,7 +1787,7 @@ TEST_P(IntegrationGpuGfx1250SdpaSingleVisibleBackward, DenseMlaMatchesCpuThrough
     attributes.set_attn_scale(_scale)
         .set_diagonal_alignment(DiagonalAlignment::TOP_LEFT)
         .set_diagonal_band_right_bound(0);
-    auto stats = makeTensor(STATS_UID, "Stats", DataType::FLOAT, statsDims);
+    const auto stats = makeTensor(STATS_UID, "Stats", DataType::FLOAT, statsDims);
     setBshd(stats, statsDims);
     auto [dq, dk, dv] = graph.sdpa_backward(makeBshd(Q_UID, "Q", qDims),
                                             makeBshd(K_UID, "K", kDims),
@@ -1758,26 +1817,26 @@ TEST_P(IntegrationGpuGfx1250SdpaSingleVisibleBackward, DenseMlaMatchesCpuThrough
 
 INSTANTIATE_TEST_SUITE_P(Standard,
                          IntegrationGpuGfx1250SdpaSingleVisibleBackward,
-                         ::testing::Values(WorkspaceMode::Zero));
+                         ::testing::Values(WorkspaceMode::ZERO));
 
 auto workspaceModeName(const ::testing::TestParamInfo<WorkspaceMode>& info)
 {
-    return info.param == WorkspaceMode::Zero ? "ZeroWorkspace" : "DefaultWorkspace";
+    return info.param == WorkspaceMode::ZERO ? "ZeroWorkspace" : "DefaultWorkspace";
 }
 
 INSTANTIATE_TEST_SUITE_P(Standard,
                          IntegrationGpuGfx1250SdpaPagedSplitKv,
-                         ::testing::Values(WorkspaceMode::Default),
+                         ::testing::Values(WorkspaceMode::DEFAULT),
                          workspaceModeName);
 
 INSTANTIATE_TEST_SUITE_P(Standard,
                          IntegrationGpuGfx1250SdpaSplitKv,
-                         ::testing::Values(WorkspaceMode::Default, WorkspaceMode::Zero),
+                         ::testing::Values(WorkspaceMode::DEFAULT, WorkspaceMode::ZERO),
                          workspaceModeName);
 
 INSTANTIATE_TEST_SUITE_P(Standard,
                          IntegrationGpuGfx1250SdpaGroupedBackward,
-                         ::testing::Values(WorkspaceMode::Default, WorkspaceMode::Zero),
+                         ::testing::Values(WorkspaceMode::DEFAULT, WorkspaceMode::ZERO),
                          workspaceModeName);
 
 } // namespace
