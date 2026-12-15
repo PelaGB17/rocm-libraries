@@ -40,11 +40,14 @@ emitTDMStoreSetup and, with beta != 0, emitTDMStoreLoadC, so the C tile is in LD
 reads it, and every element reads its C with emitTDMStoreLoadCElement in place of the buffer load,
 except in the edge blocks of a kernel with per-element outputs beyond C and D, which keep their buffer
 loads of C. _emitNonatomicAdd stages the D of every batch with emitTDMStoreStaging; emitTDMStoreFlush
-runs after the last batch, or after the CompactLoopStore loop.
+runs after the last batch, or after the CompactLoopStore loop. A persistent kernel waits for each wave's store at the
+flush before its next tile writes the staged tile. Under PrefetchAcrossPersistent the A and B load descriptors stay
+live for the persistent loop, so the store wait is not deferred over those descriptors.
 globalWriteElements hands a final-D store to generateBetaModules as one block where tdmStoreSinglePath
 holds, and generateBetaModules picks the TDM blocks of a cascade with tdmStoreBlocks; Solution checks a configuration
 with tdmStoreRejectReason and its store vectors with tdmStoreVectorRejectReason, and reserves the staged tile with
-tdmStoreLdsBytes, at _TDMStoreLdsOffset after the epilogue vectors, over the main-loop buffers. Its columns are
+tdmStoreLdsBytes, at _TDMStoreLdsOffset after the epilogue vectors, over the main-loop buffers or, with
+PrefetchAcrossPersistent, outside the compute banks. Its columns are
 tdmStorePitch elements apart: MacroTile0 and the pad rows of _TDMStoreLdsPad, which lie outside the tensor, so the
 TDM store drops them and the C load fills them with zeros. Solution derives that pad from the kernel with
 tdmStoreLdsPads, as it derives _TailFolding: no parameter sets it.
@@ -55,13 +58,13 @@ from math import log2
 from rocisa.code import Label, Module
 from rocisa.container import DSModifiers, MemTokenData, sgpr, vgpr
 from rocisa.enum import NonVolatile, TemporalHint
-from rocisa.instruction import DSLoadD16HIU16, DSLoadU8, SAddCU32, SAddU32, SCBranchSCC0, SCBranchSCC1, SCmpEQU32, \
-  SCmpLeU32, SLShiftLeftB64, SLShiftRightB32, SMinU32, SMulHIU32, SMulI32, SOrB32, SSubU32, SWaitAlu, SWaitCnt, \
-  SWaitTensorcnt, VAddU32, VLShiftLeftB32, VMulLOU32, VReadfirstlaneB32, VSubU32
+from rocisa.instruction import DSLoadD16HIU16, DSLoadU8, SAddCU32, SAddU32, SBitcmp1B32, SCBranchSCC0, SCBranchSCC1, \
+  SCmpEQU32, SCmpLeU32, SLShiftLeftB64, SLShiftRightB32, SMinU32, SMulHIU32, SMulI32, SOrB32, SSubU32, SWaitAlu, \
+  SWaitCnt, SWaitTensorcnt, VAddU32, VLShiftLeftB32, VMulLOU32, VReadfirstlaneB32, VSubU32
 
 from ..AsmMemoryHelpers import DS_STORE_WIDTHS, dsLoad, dsStore, isLdsNoopAtomicIsa, ldsNoopAtomic, stinkyTofuSchedules
 from ..Common import persistentSpatialCluster
-from ..ExecutionPolicy import isPersistent
+from ..ExecutionPolicy import isPersistent, isPersistentDataParallel
 from ..SolutionStructs.Problem import isFusedA2A
 from .NonTemporal import tdmCacheModifiers
 
@@ -98,11 +101,14 @@ def tdmStoreRejectReason(state):
   MultipleBufferSingleKernel tile (below), or by a persistent kernel, which stores each tile it completes, and no LDS
   data may be kept from one persistent tile to the next. A StreamKAtomic
   kernel adds its tiles to D with atomics, so none of its blocks would store through the TDM block.
-  TDMStoreInst does not support PrefetchAcrossPersistent. PrefetchAcrossPersistent issues the next tile's loads
-  before the epilogue; with TDM loads they are tensor_load_to_lds, and a wave's TENSORcnt completes in issue order,
-  so the s_wait_tensorcnt 0 of the C load and of the store would also wait for that prefetch and leave it nothing
-  to hide. That case motivates the reject, which applies whichever instructions load A and B, so TDMStoreInst has
-  a single rule for PrefetchAcrossPersistent, and the staged tile always lies over the main-loop buffers.
+  PrefetchAcrossPersistent issues the next tile's first PrefetchGlobalRead loads before the epilogue, and with TDM
+  loads they write one of the two compute banks while it runs, so with it the staged tile lies outside both banks
+  and after the epilogue vectors, and its LDS accesses take the epilogue's memory token (_stagedTileToken), whichever
+  instructions load A and B. The C load waits for its own transfer with s_wait_tensorcnt 0, and a wave's TENSORcnt
+  completes in issue order, so with TDM loads that wait also waits for the prefetch; so does the wait for the store at
+  the flush. PrefetchAcrossPersistent with TDMStoreInst is admitted when LDS and registers suffice to keep the A and B
+  load descriptors live and to stage D outside the PAP prefetch banks; Solution rejects an overlap or an LDS total past
+  MaxLDS rather than enabling the combination by deferring the store wait.
   ReuseAcrossPersistent keeps A in VGPRs from one tile to the next, so the staged tile overwrites nothing it
   reuses.
   SuppressNoLoadLoop runs the last PrefetchGlobalRead iterations in the main loop and disarms their loads in place.
@@ -171,10 +177,6 @@ def tdmStoreRejectReason(state):
     return "TDMStoreInst does not support OutputPeerD"
   if state["StreamKAtomic"]:
     return "TDMStoreInst does not support StreamKAtomic: the kernel adds its tiles to D atomically instead of storing them"
-  if state["PrefetchAcrossPersistent"]:
-    return "TDMStoreInst does not support PrefetchAcrossPersistent, whichever instructions load A and B: with TDM " \
-           "loads the waits for its C load and store would also wait for the next tile's prefetch, which TENSORcnt " \
-           "completes before them, and leave the prefetch nothing to hide"
   if state["SuppressNoLoadLoop"] and state["TDMInst"] and not (state["HalfPLR"] or state["ReuseAcrossPersistent"]):
     return "TDMStoreInst does not support SuppressNoLoadLoop with TDM loads outside HalfPLR and ReuseAcrossPersistent: " \
            "the last PrefetchGlobalRead iterations then zero only the buffer SRD limits, so their tensor_load_to_lds " \
@@ -394,19 +396,27 @@ def emitTDMStoreSetup(gwb) -> Module:
 
   The tile is staged M-contiguous, its columns tdmStorePitch elements apart, from LDS offset _TDMStoreLdsOffset,
   after the epilogue vectors. It lies over the main-loop buffers, so every wave is fenced here before the staged
-  tile is written; in-flight tensor_load_to_lds are drained first when A or B is loaded with them. On ISA 12.5
-  (isLdsNoopAtomicIsa) a block that loads C runs the LDS no-op atomic (_cLoadNoopAtomic) before the fence.
+  tile is written; in-flight tensor_load_to_lds are drained first when A or B is loaded with them. With
+  PrefetchAcrossPersistent it lies outside the compute banks instead, so the main-loop LDS needs neither the fence
+  nor the drain, which would also wait for the next tile's prefetch. On ISA 12.5 (isLdsNoopAtomicIsa) a block that
+  loads C runs the LDS no-op atomic (_cLoadNoopAtomic) before the fence, which then stays with
+  PrefetchAcrossPersistent too.
   """
   module = Module("TDMStoreSetup")
   kw = gwb.parentWriter
+  pap = gwb.kernel.get("PrefetchAcrossPersistent", 0)
   # enableTDMMetadata requires TDMInst > 0 (enableTDMA or enableTDMB), so the metadata load is drained too.
-  if gwb.kernel["enableTDMA"] or gwb.kernel["enableTDMB"]:
+  if (gwb.kernel["enableTDMA"] or gwb.kernel["enableTDMB"]) and not pap:
     module.add(SWaitTensorcnt(tensorcnt=0, comment="drain tensor_load_to_lds before reusing its LDS"))
-  if gwb.tdmStoreLoadC and isLdsNoopAtomicIsa(gwb.kernel):
+  noopAtomic = gwb.tdmStoreLoadC and isLdsNoopAtomicIsa(gwb.kernel)
+  if noopAtomic:
     with kw.allocTmpSgpr(gwb.kernel["WavefrontSize"] // 32, tag="TDMStoreInst load-C no-op atomic exec") as saveExec:
       module.add(_cLoadNoopAtomic(gwb, saveExec.idx))
     module.add(SWaitCnt(dscnt=0, comment="DS stores and the no-op atomic done before the TDM load of C"))
-  module.add(kw._syncThreads(gwb.kernel, "all waves are done with the main-loop LDS"))
+  if not pap:
+    module.add(kw._syncThreads(gwb.kernel, "all waves are done with the main-loop LDS"))
+  elif noopAtomic:
+    module.add(kw._syncThreads(gwb.kernel, "every wave's no-op atomic is done before the TDM load of C"))
   base = gwb.tdmStoreLdsBase
   mt0 = gwb.kernel["MacroTile0"]
   pitch = tdmStorePitch(gwb.kernel)
@@ -473,10 +483,12 @@ def _handoffBarriersLds(kernel):
   """Whether the persistent tile handoff already ends with a workgroup barrier, so the TDM flush adds none.
 
   This mirrors the predicate in WorkAssignment.splitPersistentTileHandoff, which is where the handoff
-  decides whether to emit one, for the kernels TDMStoreInst accepts: the handoff also drops its epilogue-vector
-  term with PrefetchAcrossPersistent, which tdmStoreRejectReason rejects. Both guard the same hazard: a slow
-  wave still reading the staged tile when the next tile writes LDS. Where the handoff emits the barrier, a
-  second one here orders nothing and only costs a wait on every tile.
+  decides whether to emit one, with the epilogue-vector term it drops under PrefetchAcrossPersistent. Both guard
+  the same hazard: a slow wave's TDM store still reading the staged tile when the next tile writes it, with its
+  main-loop loads or, under PrefetchAcrossPersistent, where the tile lies outside the compute banks, with its C load
+  or staging stores. Each wave waits for its own store at the flush before the handoff (_storeWaitNeeded), so the
+  handoff barrier orders every store before the next tile. Where the handoff emits the barrier, a second one here
+  orders nothing and only costs a wait on every tile.
 
   The queue term holds for a DynamicWorkQueue kernel: DynamicWorkQueue.closeLoop emits both phases of the
   handoff before its back-edge, and the next work item is checked for exhaustion only after re-entry, so
@@ -488,7 +500,7 @@ def _handoffBarriersLds(kernel):
   if kernel.get("DebugPersistentKernelLoopForever", False):
     return False
   multiWave = kernel["NumThreads"] > kernel["WavefrontSize"]
-  epilogue = kernel.get("_PersistentVectorEpilogueLds", False)
+  epilogue = kernel.get("_PersistentVectorEpilogueLds", False) and not kernel.get("PrefetchAcrossPersistent", 0)
   cluster = persistentSpatialCluster(kernel) and kernel.get("ClusterBarrier", True)
   queue = kernel.get("WorkAssignment") == "DynamicWorkQueue"
   return bool(multiWave or epilogue or cluster or queue)
@@ -503,10 +515,11 @@ def _hybridStaticArmOnly(kernel):
 
 
 def _stagedTileToken(gwb):
-  """The memory token of the staged tile's LDS accesses: that of the main-loop buffer the tile lies over.
-  tdmStoreRejectReason rejects PrefetchAcrossPersistent, whose next tile's loads would write those buffers during
-  the epilogue."""
-  return gwb.parentWriter.states.memTokenLdsBuffer0
+  """The memory token of the staged tile's LDS accesses: that of the main-loop buffer the tile lies over or, with
+  PrefetchAcrossPersistent, the epilogue's: the tile then lies outside the compute banks, which the next tile's loads
+  write during the epilogue, and the scheduler need not order its accesses after those loads."""
+  states = gwb.parentWriter.states
+  return states.memTokenEpilogue if gwb.kernel.get("PrefetchAcrossPersistent", 0) else states.memTokenLdsBuffer0
 
 
 def emitTDMStoreLoadCElement(gwb, addrCalc, data, vc0) -> Module:
@@ -694,9 +707,22 @@ def _storeWaitNeeded(kernel):
   """Whether a wave waits for its tensor_store_from_lds before going on.
 
   Every epilogue of a non-persistent kernel ends the program, and s_endpgm waits for outstanding tensor stores, so the
-  staged tile stays allocated until its store is done. A persistent kernel reuses that LDS for its next tile.
+  staged tile stays allocated until its store is done. A persistent kernel reuses that LDS for its next tile, so the
+  wave waits for its store at the flush before that reuse.
   """
   return isPersistent(kernel)
+
+
+def tdmStoreDefersWait(kernel):
+  """Whether the flush leaves a wave's tensor_store_from_lds in flight across the next tile's PrefetchAcrossPersistent
+  loads.
+
+  Under PrefetchAcrossPersistent the A and B load descriptors stay live for the life of the persistent loop. Leaving
+  the store in flight would keep its descriptor in temporary SGPRs that the next tile reclaims for those loads, so the
+  store wait always completes at the flush. PAP with TDMStoreInst is gated by resource sufficiency in Solution (staged
+  D tile placement outside PAP prefetch LDS, and total LDS within MaxLDS), not by deferring the store wait.
+  """
+  return False
 
 
 def _storeNoopAtomic(gwb, saveExec) -> Module:
@@ -718,8 +744,10 @@ def emitTDMStoreFlush(gwb) -> Module:
   must not write LDS before every wave's store has read the staged tile: each wave waits for its store
   (_storeWaitNeeded), and the barrier that ends the tile handoff orders the waves when the handoff has one
   (WorkAssignment.splitPersistentTileHandoff); otherwise the flush ends with its own, which a Hybrid kernel executes on
-  its static arm only. tensor_dim0/1 bound the store to the part of the tile inside D; a wave whose columns all lie at
-  or past the column bound skips its store instead of relying on a zero tensor_dim.
+  its static arm only. Where tdmStoreDefersWait holds, a wave skips that wait while bit 0 of PersistentPrefetchState
+  says the tile has issued the next tile's prefetch, and the s_wait_tensorcnt 0 and the barrier that end the next
+  tile's setup complete the store instead. tensor_dim0/1 bound the store to the part of the tile inside D; a wave
+  whose columns all lie at or past the column bound skips its store instead of relying on a zero tensor_dim.
   """
   from .TensorDataMover import TensorDataMoverStore
   module = Module("TDMStoreFlush")
@@ -741,7 +769,15 @@ def emitTDMStoreFlush(gwb) -> Module:
       module.add(SCBranchSCC1(labelName=skipStore.getLabelName(), comment="skip the store"))
       module.add(tdm.issueStore(group0.idx, group1.idx, tensor=tdmStoreModifiers(kw.states.asmCaps, gwb.kernel)))
       if _storeWaitNeeded(gwb.kernel):
+        inFlight = None
+        if tdmStoreDefersWait(gwb.kernel):
+          inFlight = Label(kw.labels.getNameInc("TDMStoreInFlight"), "the next tile's NoLoadLoop waits for the store")
+          # The other bits of PersistentPrefetchState hold the PAP LDS bank and the reservation mark.
+          module.add(SBitcmp1B32(src0=sgpr("PersistentPrefetchState"), src1=0, comment="next tile's prefetch issued?"))
+          module.add(SCBranchSCC1(labelName=inFlight.getLabelName(), comment="leave the store in flight"))
         module.add(SWaitTensorcnt(tensorcnt=0, comment="wait for the TDM store"))
+        if inFlight is not None:
+          module.add(inFlight)
       module.add(skipStore)
   k = gwb.kernel
   # syncThreads emits no barrier for one wave without a cluster barrier; the Hybrid branch would then skip nothing.
