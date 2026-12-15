@@ -12,7 +12,9 @@
 #include <cstring>
 #include <initializer_list>
 #include <limits>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <ostream>
 #include <set>
@@ -33,6 +35,7 @@
 #include <hipdnn_plugin_sdk/PluginDeviceBuffers.hpp>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 #include <hipdnn_plugin_sdk/PluginLogging.hpp>
+#include <hipdnn_plugin_sdk/SharedContainerManager.hpp>
 #include <hipdnn_plugin_sdk/ingestor/Descriptors.hpp>
 #include <hipdnn_plugin_sdk/ingestor/IKernelDispatchHandler.hpp>
 #include <hipdnn_plugin_sdk/ingestor/KernelDefinition.hpp>
@@ -43,6 +46,7 @@
 #include "compilation/KpackKernelLoader.hpp"
 #include "compilation/KpackModuleCache.hpp"
 #include "core/Handle.hpp"
+#include "device/ScopedDevice.hpp"
 #include "engines/asm_sdpa_engine/plans/SdpaPlanUtils.hpp"
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
@@ -79,6 +83,53 @@ namespace hip_kernel_provider::kernel_ingestor_engine
 
 using namespace hipdnn_plugin_sdk::ingestor;
 namespace data_objects = hipdnn_flatbuffers_sdk::data_objects;
+
+class Gfx942QueryOffsets
+{
+public:
+    const int32_t* acquire(int deviceId, size_t count)
+    {
+        const device::ScopedDevice device(deviceId);
+        if(!device.bound())
+        {
+            throw hipdnn_plugin_sdk::HipdnnPluginException(
+                HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+                "gfx942 unified 3d: cannot select the device for cu_seqlens_q");
+        }
+        return offsetsForDevice(deviceId).acquire(count);
+    }
+
+private:
+    static void* allocatePinnedHost(size_t bytes)
+    {
+        void* host = nullptr;
+        return hipHostMalloc(&host, bytes) == hipSuccess ? host : nullptr;
+    }
+
+    static void freePinnedHost(void* host)
+    {
+        if(const auto status = hipHostFree(host); status != hipSuccess)
+        {
+            HIPDNN_PLUGIN_LOG_WARN(
+                "gfx942 unified 3d: cannot free cu_seqlens_q: " << hipGetErrorString(status));
+        }
+    }
+
+    Gfx942GrowOnlyArange& offsetsForDevice(int deviceId)
+    {
+        const std::lock_guard<std::mutex> lock(_mutex);
+        return _offsets.try_emplace(deviceId, &allocatePinnedHost, &freePinnedHost).first->second;
+    }
+
+    std::mutex _mutex;
+    std::map<int, Gfx942GrowOnlyArange> _offsets;
+};
+
+std::shared_ptr<Gfx942QueryOffsets> leaseGfx942QueryOffsets()
+{
+    static hipdnn_plugin_sdk::SharedContainerManager<Gfx942QueryOffsets> s_queryOffsets;
+    return s_queryOffsets.getOrCreate();
+}
 
 namespace
 {
@@ -979,28 +1030,6 @@ Gfx942StridedKvArguments stridedKvArguments(const data_objects::TensorAttributes
     return gfx942StridedKvArguments(logicalDims, logicalStrides);
 }
 
-void* allocatePinnedHost(size_t bytes)
-{
-    void* host = nullptr;
-    return hipHostMalloc(&host, bytes) == hipSuccess ? host : nullptr;
-}
-
-/**
- * @brief The process-lifetime pinned `[0, 1, 2, ...]` every plan copies its
- *        `cu_seqlens_q[B+1]` prefix from (see Gfx942GrowOnlyArange for source, lifetime and
- *        thread safety).
- *
- * Shared by all plans and never freed: an in-flight hipMemcpyAsync from any block stays
- * valid with no destructor synchronization. Pinned (hipHostMalloc), so the copy is truly
- * asynchronous; a pageable source would make it wait for the stream on the host.
- */
-Gfx942GrowOnlyArange& pinnedQueryOffsets()
-{
-    // Intentionally leaked: a static destructor would run after HIP may have shut down.
-    static auto* s_offsets = new Gfx942GrowOnlyArange(&allocatePinnedHost);
-    return *s_offsets;
-}
-
 /// Everything launch() needs, owning nothing that points back into the MatchContext or
 /// BoundTokens it came from.
 struct Unified3dLaunchState
@@ -1010,6 +1039,7 @@ struct Unified3dLaunchState
     Gfx942AttentionUnified3dWorkspace workspace;
     /// The segment launch's arguments; pointer slots resolved per launch.
     Gfx942Unified3dSegmentArguments segmentArguments;
+    std::shared_ptr<const int32_t> queryOffsets;
 };
 
 class PreparedGfx942AttentionUnified3d : public PreparedDispatch
@@ -1020,7 +1050,7 @@ public:
                                      Unified3dLaunchState state)
         : _segment(std::move(segment))
         , _reduce(std::move(reduce))
-        , _state(state)
+        , _state(std::move(state))
     {
     }
 
@@ -1198,9 +1228,10 @@ public:
                                               binding.scale,
                                               stridedKvArguments(*k),
                                               stridedKvArguments(*v));
-        // Grow the shared pinned cu_seqlens_q source now, so launch() never allocates.
-        static_cast<void>(
-            pinnedQueryOffsets().acquire(static_cast<size_t>(state.problem.batch) + 1));
+        auto queryOffsets = leaseGfx942QueryOffsets();
+        const auto* offsets
+            = queryOffsets->acquire(context.deviceId, static_cast<size_t>(state.problem.batch) + 1);
+        state.queryOffsets = std::shared_ptr<const int32_t>(std::move(queryOffsets), offsets);
         state.workspace = gfx942AttentionUnified3dWorkspace(state.problem.batch,
                                                             state.problem.numQueryHeads,
                                                             traits->numSegments,
@@ -1218,27 +1249,9 @@ public:
         reduce.setGridSize(geometry.reduce.gridX, geometry.reduce.gridY, geometry.reduce.gridZ);
 
         return std::make_unique<PreparedGfx942AttentionUnified3d>(
-            std::move(segment), std::move(reduce), state);
+            std::move(segment), std::move(reduce), std::move(state));
     }
 
-    /**
-     * Four operations, in order, all on the handle's stream and none waiting on the host:
-     *
-     *  1. seqused_k[B] = Skv (hipMemsetD32Async). Source: the strided entry's int32 `[B]`
-     *     KV lengths; a dense graph's every sequence has all Skv keys. Lifetime: one launch;
-     *     region `sequsedK` of the workspace. Precondition: none (overwritten every launch).
-     *  2. cu_seqlens_q[B+1] = [0..B] (hipMemcpyAsync of a prefix of the process-lifetime
-     *     pinned pinnedQueryOffsets(), never freed). Same lifetime; region `cuSeqlensQ`.
-     *  3. The segment launch. It writes every (row, head, segment) slot of segm_output /
-     *     segm_max / segm_expsum, an empty segment included (`-inf` max, 0 sum), so the f32
-     *     scratch needs no initialization. Lifetime: one launch; regions `segmOutput`,
-     *     `segmMax`, `segmExpsum`.
-     *  4. The reduce launch, ALWAYS: O is written only here. hipDNN does not zero the
-     *     workspace, and the reduce is what reads it back.
-     *
-     * The segment arguments are gfx942Unified3dSegmentArguments() (built at prepare), with
-     * pointer slots resolved here by gfx942Unified3dArgumentWords().
-     */
     void launch(const Handle& handle,
                 const PreparedDispatch& prepared,
                 const hipdnnPluginDeviceBuffer_t* deviceBuffers,
@@ -1286,11 +1299,12 @@ public:
                                      stream),
                    "filling seqused_k");
         const size_t offsetCount = static_cast<size_t>(problem.batch) + 1;
-        const int32_t* offsets = pinnedQueryOffsets().acquire(offsetCount);
-        requireHip(
-            hipMemcpyAsync(
-                cuSeqlensQ, offsets, offsetCount * sizeof(int32_t), hipMemcpyHostToDevice, stream),
-            "copying cu_seqlens_q");
+        requireHip(hipMemcpyAsync(cuSeqlensQ,
+                                  state.queryOffsets.get(),
+                                  offsetCount * sizeof(int32_t),
+                                  hipMemcpyHostToDevice,
+                                  stream),
+                   "copying cu_seqlens_q");
 
         Gfx942Unified3dBufferAddresses addresses;
         addresses.segmOutput = segmOutput;

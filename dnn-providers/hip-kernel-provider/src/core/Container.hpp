@@ -18,6 +18,11 @@
 #include "compilation/IKernelCompiler.hpp"
 #include "device/IDevicePropertyProvider.hpp"
 
+namespace hip_kernel_provider::kernel_ingestor_engine
+{
+class Gfx942QueryOffsets;
+}
+
 namespace hip_kernel_provider::core
 {
 
@@ -72,6 +77,7 @@ private:
     // opaquely so this class's layout does not depend on the flag. The last Container
     // releasing its lease closes every kpack archive the ingestor's loads opened.
     std::shared_ptr<void> _kpackArchiveLease;
+    std::shared_ptr<kernel_ingestor_engine::Gfx942QueryOffsets> _gfx942QueryOffsets;
     std::unique_ptr<device::IDevicePropertyProvider> _devicePropertyProvider;
     std::unique_ptr<compilation::IKernelCompiler> _kernelCompiler;
     std::unique_ptr<ApplicabilityManager> _engineManager;

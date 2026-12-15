@@ -8,7 +8,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <map>
+#include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -231,18 +234,24 @@ std::vector<size_t>& allocations()
     return s_allocations;
 }
 
-std::vector<void*>& owned()
+std::map<void*, std::unique_ptr<void, decltype(&std::free)>>& owned()
 {
-    static std::vector<void*> s_owned;
+    static std::map<void*, std::unique_ptr<void, decltype(&std::free)>> s_owned;
     return s_owned;
 }
 
 void* recordingAllocate(size_t bytes)
 {
     allocations().push_back(bytes);
-    void* block = std::malloc(bytes);
-    owned().push_back(block);
+    std::unique_ptr<void, decltype(&std::free)> allocation(std::malloc(bytes), &std::free);
+    auto* block = allocation.get();
+    owned().emplace(block, std::move(allocation));
     return block;
+}
+
+void recordingDeallocate(void* block)
+{
+    EXPECT_EQ(owned().erase(block), 1u);
 }
 
 void* failingAllocate(size_t /*bytes*/)
@@ -260,11 +269,12 @@ void expectArange(const int32_t* data, size_t count)
 
 } // namespace
 
-TEST(TestGfx942AttentionUnified3dQueryOffsets, GrowsOnlyWhenNeededAndKeepsOldBlocks)
+TEST(TestGfx942AttentionUnified3dQueryOffsets, KeepsGrowthBlocksUntilDestruction)
 {
     allocations().clear();
+    owned().clear();
     {
-        Gfx942GrowOnlyArange arange(&recordingAllocate);
+        Gfx942GrowOnlyArange arange(&recordingAllocate, &recordingDeallocate);
         EXPECT_EQ(arange.capacity(), 0u);
 
         // First use: one MIN_CAPACITY block serves every B + 1 <= 256 as a prefix.
@@ -290,17 +300,9 @@ TEST(TestGfx942AttentionUnified3dQueryOffsets, GrowsOnlyWhenNeededAndKeepsOldBlo
         EXPECT_EQ(arange.acquire(10), third);
 
         EXPECT_EQ(allocations().size(), 3u);
-        const auto blocks = arange.blocks();
-        ASSERT_EQ(blocks.size(), 3u);
-        EXPECT_EQ(blocks[0], first);
-        EXPECT_EQ(blocks[1], second);
-        EXPECT_EQ(blocks[2], third);
+        EXPECT_EQ(owned().size(), 3u);
     }
-    // Never freed by the arange: the test owns the malloc'd blocks.
-    for(void* block : owned())
-    {
-        std::free(block);
-    }
+    EXPECT_TRUE(owned().empty());
     owned().clear();
 }
 

@@ -94,4 +94,8 @@ and runs the engine with that role off (declared kernel order for the L2). Relea
 - The native symbols (`hipkernel.gfx942_attention_unified3d.*`) are registered in
   `packs/Gfx942AttentionUnified3dNative.cpp`, which launches `segment` then `reduce` on the
   handle's stream. Its census is `TestGfx942AttentionUnified3dPacks`.
+- Plan preparation takes an immutable prefix of the provider's pinned query-offset buffer
+  for the plan's device. Growth keeps older blocks valid for existing plans and queued
+  copies. The plugin releases these blocks when its last handle and prepared dispatch are
+  destroyed.
 - Changing the KDP changes its md5. Update the `.dvc` pointer in the same commit.

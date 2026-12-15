@@ -3,7 +3,9 @@
 
 #include <hipdnn-gpu-ref/detail/GpuRefValidatorHelpers.hpp>
 
+#include <hipdnn-gpu-ref/detail/GpuRefHipError.hpp>
 #include <hipdnn-gpu-ref/detail/GpuRefLaunch.hpp>
+#include <hipdnn_data_sdk/utilities/Workspace.hpp>
 
 #include <string>
 
@@ -21,10 +23,20 @@ std::vector<std::string> buildValidatorDefines(const char* dataType, const char*
     return defines;
 }
 
-void launchValidatorKernel(hipFunction_t function, int64_t totalElements, ValidatorArgs& args)
+bool launchFlagValidatorKernel(hipFunction_t function, int64_t totalElements, ValidatorArgs& args)
 {
+    const hipdnn_data_sdk::utilities::Workspace<> flag(sizeof(int));
+    args.failureFlag = static_cast<int*>(flag.get());
+    throwOnHipError(hipMemsetAsync(args.failureFlag, 0, sizeof(int), nullptr),
+                    "Initializing validator failure flag failed");
     launchKernelForElements(
         function, totalElements, &args, sizeof(ValidatorArgs), VALIDATOR_BLOCK_SIZE);
+
+    int hostFlag = 0;
+    throwOnHipError(
+        hipMemcpyDtoH(&hostFlag, static_cast<hipDeviceptr_t>(flag.get()), sizeof(hostFlag)),
+        "Reading validator failure flag failed");
+    return hostFlag == 0;
 }
 
 void launchValidatorKernel(hipFunction_t function, int64_t totalElements, RmsValidatorArgs& args)

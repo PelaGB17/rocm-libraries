@@ -24,6 +24,7 @@
 
 #include "compilation/KpackModuleCache.hpp"
 #include "engines/kernel_ingestor_engine/KernelIngestorEngine.hpp"
+#include "engines/kernel_ingestor_engine/packs/Gfx942AttentionUnified3dQueryOffsets.hpp"
 #endif
 
 #include <hipdnn_data_sdk/logging/Logger.hpp>
@@ -204,6 +205,7 @@ Container::Container()
 
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
     _kpackArchiveLease = compilation::SharedKpackArchives::lease();
+    _gfx942QueryOffsets = kernel_ingestor_engine::leaseGfx942QueryOffsets();
 
     // Must run before any descriptor-backed engine below can resolve its UMD/UHD/UDD
     // symbols. Safe on every Container construction: registers exactly once per process
