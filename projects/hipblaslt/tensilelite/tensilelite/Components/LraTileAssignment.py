@@ -39,6 +39,18 @@ from ..Common.LdsReadPlan import local_read_input_per_thread
 from dataclasses import dataclass
 
 
+def waveIdDivisor(kernel, tile01):
+    """Divide Serial by this value, then reduce modulo MIWaveGroup[tile01].
+
+    Contiguous B uses N as the fast wave dimension. Lane IDs and the physical
+    wave ID used by TDM producers and read-port selection remain unchanged.
+    """
+    wave = kernel["WavefrontSize"]
+    if kernel.get("_WaveTileContiguousB", False):
+        return wave * kernel["MIWaveGroup"][1] if tile01 == 0 else wave
+    return wave if tile01 == 0 else wave * kernel["MIWaveGroup"][0]
+
+
 def mx2dFreeOffset(writer, kernel, tP, dstReg, dummy, tmpVgprRes, dividendReg="Serial"):
     """Free-dim offset (M for MXSA, N for MXSB) of a lane's first 2D MXS read.
 
@@ -60,7 +72,7 @@ def mx2dFreeOffset(writer, kernel, tP, dstReg, dummy, tmpVgprRes, dividendReg="S
     matrixInstT = kernel["MatrixInstM"] if tile01 == 0 else kernel["MatrixInstN"]
     num1DBlocks = kernel["MatrixInstBM"] if tile01 == 0 else kernel["MatrixInstBN"]
     num1DWaves = kernel["MIWaveGroup"][tile01]
-    dividedForWaveId = waveWidth if tile01 == 0 else (waveWidth * kernel["MIWaveGroup"][0])
+    dividedForWaveId = waveIdDivisor(kernel, tile01)
     vectorWidth = kernel["VectorWidth%s" % tc]
     # MX scale LDS tile-stride, as in LraTileAssignmentCode
     if kernel.get("MXScaleFormat", "NoSwizzle") in ("InMemorySwizzle", "HostPreSwizzle"):
@@ -249,7 +261,7 @@ class LraTileAssignmentTransposedMFMA(LraTileAssignment):
         else:
             dividedForBlkId  = (kernel["MatrixInstN"] * kernel["MatrixInstBN"]) if (tile01 == 0) else kernel["MatrixInstN"]
 
-        dividedForWaveId = waveWidth if (tile01 == 0) else (waveWidth * kernel["MIWaveGroup"][0])
+        dividedForWaveId = waveIdDivisor(kernel, tile01)
         vectorWidth      = 1 if tP["enableLDSTr"] else kernel["VectorWidth%s"%tc]
         maxKId = waveWidth // ((matrixInstT if (tile01 == 0) else kernel["MatrixInstN"]) * kernel["MatrixInstB"])
         writer.states.lraTileProperties[tile01] = LraTilePropertiesMFMA(dividendForKId=dividendForKId, \
@@ -400,7 +412,7 @@ class LraTileAssignmentTransposedMFMAB8(LraTileAssignmentTransposedMFMA):
         else:
             dividedForBlkId  = (kernel["MatrixInstN"] * kernel["MatrixInstBN"]) if (tile01 == 0) else kernel["MatrixInstN"]
 
-        dividedForWaveId = waveWidth if (tile01 == 0) else (waveWidth * kernel["MIWaveGroup"][0])
+        dividedForWaveId = waveIdDivisor(kernel, tile01)
         vectorWidth      = 1 if tP["enableLDSTr"] else kernel["VectorWidth%s"%tc]
         maxKId = waveWidth // ((matrixInstT if (tile01 == 0) else kernel["MatrixInstN"]) * kernel["MatrixInstB"])
         writer.states.lraTileProperties[tile01] = LraTilePropertiesMFMA(dividendForKId=dividendForKId, \
@@ -620,7 +632,7 @@ class LraTileAssignmentTransposedMFMAF4(LraTileAssignmentTransposedMFMA):
             dividedForBlkId  = matrixInstTO if (tile01 == 0) else (matrixInstTO * kernel["MatrixInstBM"])
         else:
             dividedForBlkId  = (matrixInstTO * kernel["MatrixInstBN"]) if (tile01 == 0) else matrixInstTO
-        dividedForWaveId = waveWidth if (tile01 == 0) else (waveWidth * kernel["MIWaveGroup"][0])
+        dividedForWaveId = waveIdDivisor(kernel, tile01)
         vectorWidth      = kernel["VectorWidth%s"%tc]
         maxKId = waveWidth // (matrixInstTO * kernel["MatrixInstB"])
         writer.states.lraTileProperties[tile01] = LraTilePropertiesMFMA(dividendForKId=dividendForKId, \
@@ -719,7 +731,7 @@ class LraTileAssignmentTransposedMFMAF6(LraTileAssignmentTransposedMFMA):
             dividedForBlkId  = kernel["MatrixInstM"] if (tile01 == 0) else (kernel["MatrixInstM"] * kernel["MatrixInstBM"])
         else:
             dividedForBlkId  = (kernel["MatrixInstN"] * kernel["MatrixInstBN"]) if (tile01 == 0) else kernel["MatrixInstN"]
-        dividedForWaveId = waveWidth if (tile01 == 0) else (waveWidth * kernel["MIWaveGroup"][0])
+        dividedForWaveId = waveIdDivisor(kernel, tile01)
         vectorWidth      = kernel["VectorWidth%s"%tc]
         maxKId = waveWidth // ((kernel["MatrixInstM"] if (tile01 == 0) else kernel["MatrixInstN"]) * kernel["MatrixInstB"])
         writer.states.lraTileProperties[tile01] = LraTilePropertiesMFMA(dividendForKId=dividendForKId, \
@@ -870,8 +882,8 @@ class LraTileAssignmentMFMA(LraTileAssignment):
             dividedForBlkId  = matrixInstTO if (tile01 == 0) else (matrixInstTO * kernel["MatrixInstBM"])
         else:
             dividedForBlkId  = (matrixInstTO * kernel["MatrixInstBN"]) if (tile01 == 0) else matrixInstTO
-        dividedForWaveId = waveWidth if (tile01 == 0) else (waveWidth * kernel["MIWaveGroup"][0])
-        contiguousA = kernel.get("_WaveTileContiguousA", False) and tc in ("A", "MXSA")
+        dividedForWaveId = waveIdDivisor(kernel, tile01)
+        contiguous = bool(kernel.get("_WaveTileContiguous" + tc[-1], False))
         vectorWidth      = 1 if enableLDSTr else kernel["VectorWidth%s"%tc]
         if isDTVAB:
             if tP["tlu"]:
@@ -945,7 +957,7 @@ class LraTileAssignmentMFMA(LraTileAssignment):
         else:
            strideWave = matrixInstT * num1DBlocks * strideTile * vectorWidth
 
-        if contiguousA:
+        if contiguous:
             # Wave ownership is independent of the row width within each lane.
             strideWave = matrixInstT * num1DBlocks * strideTile * kernel["MIWaveTile"][tile01]
 
@@ -962,7 +974,7 @@ class LraTileAssignmentMFMA(LraTileAssignment):
                 (tc == "B" and not _segOff.get("bBaseline", False)))
         if segILActive:
             _compCols  = kernel["MacroTile%u" % tile01] // segNumComponents(kernel)
-            segILWaveSpansComp = contiguousA or wave_tile_span(kernel, tc, vectorWidth) >= _compCols
+            segILWaveSpansComp = contiguous or wave_tile_span(kernel, tc, vectorWidth) >= _compCols
             # portSplitA (VWA==WaveTileA/2): the A0->A1 segment jump is carried on the wave stride, so force it on.
             if tc == "A" and _segOff.get("portSplitA", False):
                 segILWaveSpansComp = True
@@ -1183,7 +1195,7 @@ class LraTileAssignmentMFMA(LraTileAssignment):
                     # both blocks (lower/upper half-wave), which the WMMA then selects between
                     # via matrix_{a,b}_scale. hiOffset = full tile-half span in bytes.
                     hiOffset = matrixInstT * num1DBlocks * num1DWaves * vectorWidth * strideTile
-                    if contiguousA:
+                    if contiguous:
                         hiOffset = matrixInstT * vectorWidth * strideTile
                     if tc == "MXSB" and mxsbRotateGroups(kernel) > 1:
                         hiOffset *= mxsbRotateGroups(kernel)
