@@ -191,6 +191,7 @@ constexpr std::string_view DQ_LAUNCH = FLYDSL_SDPA_BWD_DQ_LAUNCH;
 /// The launch names of a prep sink row's `sources`.
 constexpr std::string_view PREP_LAUNCH = FLYDSL_SDPA_BWD_PREP_LAUNCH;
 constexpr std::string_view DSINK_REDUCE_LAUNCH = FLYDSL_SDPA_BWD_DSINK_REDUCE_LAUNCH;
+constexpr std::string_view PITCH_COPY_LAUNCH = "pitch_copy";
 
 // Kernel metadata fields beyond the shared ones, declared by each slot's KMD: they belong to the
 // slot that names them.
@@ -616,11 +617,13 @@ void launchPitchCopy(const PitchRepack& repack,
                      void* workspace,
                      size_t totalWorkspaceBytes,
                      hipStream_t stream,
-                     bool pack)
+                     bool pack,
+                     const compilation::IRunnableKernel& pitchCopyKernel)
 {
     const auto base = reinterpret_cast<uintptr_t>(workspace);
     BwdPitchCopyArgs args{};
     const auto first = pack ? size_t{0} : PitchRepack::INPUTS;
+    int64_t maxRows = 0;
     for(size_t i = first; i < repack.regions.size(); ++i)
     {
         const auto& region = repack.regions[i];
@@ -642,12 +645,14 @@ void launchPitchCopy(const PitchRepack& repack,
             args.source[i - first] = pack ? external : internal;
             args.destination[i - first] = pack ? internal : external;
             args.rows[i - first] = region.rows;
+            maxRows = std::max(maxRows, static_cast<int64_t>(region.rows));
         }
     }
-    if(launchBwdPitchCopy(repack.widthWords, stream, args, pack) != hipSuccess)
+    if(maxRows == 0)
     {
-        native::failBadParam(ERROR_SCOPE, "odd-pitch copy failed to enqueue");
+        return;
     }
+    pitchCopyKernel.launch(stream, args);
 }
 #endif
 
@@ -4109,7 +4114,8 @@ public:
                                std::optional<LaunchRecord> tailzeroRecord,
                                std::optional<IngestorKernelCode> dsinkCode,
                                std::optional<LaunchRecord> dsinkRecord,
-                               std::string_view primaryLaunch)
+                               std::string_view primaryLaunch,
+                               std::optional<IngestorKernelCode> pitchCopyCode = std::nullopt)
         : _plan(std::move(plan))
         , _code(std::move(code))
         , _record(std::move(record))
@@ -4121,6 +4127,7 @@ public:
         , _tailzeroRecord(std::move(tailzeroRecord))
         , _dsink(std::move(dsinkCode))
         , _dsinkRecord(std::move(dsinkRecord))
+        , _pitchCopy(std::move(pitchCopyCode))
         , _primaryLaunch(primaryLaunch)
     {
     }
@@ -4160,6 +4167,11 @@ public:
         return _dsink->kernelForStream(stream);
     }
 
+    compilation::IRunnableKernel& pitchCopyForStream(hipStream_t stream) const
+    {
+        return _pitchCopy->kernelForStream(stream);
+    }
+
     const IngestorKernelCode& kernelCode() const override
     {
         return _code;
@@ -4183,6 +4195,11 @@ public:
     const std::optional<IngestorKernelCode>& dsinkCode() const
     {
         return _dsink;
+    }
+
+    const std::optional<IngestorKernelCode>& pitchCopyCode() const
+    {
+        return _pitchCopy;
     }
 
     std::vector<IngestorLaunchedKernel> launchedKernels() const override
@@ -4216,6 +4233,7 @@ private:
     std::optional<LaunchRecord> _tailzeroRecord;
     std::optional<IngestorKernelCode> _dsink;
     std::optional<LaunchRecord> _dsinkRecord;
+    std::optional<IngestorKernelCode> _pitchCopy;
     std::string_view _primaryLaunch;
 };
 
@@ -4506,22 +4524,16 @@ public:
                                                 size_t scratchBytes) const override
     {
         const auto& split = dynamic_cast<const PreparedFlydslSdpaBwdSplit&>(prepared);
-        if(split.plan().repack.has_value())
-        {
-            serialization::refuseIngestorPlanSave(
-                serialization::IngestorPlanRefusal::INCOMPATIBLE,
-                "slot " + std::string(slotName(SLOT))
-                    + " requires FlydslSdpaBwdPitchCopy, which is not embedded in "
-                      "SlotStagePayload");
-        }
         serialization::SlotStagePayload stage;
         stage.name = slotName(SLOT);
         stage.kernelId = kernel.kernelId;
         stage.scratchBytes = scratchBytes;
         stage.dispatch = {savedDispatchSymbol(), kernel.metadata};
-        const auto save = [&](std::string_view name, const IngestorKernelCode& code) {
+        const auto save = [&](std::string_view sourceName,
+                              std::string_view savedName,
+                              const IngestorKernelCode& code) {
             const auto& source
-                = name.empty() ? kernel.source : kernel.sources.at(std::string(name));
+                = sourceName.empty() ? kernel.source : kernel.sources.at(std::string(sourceName));
             if(!serialization::isSerializableSourceKind(source.kind))
             {
                 serialization::refuseIngestorPlanSave(
@@ -4529,7 +4541,7 @@ public:
                     "slot " + stage.name + " has an unsupported source");
             }
             auto object = code.readCodeObject();
-            stage.launches.emplace_back(name,
+            stage.launches.emplace_back(savedName,
                                         SavedKernelCode{kernel.kernelId,
                                                         source.kind,
                                                         std::move(object.symbol),
@@ -4537,32 +4549,49 @@ public:
                                                         std::move(object.sha256),
                                                         source.signature,
                                                         std::move(object.bytes),
-                                                        std::string(name)});
+                                                        std::string(savedName)});
         };
         if constexpr(C2)
         {
-            save("producer", split.kernelCode());
-            save("merge", *split.reduceCode());
+            save("producer", "producer", split.kernelCode());
+            save("merge", "merge", *split.reduceCode());
         }
         else
         {
-            save(primaryLaunchName(), split.kernelCode());
+            const auto primarySavedName
+                = (primaryLaunchName().empty() && split.pitchCopyCode().has_value())
+                      ? std::string_view{slotName(SLOT)}
+                      : primaryLaunchName();
+            save(primaryLaunchName(), primarySavedName, split.kernelCode());
             if(split.dvonlyCode())
             {
-                save(DVONLY_LAUNCH, *split.dvonlyCode());
+                save(DVONLY_LAUNCH, DVONLY_LAUNCH, *split.dvonlyCode());
             }
             if(split.reduceCode())
             {
-                save(REDUCE_LAUNCH, *split.reduceCode());
+                save(REDUCE_LAUNCH, REDUCE_LAUNCH, *split.reduceCode());
             }
             if(split.tailzeroCode())
             {
-                save(TAILZERO_LAUNCH, *split.tailzeroCode());
+                save(TAILZERO_LAUNCH, TAILZERO_LAUNCH, *split.tailzeroCode());
             }
             if(split.dsinkCode())
             {
-                save(DSINK_REDUCE_LAUNCH, *split.dsinkCode());
+                save(DSINK_REDUCE_LAUNCH, DSINK_REDUCE_LAUNCH, *split.dsinkCode());
             }
+        }
+        if(split.pitchCopyCode())
+        {
+            auto object = split.pitchCopyCode()->readCodeObject();
+            stage.launches.emplace_back(PITCH_COPY_LAUNCH,
+                                        SavedKernelCode{kernel.kernelId,
+                                                        KernelSourceKind::KPACK,
+                                                        std::move(object.symbol),
+                                                        std::move(object.target),
+                                                        std::move(object.sha256),
+                                                        {},
+                                                        std::move(object.bytes),
+                                                        std::string(PITCH_COPY_LAUNCH)});
         }
         return stage;
     }
@@ -4584,8 +4613,16 @@ public:
         kernel.kernelId = stage.kernelId;
         kernel.name = "saved " + stage.name;
         kernel.metadata = std::move(stage.dispatch.values);
+        const bool hasPitchCopy
+            = std::any_of(stage.launches.begin(), stage.launches.end(), [](const auto& item) {
+                  return item.first == PITCH_COPY_LAUNCH;
+              });
         for(const auto& [name, object] : stage.launches)
         {
+            if(name == PITCH_COPY_LAUNCH)
+            {
+                continue;
+            }
             if(name.empty() && !primaryLaunchName().empty())
             {
                 refuseSlot("unexpected unnamed slot launch");
@@ -4594,7 +4631,8 @@ public:
             source.kind = object.sourceKind;
             source.symbol = object.symbol;
             source.signature = object.recordedSignature;
-            if(name.empty())
+            if(name.empty()
+               || (primaryLaunchName().empty() && hasPitchCopy && name == slotName(SLOT)))
             {
                 kernel.source = std::move(source);
             }
@@ -4723,11 +4761,6 @@ private:
             }
         }
         auto plan = planFor(SLOT, context, bound, kernel);
-        if(saved != nullptr && plan.repack.has_value())
-        {
-            refuseSlot("odd-pitch repack requires FlydslSdpaBwdPitchCopy, which is not embedded in "
-                       "SlotStagePayload");
-        }
         if constexpr(C2)
         {
             const auto row = readRow(kernel, SLOT);
@@ -4991,7 +5024,11 @@ private:
         }
         const KernelDefinition& slotKernel = *slotSource;
 
-        auto code = codeFor(primaryLaunchName(), slotKernel, slotSignature);
+        const auto primarySavedName
+            = (primaryLaunchName().empty() && SLOT == Slot::PREP && plan.repack.has_value())
+                  ? std::string_view{slotName(SLOT)}
+                  : primaryLaunchName();
+        auto code = codeFor(primarySavedName, slotKernel, slotSignature);
         code.setBlockSize(plan.blockThreads, 1, 1);
         code.setGridSize(plan.grid.x, plan.grid.y, plan.grid.z);
         LaunchRecord record{slotKernel.source.kind, slotKernel.source.signature};
@@ -5030,18 +5067,77 @@ private:
                                     dsinkReduceSignature(),
                                     DSINK_REDUCE_THREADS,
                                     plan.dsinkGrid);
+        std::optional<IngestorKernelCode> pitchCopy;
 #if defined(HIPDNN_FLYDSL_GFX1250_BWD_PITCH)
         if constexpr(SLOT == Slot::PREP || SLOT == Slot::DQ)
         {
             if(plan.repack)
             {
-                const device::ScopedDevice bind(context.deviceId);
-                if(!bind.bound() || resolveBwdPitchCopy(plan.repack->widthWords) != hipSuccess)
+                constexpr bool PACK = SLOT == Slot::PREP;
+                const char* expectedSymbol = bwdPitchCopySymbol(plan.repack->widthWords, PACK);
+                const int padded = bwdPitchCopyPaddedWidth(plan.repack->widthWords);
+                if(expectedSymbol == nullptr || padded == 0)
                 {
                     throw hipdnn_plugin_sdk::HipdnnPluginException(
                         HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
-                        "flydsl_sdpa_bwd_split: failed to preload odd-pitch copy kernels");
+                        "flydsl_sdpa_bwd_split: unsupported odd-pitch copy width");
                 }
+                if(saved != nullptr)
+                {
+                    const auto found = std::find_if(
+                        saved->launches.begin(), saved->launches.end(), [](const auto& item) {
+                            return item.first == PITCH_COPY_LAUNCH;
+                        });
+                    if(found == saved->launches.end() || found->second.codeObject.empty())
+                    {
+                        refuseSlot("the saved slot is missing the odd-pitch copy launch");
+                    }
+                    auto object = std::move(found->second);
+                    found->second.codeObject.clear();
+                    if(object.sourceKind != KernelSourceKind::KPACK
+                       || object.symbol != expectedSymbol)
+                    {
+                        refuseSlot("the saved odd-pitch copy launch does not match");
+                    }
+                    pitchCopy.emplace(IngestorKernelCode::fromSavedKernelCode(
+                        std::move(object), kernel.name, context.deviceId));
+                }
+                else
+                {
+                    const std::string arch(
+                        hipdnn_plugin_sdk::stripArchFeatures(context.deviceProperties.gcnArchName));
+                    const auto pitchDef
+                        = bwdPitchCopyKernelDefinition(plan.repack->widthWords, PACK, arch);
+                    if(!pitchDef)
+                    {
+                        throw hipdnn_plugin_sdk::HipdnnPluginException(
+                            HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+                            "flydsl_sdpa_bwd_split: failed to preload odd-pitch copy kernels");
+                    }
+                    pitchCopy.emplace(
+                        buildIngestorKernelCode(_kpackLoader, context, *pitchDef, {}));
+                }
+                constexpr int64_t BLOCK = 256;
+                const int roles = PACK ? 5 : 3;
+                const int64_t pitch = PACK ? padded : plan.repack->widthWords;
+                const auto first = PACK ? size_t{0} : PitchRepack::INPUTS;
+                int64_t maxRows = 0;
+                for(size_t i = first; i < plan.repack->regions.size(); ++i)
+                {
+                    if(!PACK || i < PitchRepack::INPUTS)
+                    {
+                        maxRows
+                            = std::max(maxRows, static_cast<int64_t>(plan.repack->regions[i].rows));
+                    }
+                }
+                const int64_t gridX = maxRows > 0 ? (maxRows * pitch + BLOCK - 1) / BLOCK : 1;
+                if(gridX > static_cast<int64_t>(std::numeric_limits<unsigned int>::max()))
+                {
+                    native::failBadParam(ERROR_SCOPE, "odd-pitch copy grid exceeds launch limits");
+                }
+                pitchCopy->setBlockSize(static_cast<unsigned int>(BLOCK), 1, 1);
+                pitchCopy->setGridSize(
+                    static_cast<unsigned int>(gridX), static_cast<unsigned int>(roles), 1);
             }
         }
 #endif
@@ -5056,7 +5152,8 @@ private:
                                                             std::move(tailzero.record),
                                                             std::move(dsink.code),
                                                             std::move(dsink.record),
-                                                            primaryLaunchName());
+                                                            primaryLaunchName(),
+                                                            std::move(pitchCopy));
     }
 
 public:
@@ -5083,7 +5180,8 @@ public:
                                 workspace,
                                 plan.workspace.totalBytes,
                                 stream,
-                                true);
+                                true,
+                                preparedSplit.pitchCopyForStream(stream));
             }
         }
 #endif
@@ -5240,7 +5338,8 @@ public:
                                 workspace,
                                 plan.workspace.totalBytes,
                                 stream,
-                                false);
+                                false,
+                                preparedSplit.pitchCopyForStream(stream));
             }
         }
 #endif

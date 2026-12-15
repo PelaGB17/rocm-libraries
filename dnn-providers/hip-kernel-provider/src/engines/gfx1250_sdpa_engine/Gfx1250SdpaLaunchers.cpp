@@ -289,6 +289,11 @@ public:
         _moduleCache.clear();
     }
 
+    bool findModuleSpec(const std::string& arch, const char* moduleName, PackedModuleSpec& outSpec)
+    {
+        return lookupModuleSpec(arch, moduleName, outSpec);
+    }
+
 private:
     enum class KpackAvailability : int
     {
@@ -532,6 +537,65 @@ hipError_t
                         1,
                         stream,
                         params.data());
+}
+
+const char* bwdPitchCopySymbol(int width, bool pack)
+{
+    switch(width)
+    {
+    case 59:
+        return pack ? "hkp_bwd_pitch_pack_59" : "hkp_bwd_pitch_unpack_59";
+    case 111:
+        return pack ? "hkp_bwd_pitch_pack_111" : "hkp_bwd_pitch_unpack_111";
+    case 203:
+        return pack ? "hkp_bwd_pitch_pack_203" : "hkp_bwd_pitch_unpack_203";
+    case 406:
+        return pack ? "hkp_bwd_pitch_pack_406" : "hkp_bwd_pitch_unpack_406";
+    default:
+        return nullptr;
+    }
+}
+
+int bwdPitchCopyPaddedWidth(int width)
+{
+    switch(width)
+    {
+    case 59:
+        return 64;
+    case 111:
+        return 112;
+    case 203:
+        return 208;
+    case 406:
+        return 416;
+    default:
+        return 0;
+    }
+}
+
+std::optional<hipdnn_plugin_sdk::ingestor::KernelDefinition>
+    bwdPitchCopyKernelDefinition(int width, bool pack, const std::string& arch)
+{
+    const char* symbol = bwdPitchCopySymbol(width, pack);
+    if(symbol == nullptr)
+    {
+        return std::nullopt;
+    }
+    PackedModuleSpec spec;
+    if(!KpackSdpaLoader::instance().findModuleSpec(arch, "FlydslSdpaBwdPitchCopy", spec))
+    {
+        return std::nullopt;
+    }
+    hipdnn_plugin_sdk::ingestor::KernelDefinition def;
+    def.name = spec.label.empty() ? std::string(symbol) : spec.label;
+    def.originDirectory = spec.archive.parent_path();
+    def.treeRoot = spec.archive.parent_path();
+    def.source.kind = hipdnn_plugin_sdk::ingestor::KernelSourceKind::KPACK;
+    def.source.library = spec.archive.filename().string();
+    def.source.tocKey = spec.tocKey;
+    def.source.symbol = symbol;
+    def.source.sha256 = spec.sha256;
+    return def;
 }
 } // namespace hip_kernel_provider::kernel_ingestor_engine
 
