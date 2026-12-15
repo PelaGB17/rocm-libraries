@@ -4948,7 +4948,7 @@ def _knob_grid_base(
                 target_blocks=WGRAD_TILED_AUTO_BLOCKS,
                 unfold_n=un,
             )
-        if caps.KH == 3 and caps.kw in (0, 3):
+        if caps is None or (caps.KH == 3 and caps.kw in (0, 3)):
             for (wk16, wc16, wk, wc), (pf, ru), rps, un in itertools.product(
                 WGRAD_TILED_PPX_WAVES,
                 WGRAD_TILED_PPX_PIPE,
@@ -4970,7 +4970,7 @@ def _knob_grid_base(
                 yield knobs
                 if rps == 0:
                     yield dict(knobs, row_tail=True)
-        if caps.KH == 3 and caps.kw in (0, 3):
+        if caps is None or (caps.KH == 3 and caps.kw in (0, 3)):
             for (wk16, wc16, wk, wc), (pf, ru), tb, un, qg in itertools.product(
                 WGRAD_TILED_SMALL_WAVES,
                 WGRAD_TILED_SMALL_PIPE,
@@ -5044,7 +5044,7 @@ def _knob_grid_base(
                     row_tail=True,
                     gpack=True,
                 )
-        if caps.KH == 5 and caps.kw in (0, 5):
+        if caps is None or (caps.KH == 5 and caps.kw in (0, 5)):
             for pf, os_ in WGRAD_TILED_5X5:
                 knobs = dict(
                     wave_k16=1,
@@ -5062,7 +5062,7 @@ def _knob_grid_base(
                     knobs["one_split"] = True
                     yield dict(knobs, dw16=True)
                 yield knobs
-        if caps.kw == 1 and caps.KH > 1:
+        if caps is None or (caps.kw == 1 and caps.KH > 1):
             for (wk16, wc16, wk, wc), un, (pf, ru), (tb, pp) in itertools.product(
                 WGRAD_TILED_COL_WAVES,
                 WGRAD_TILED_COL_UNFOLD,
@@ -5887,6 +5887,10 @@ def _helper_identity(
         return wgrad_reduce_identity(arch, wave_size, knobs["ws_replicas"], dtype)
     if variant == DIRECT_WGRAD_WS_REDUCE:
         return wgrad_ws_reduce_identity(arch, wave_size, knobs["ws_replicas"], dtype)
+    if variant == _WGRAD_SLAB_FOLD:
+        return wgrad_slab_fold_identity(
+            arch, wave_size, knobs["out"], knobs["slices"], dtype
+        )
     if variant == _WGRAD_FOLD:
         return _identity(
             arch,
@@ -6669,12 +6673,20 @@ def _caps_jobs(
             for helper, helper_knobs, _, _ in direct_dgrad_weight_transforms(
                 knobs, variant
             ):
+                # _TRANSPOSE_RTC bakes the filter alone (dgrad_transpose_rtc_caps),
+                # like its other two call sites above; the other transforms
+                # (DIRECT_DGRAD_TRANSPOSE / DIRECT_DGRAD_REORGANIZE) keep the
+                # row's real caps, which direct_job_for_identity restores from
+                # the identity's zeroed padding and stride.
+                helper_caps = (
+                    dgrad_transpose_rtc_caps(caps) if helper == _TRANSPOSE_RTC else caps
+                )
                 cell.append(
                     _job(
                         _helper_identity(
-                            arch, wave_size, helper, caps, helper_knobs, dtype
+                            arch, wave_size, helper, helper_caps, helper_knobs, dtype
                         ),
-                        caps,
+                        helper_caps,
                         helper_knobs,
                     )
                 )
@@ -6810,14 +6822,15 @@ def direct_job_for_identity(identity: KernelIdentity) -> BuildJob:
     if identity.direction == _FWD_HELPER and identity.algorithm == _RR_WFMT:
         kw16 = knobs.get("kw16", 4)
         fw, nwk = knobs.get("fw", 3), knobs.get("nwk", 2)
+        dg = knobs.get("dg", False)
         rebuilt = rr_wfmt_identity(
-            identity.arch, identity.wave_size, identity.dtype_a, kw16, fw, nwk
+            identity.arch, identity.wave_size, identity.dtype_a, kw16, fw, nwk, dg
         )
         if replace(rebuilt, llvm_flavor=identity.llvm_flavor) != identity:
             raise LookupError(
                 f"the direct grid cannot build this identity: {identity.label()}"
             )
-        return _job(identity, _NO_CAPS, _rr_wfmt_knobs(kw16, fw, nwk))
+        return _job(identity, _NO_CAPS, _rr_wfmt_knobs(kw16, fw, nwk, dg))
     if identity.direction == _FWD_HELPER:
         split_c = knobs.get("split_c")
         rebuilt = (
@@ -6875,11 +6888,16 @@ def direct_job_for_identity(identity: KernelIdentity) -> BuildJob:
         ok, why = validate_spec(variant, spec, identity.arch)
         if not ok:
             raise LookupError(f"the direct grid cannot build this identity: {why}")
-    if identity.direction == "direct_dgrad_helper":
+    if (
+        identity.direction == "direct_dgrad_helper"
+        and identity.algorithm != _TRANSPOSE_RTC
+    ):
         # A helper's identity zeroes the padding and stride (its code does
         # not read them), but the grid builds it with the capabilities of the
         # MFMA dgrad row that pulled it in -- the one row, baked or runtime
         # channels (cpg == kpg == 0), with its filter and channel counts.
+        # The dgrad-via-forward transpose (_TRANSPOSE_RTC) bakes the filter
+        # alone, with no matching MFMA dgrad row, so its caps stay zeroed.
         caps = next(
             (
                 row
