@@ -154,3 +154,15 @@ def test_line_planes_for_a(gp_gfx950, gfx950_iim, assembler, plr):
     assert "A: fp6 line-plane GR offsets" in src
     assert "A: + ldsStartOffset" in src
     assert "A matrix offset in LDS" in src
+
+
+@pytest.mark.parametrize("mi", [
+    [16, 16, 128, 1, 1, 8, 4, 4, 1],    # MT512x64, 4x1 waves: two whole scale loads per thread
+    [16, 16, 128, 1, 1, 10, 2, 2, 2],   # MT320x64: a partial second load
+])
+def test_scale_tile_over_several_loads(gp_gfx950, gfx950_iim, assembler, mi):
+    # A scale tile larger than one 16 B load per thread takes several: load j
+    # copies chunk serial + j * NumThreads, with its own global offset and m0.
+    src = emit(gfx950_iim, assembler, mi, depth_u=512, problem=_STA, PrefetchGlobalRead=1)
+    assert "MXSA: load 1 offset" in src
+    assert "scaleMXSA: M0 for load 1" in src
