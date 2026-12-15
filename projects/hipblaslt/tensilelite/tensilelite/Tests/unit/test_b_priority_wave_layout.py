@@ -594,3 +594,33 @@ def test_b_priority_emitted_reads_match_tdm_writes(derive, assembler, monkeypatc
                     expected = bases[component] + padded + phase * offsets["bufferStride" + tc]
                     assert actual == expected, (tc, wave, lane, phase, line)
                     assert actual + 16 <= sol["LdsNumBytes"]
+
+
+def test_b_priority_opt_nll_reuses_global_read_sgprs(derive, assembler):
+    from codegen_harness import emit_one_kernel
+    from tensilelite.Common.Types import DebugConfig
+    from tensilelite.KernelWriterAssembly import KernelWriterAssembly
+    from tensilelite.create_library.run import generateKernelObjectsFromSolutions
+
+    # With paired TDM buffers the store arguments can reuse the SGPR that
+    # held GlobalReadIncsB. A later SRD allocation must leave ActivationType live.
+    sol, out = derive(mi=[16, 16, 32, 1, 1, 4, 7, 2, 2], DepthU=128,
+                      VectorWidthA=4, VectorWidthB=1, SourceSwap=True,
+                      TDMStoreInst=True, OptNoLoadLoop=1, ForceDisableShadowInit=False,
+                      ClusterDim=[4, 4], StaggerUStride=0,
+                      ProblemType={"DataType": "B", "DestDataType": "B", "UseBias": 1,
+                                   "UseScaleAlphaVec": 1, "Activation": True,
+                                   "ActivationType": "hipblaslt_all", "SupportUserArgs": True})
+    assert sol["Valid"], out
+    assert sol["_WaveTileContiguousB"] and sol["TDMStoreInst"] and sol["OptNoLoadLoop"]
+
+    kernel, = generateKernelObjectsFromSolutions([sol])
+    name, source, error = emit_one_kernel(KernelWriterAssembly(assembler, DebugConfig()),
+                                         kernel, canonical=False)
+    assert error == 0, name
+    opt, ordinary = source.split("label_OptNLL_End:", 1)
+    assert "label_Summation_End_OptNLL:" in opt
+    for path in (opt, ordinary):
+        assert ".set sgprActivationType," in path and "tensor_store_from_lds" in path
+    # The ordinary path must still release its own copy of the increment.
+    assert ordinary.index(".set sgprGlobalReadIncsB, UNDEF") < ordinary.index(".set sgprActivationType,")
