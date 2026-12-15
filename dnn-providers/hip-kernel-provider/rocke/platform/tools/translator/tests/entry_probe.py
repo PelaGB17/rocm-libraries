@@ -17,7 +17,7 @@ import sys
 
 import pytest
 
-from trtest import ROCKE, TR, platform_probe, strip_holes
+from trtest import ENGINE_SOURCES, ROCKE, TR, platform_probe, strip_holes
 
 PKG = "qwen3_token_embedding"
 HDR = "instance_qwen3_token_embedding.h"
@@ -79,32 +79,13 @@ def _entry(cpp, name):
     return m.group(0)
 
 
-# the C helpers the generated source calls, as the runtime driver links them
+# the C helpers the generated source calls that the engine sources linked above
+# (ENGINE_SOURCES: kernel_name_join, floor/ceil division) do not already provide
 STUBS = r"""
 #include <cstdio>
 #include <cstring>
 #include <string>
 extern "C" {
-rocke_status_t rocke_kernel_name_join(const char* prefix, const char* const* parts,
-                                      size_t num_parts, const char* const*, const int*,
-                                      size_t, char* out, size_t out_cap, size_t* out_len)
-{
-    std::string s;
-    if(prefix != nullptr && prefix[0] != '\0')
-        s = prefix;
-    for(size_t i = 0; i < num_parts; ++i)
-        if(parts[i] != nullptr && parts[i][0] != '\0')
-            s += (s.empty() ? "" : "_") + std::string(parts[i]);
-    for(char& c : s)
-        if(c == '/')
-            c = '_';
-    if(out == nullptr || s.size() + 1 > out_cap)
-        return ROCKE_ERR_VALUE;
-    memcpy(out, s.c_str(), s.size() + 1);
-    if(out_len != nullptr)
-        *out_len = s.size();
-    return ROCKE_OK;
-}
 const rocke_arch_target_t* rocke_arch_target_from_gfx(const char* gfx)
 {
     static int target;
@@ -159,6 +140,7 @@ def _compile_run(te, tmp_path, body, hdr=HDR):
             str(TR / "tr" / "prelude"),
             str(src),
             str(driver),
+            *[str(p) for p in ENGINE_SOURCES],
             "-Wl,--unresolved-symbols=ignore-all",
             "-o",
             str(bin_path),

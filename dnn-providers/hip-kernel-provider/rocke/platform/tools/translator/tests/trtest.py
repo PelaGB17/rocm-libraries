@@ -17,6 +17,13 @@ ROCKE = TR.parents[2]
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 GOLDEN = FIXTURES / "golden"
 CLANG_FORMAT_VERSION = "18.1.4"  # the version the goldens were formatted with
+# The engine sources the prelude's py::floordiv / py::ceil_div delegate to
+# (rocke_floor_div, rocke_ceil_div); a driver that links a generated twin links
+# them for real instead of leaving the symbols unresolved.
+ENGINE_SOURCES = (
+    ROCKE / "platform" / "cpp" / "helpers" / "spec.cpp",
+    ROCKE / "platform" / "cpp" / "support" / "intexpr.cpp",
+)
 
 # the generated headers (addr is needed by valu and counted) and the sources
 ABI_MODULES = ("_attention_bwd_addr", "_attention_bwd_valu", "_attention_bwd_counted")
