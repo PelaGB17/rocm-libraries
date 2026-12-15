@@ -98,7 +98,7 @@ def test_arch_gate_is_capability_based():
 def test_reasons():
     ok = FwdFlexMfmaSpec(problem=_problem())
     assert fwd_flex_mfma_reason(ok) is None
-    for bk in (128, 256):
+    for bk in (64, 128, 192, 256):
         assert fwd_flex_mfma_reason(replace(ok, bk=bk)) is None
     for sc in (1, 2, 3):
         # C=192, C/64=3: split_c in [1, 3] must pass
@@ -133,8 +133,8 @@ def test_reasons():
     assert why(cpg=0) == "cpg must be >= 1 (got 0)"
     assert why(kpg=0) == "kpg must be >= 1 (got 0)"
     assert why(N=0) == "N must be >= 1 (got 0)"
-    # bk must be 128 or 256
-    assert "bk must be 128 or 256" in fwd_flex_mfma_reason(replace(ok, bk=64))
+    # bk must be 64, 128, 192 or 256
+    assert "bk must be 64, 128, 192 or 256" in fwd_flex_mfma_reason(replace(ok, bk=96))
     # pad_w: flex supports per-axis padding; only pad_w < -1 is refused
     assert (
         fwd_flex_mfma_reason(replace(ok, problem=replace(ok.problem, pad_w=0))) is None
@@ -157,9 +157,17 @@ def test_reasons():
     wave64 = "fwd_flex_mfma is a wave64 MFMA kernel"
     assert fwd_flex_mfma_reason(ok, arch="gfx1250") == wave64
     assert fwd_flex_mfma_reason(replace(ok, wave_size=32)) == wave64
-    # tap count limit: KH * KW > 32
+    # cs 2: the tap count must be a multiple of 3 (a tap's stage is fixed)
+    cs2 = replace(ok, cs=2, bx=128, bk=256)
+    assert fwd_flex_mfma_reason(cs2) is None
+    assert "tap count must be a multiple of 3" in fwd_flex_mfma_reason(
+        replace(cs2, problem=replace(cs2.problem, KH=2, KW=2))
+    )
+    # tap count limit: KH * KW > 32 (at bk 128: at bk 256 the stages with
+    # the 36-tap offset table pass the LDS first)
     bigfilter = replace(
         ok,
+        bk=128,
         problem=replace(
             ok.problem, KH=6, KW=6, PAD=0, pad_w=0, stride=1, dil_h=1, dil_w=1
         ),
@@ -188,8 +196,8 @@ def test_reasons():
         "workspace exceeds 2147483647 B, the i32 byte-count kernarg"
     )
     # build raises when spec is invalid
-    with pytest.raises(ValueError, match="bk must be 128 or 256"):
-        build_fwd_flex_mfma(replace(ok, bk=64))
+    with pytest.raises(ValueError, match="bk must be 64, 128, 192 or 256"):
+        build_fwd_flex_mfma(replace(ok, bk=96))
 
 
 def test_multi_round_cases_overflow_the_persistent_grid():
@@ -284,23 +292,31 @@ def test_aot_grid():
         assert not list(_knob_grid(_VARIANT, "gfx942", "bf16", caps))
         assert not list(_knob_grid(_VARIANT, "gfx1250", "bf16", caps))
 
-    # All 6 knobs (bk, split_c) are valid for every caps entry on gfx950
+    # The plain (bk, split_c) knobs are valid for every caps entry on gfx950;
+    # the WIP knob cells (sw, c_tail, cs, ...) are candidates the sweep drops
+    # where its validator refuses them (_caps_jobs), as here.
     built = set()
     for caps in caps_list:
         for dtype in ("bf16", "fp16"):
-            probe = probe_problem(caps, dtype, _VARIANT)
             for knobs in _knob_grid(_VARIANT, "gfx950", dtype, caps):
+                # as the sweep does: a knob (c_tail, cs 4, grp, ...) picks
+                # the channel counts of its probe
+                probe = probe_problem(caps, dtype, _VARIANT, knobs)
                 spec = make_direct_spec(_VARIANT, probe, knobs)
                 ok, why = validate_direct_spec(_VARIANT, spec, "gfx950")
-                assert ok, (caps, knobs, why)
+                if set(knobs) == {"bk", "split_c"}:
+                    assert ok, (caps, knobs, why)
+                elif not ok:
+                    continue
                 built.add(
                     (caps.KH, caps.kw or caps.KH, knobs["bk"], knobs["split_c"], dtype)
                 )
 
-    # Every (bk, split_c) combination from FWD_FLEX_KNOBS must appear
+    # Every (bk, split_c) combination from FWD_FLEX_KNOBS must appear (the
+    # bk 192 cells come on top)
     knob_pairs = {(bk, sc) for bk, sc in FWD_FLEX_KNOBS}
     built_pairs = {(bk, sc) for _, _, bk, sc, _ in built}
-    assert built_pairs == knob_pairs, (built_pairs, knob_pairs)
+    assert knob_pairs <= built_pairs, knob_pairs - built_pairs
 
     # Each split_c > 1 kernel brings its split-C fold job into the AOT cell.
     import json

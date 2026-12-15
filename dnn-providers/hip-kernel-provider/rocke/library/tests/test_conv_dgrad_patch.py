@@ -382,9 +382,40 @@ class TestPatchAotGrid(unittest.TestCase):
             for j in aj._dgrad_jobs("gfx950", "bf16", 64, "mma", target, 1024)
             if j.identity.patch
         ]
+        # The patch grid proper: the register-prefetch / A-pad / XCD-order
+        # twins, the tile_k 128 geometries and the split-K forms (WIP,
+        # CACHE_DGRAD_PGR_ARCHS) come on top.
+        twins = [
+            j
+            for j in jobs
+            if j.identity.prefetch_global_regs
+            or j.identity.lds_k_pad
+            or j.identity.chiplet_swizzle
+            or j.identity.tile_k == 128
+            or j.identity.split_k > 1
+        ]
+        self.assertTrue(twins)
+        plain = [j for j in jobs if j not in twins]
+
+        def key(i):
+            return (
+                i.tile_m,
+                i.tile_n,
+                i.tile_k,
+                i.warp_m,
+                i.warp_n,
+                i.warp_tile_m,
+                i.pipeline,
+            )
+
+        jobs = [j for j in plain if key(j.identity) in aj.CACHE_DGRAD_PATCH_GEOMETRIES]
         self.assertEqual(
             len(jobs), len(aj.CACHE_DGRAD_PATCH_GEOMETRIES) * len(aj._VECS)
         )
+        # Geometries outside that list add the patch base at width 8 only.
+        for j in plain:
+            if j not in jobs:
+                self.assertEqual(j.identity.vector_size_b, 8)
         for j in jobs:
             i = j.identity
             self.assertFalse(i.grouped)
@@ -396,12 +427,18 @@ class TestPatchAotGrid(unittest.TestCase):
 
         from kernels.conv import aot_jobs as aj
 
-        target = ArchTarget.from_gfx("gfx950")
-        counted = aj.count_jobs(dtype="bf16", target=target, directions=["dgrad"])
-        generated = sum(
-            1 for _ in aj._dgrad_jobs("gfx950", "bf16", 64, "mma", target, 1024)
-        )
-        self.assertEqual(counted, generated)
+        # gfx950's dgrad grid is counted by walking it (its WIP twins); gfx942's
+        # by the formula.
+        for arch in ("gfx950", "gfx942"):
+            with self.subTest(arch=arch):
+                target = ArchTarget.from_gfx(arch)
+                counted = aj.count_jobs(
+                    dtype="bf16", target=target, directions=["dgrad"]
+                )
+                generated = sum(
+                    1 for _ in aj._dgrad_jobs(arch, "bf16", 64, "mma", target, 1024)
+                )
+                self.assertEqual(counted, generated)
 
     def test_no_patch_jobs_on_wmma(self):
         # The patch store is MFMA-only; the wave32 grids match the same
