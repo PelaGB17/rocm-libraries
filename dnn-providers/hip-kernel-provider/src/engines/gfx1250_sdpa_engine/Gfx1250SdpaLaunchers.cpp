@@ -211,7 +211,8 @@ public:
                                        spec.sha256,
                                        spec.label);
             const auto* kpackProgram
-                = dynamic_cast<const hip_kernel_provider::compilation::KpackProgram*>(program.get());
+                = dynamic_cast<const hip_kernel_provider::compilation::KpackProgram*>(
+                    program.get());
             if(kpackProgram == nullptr)
             {
                 return hipErrorInvalidImage;
@@ -257,9 +258,8 @@ private:
         std::unique_ptr<hip_kernel_provider::compilation::ICompiledProgram> program;
     };
 
-    bool lookupModuleSpec(const std::string& arch,
-                          const char* moduleName,
-                          PackedModuleSpec& outSpec)
+    bool
+        lookupModuleSpec(const std::string& arch, const char* moduleName, PackedModuleSpec& outSpec)
     {
         {
             const std::lock_guard<std::mutex> lock(_mutex);
@@ -352,6 +352,38 @@ void resetKpackModuleCache()
 
 namespace hip_kernel_provider::kernel_ingestor_engine
 {
+hipError_t resolveBwdPitchCopy(int width)
+{
+    const char* packSym = nullptr;
+    const char* unpackSym = nullptr;
+    switch(width)
+    {
+    case 59:
+        packSym = "hkp_bwd_pitch_pack_59";
+        unpackSym = "hkp_bwd_pitch_unpack_59";
+        break;
+    case 111:
+        packSym = "hkp_bwd_pitch_pack_111";
+        unpackSym = "hkp_bwd_pitch_unpack_111";
+        break;
+    case 203:
+        packSym = "hkp_bwd_pitch_pack_203";
+        unpackSym = "hkp_bwd_pitch_unpack_203";
+        break;
+    case 406:
+        packSym = "hkp_bwd_pitch_pack_406";
+        unpackSym = "hkp_bwd_pitch_unpack_406";
+        break;
+    default:
+        return hipErrorInvalidValue;
+    }
+    if(const auto status = resolveSymbol("FlydslSdpaBwdPitchCopy", packSym); status != hipSuccess)
+    {
+        return status;
+    }
+    return resolveSymbol("FlydslSdpaBwdPitchCopy", unpackSym);
+}
+
 hipError_t
     launchBwdPitchCopy(int width, hipStream_t stream, const BwdPitchCopyArgs& args, bool pack)
 {
@@ -621,10 +653,12 @@ namespace
 constexpr const char* HSACO = "Gfx1250Fp32Backward";
 constexpr unsigned int THREADS = 128;
 constexpr uint64_t WAVES = 4;
+constexpr unsigned int MAX_BLOCKS = 65535;
 
 unsigned int blocks(uint64_t count, uint64_t perBlock)
 {
-    return static_cast<unsigned int>((count + perBlock - 1) / perBlock);
+    const uint64_t n = count / perBlock + (count % perBlock != 0 ? 1ULL : 0ULL);
+    return n > MAX_BLOCKS ? MAX_BLOCKS : static_cast<unsigned int>(n);
 }
 } // namespace
 
@@ -649,8 +683,8 @@ hipError_t launch(const Problem& p, const Buffers& t, hipStream_t stream)
     const bool storeBias = t.data[DBIAS] != nullptr && p.dbiasBatch == p.batch
                            && p.dbiasHeads == p.heads && p.dbiasQueries == p.sq
                            && p.dbiasKeys == p.sk;
-    uint64_t queries
-        = static_cast<uint64_t>(p.batch) * static_cast<uint64_t>(p.heads) * static_cast<uint64_t>(p.sq);
+    uint64_t queries = static_cast<uint64_t>(p.batch) * static_cast<uint64_t>(p.heads)
+                       * static_cast<uint64_t>(p.sq);
     uint64_t keyRows = static_cast<uint64_t>(p.batch) * static_cast<uint64_t>(p.keyHeads)
                        * static_cast<uint64_t>(p.sk);
     uint64_t rows = p.keyHeads == p.valueHeads
@@ -772,8 +806,8 @@ uint64_t workspace(const Shape& p)
     {
         return UINT64_MAX;
     }
-    const uint64_t bytes = static_cast<uint64_t>(p.h)
-                           * (tailStates(p) * (D + 2) + 2 * multiRows(p)) * sizeof(float);
+    const uint64_t bytes
+        = static_cast<uint64_t>(p.h) * (tailStates(p) * (D + 2) + 2 * multiRows(p)) * sizeof(float);
     return bytes <= MaxBytes ? bytes : UINT64_MAX;
 }
 } // namespace
@@ -883,8 +917,7 @@ std::string denseSegSymbol(bool bf16, const Forward& p)
     const bool masked = p.left >= 0 || p.right >= 0;
     const bool aligned = !masked && (p.sk % N == 0);
     return std::string("hkp_splitkv_seg_") + (bf16 ? "bf16_" : "fp16_") + std::to_string(p.dim)
-           + (p.splits == 1 ? "_s1" : "_s0") + (aligned ? "_a1" : "_a0")
-           + (masked ? "_m1" : "_m0");
+           + (p.splits == 1 ? "_s1" : "_s0") + (aligned ? "_a1" : "_a0") + (masked ? "_m1" : "_m0");
 }
 
 std::string pagedSegSymbol(bool bf16, const Forward& p)
@@ -927,7 +960,8 @@ hipError_t
     Forward pCopy = shape;
     Buffers tCopy = buffers;
     void* params[] = {&pCopy, &tCopy};
-    const auto gridX = static_cast<unsigned int>((shape.heads / shape.kvHeads * shape.sq + R - 1) / R);
+    const auto gridX
+        = static_cast<unsigned int>((shape.heads / shape.kvHeads * shape.sq + R - 1) / R);
     const auto gridY = static_cast<unsigned int>(shape.batch * shape.kvHeads);
     const auto gridZ = static_cast<unsigned int>(shape.splits);
     const std::string seg = denseSegSymbol(bf16, shape);

@@ -538,8 +538,8 @@ std::optional<PitchRepack> oddPitchLayout(bwd::SdpaBwdProblem& problem)
     const auto q = problem.seqLenQ;
     const auto s = problem.seqLenKv;
     const auto d = problem.headDimQk;
-    const bool supportedWidth = (problem.elementBytes == 2 || problem.elementBytes == 4) && d > 0
-                                && d <= 256 && (d % 8) != 0;
+    const bool supportedWidth = (problem.elementBytes == 2 && (d == 59 || d == 111 || d == 203))
+                                || (problem.elementBytes == 4 && d == 203);
     if(!supportedWidth || problem.headDimV != d || b < 1 || h < 1 || k < 1 || k != problem.numVHeads
        || q < 1 || s < 1 || problem.ragged.any() || problem.biasUid != bwd::NO_UID
        || problem.dbiasUid != bwd::NO_UID || problem.dropoutP != 0.0F
@@ -1368,23 +1368,21 @@ bool matchesLocalSchedule(const MatchContext& context,
                                              facts.headDimQk,
                                              causal,
                                              local::Profile::BWD_FP16_BSHD);
-    const bool bf16Rect = facts.seqLenQ == 768 && facts.seqLenKv == 143 && facts.headDimQk == 64
-                          && facts.graphClass == CLASS_PLAIN
+    const bool bf16Rect = facts.headDimQk == 64 && facts.graphClass == CLASS_PLAIN
                           && local::matchesShape(shape,
                                                  facts.seqLenQ,
                                                  facts.seqLenKv,
                                                  facts.headDimQk,
                                                  false,
                                                  local::Profile::BWD_BF16_RECT_BSHD);
-    const bool fp32Short
-        = facts.seqLenQ == 128 && facts.seqLenKv == 128
-          && (facts.headDimQk == 192 || facts.headDimQk == 224 || facts.headDimQk == 256)
-          && local::matchesShape(shape,
-                                 facts.seqLenQ,
-                                 facts.seqLenKv,
-                                 facts.headDimQk,
-                                 causal,
-                                 local::Profile::BWD_FP32_SHORT_BSHD);
+    const bool fp32Short = facts.seqLenQ == facts.seqLenKv && facts.headDimQk >= 192
+                           && facts.headDimQk <= 256 && (facts.headDimQk % 32) == 0
+                           && local::matchesShape(shape,
+                                                  facts.seqLenQ,
+                                                  facts.seqLenKv,
+                                                  facts.headDimQk,
+                                                  causal,
+                                                  local::Profile::BWD_FP32_SHORT_BSHD);
     if(hipdnn_plugin_sdk::stripArchFeatures(context.deviceProperties.gcnArchName) != "gfx1250"
        || facts.headDimQk != facts.headDimV || facts.dropout || facts.dbias
        || (facts.graphClass != CLASS_PLAIN && facts.graphClass != CLASS_CAUSAL)
@@ -1618,10 +1616,10 @@ bool matchesRelayBshd(const MatchContext& context, const GraphFacts& facts, bool
     const auto seq = facts.seqLenQ;
     const bool validHeads = batch >= 1 && kvHeads > 0 && qHeads >= kvHeads && qHeads % kvHeads == 0;
     const bool eligible = validHeads && (causal ? seq >= 2048 : seq >= 6144);
-    if(!eligible || context.graph.nodeCount() != 1
-       || facts.dtype != "bf16" || facts.graphClass != (causal ? CLASS_CAUSAL : CLASS_PLAIN)
-       || facts.numVHeads != kvHeads || facts.seqLenKv != seq || facts.headDimQk != 128
-       || facts.headDimV != 128 || facts.dropout || facts.dbias
+    if(!eligible || context.graph.nodeCount() != 1 || facts.dtype != "bf16"
+       || facts.graphClass != (causal ? CLASS_CAUSAL : CLASS_PLAIN) || facts.numVHeads != kvHeads
+       || facts.seqLenKv != seq || facts.headDimQk != 128 || facts.headDimV != 128 || facts.dropout
+       || facts.dbias
        || hipdnn_plugin_sdk::stripArchFeatures(context.deviceProperties.gcnArchName) != "gfx1250")
     {
         return false;
@@ -1694,37 +1692,31 @@ bool matchesQualifiedD256(const MatchContext& context,
                           D256Schedule schedule)
 {
     const auto heads = facts.numHeads;
+    const auto kvHeads = facts.numKvHeads;
     const auto sq = facts.seqLenQ;
     const auto sk = facts.seqLenKv;
-    const bool wideMha = heads == 64 && facts.numKvHeads == 64 && sq == 32768;
-    const bool gqa = facts.numKvHeads == 2;
-    // This rectangle improves the split fallback only; it does not change hosted ranking.
-    const bool bottomRight = schedule == D256Schedule::WIDE_PRODUCER && gqa && heads == 32
-                             && sq == 1024 && sk == 131072;
-    const bool mqaMid = gqa && (heads == 16 || heads == 32) && (sq == 2048 || sq == 4096);
-    const bool midMha
-        = heads == 64 && facts.numKvHeads == 64 && (sq == 2048 || sq == 4096 || sq == 8192);
-    const bool wideDq = midMha || mqaMid || (gqa && (heads == 16 || heads == 32) && sq == 16384)
-                        || (gqa && heads == 16 && sq == 8192);
-    const bool q16Producer = midMha || (gqa && heads == 32 && sq == 16384);
-    bool square = sq == sk;
+    const bool validGqa = kvHeads >= 1 && heads >= kvHeads && (heads % kvHeads) == 0;
+    const bool tileAligned = sq >= 1024 && sk >= 1024 && (sq % 64) == 0 && (sk % 64) == 0;
+    const bool square = sq == sk;
+    const bool longKeyRect = !square && sk > sq && kvHeads < heads;
+    bool scheduleFits = false;
     switch(schedule)
     {
     case D256Schedule::WIDE_PRODUCER:
-        square = square && (wideMha || (gqa && heads == 32 && (sq == 8192 || sq == 32768)));
+        scheduleFits = (square && sq >= 8192) || longKeyRect;
         break;
     case D256Schedule::DQ_WIDE:
-        square = square && wideDq;
+        scheduleFits = square && sq >= 2048 && sq <= 16384;
         break;
     case D256Schedule::Q16_PRODUCER:
-        square = square && q16Producer;
+        scheduleFits = square && sq >= 2048 && sq <= 16384;
         break;
     default:
         return false;
     }
-    if(!(square || bottomRight)
+    if(!validGqa || !tileAligned || !scheduleFits
        || hipdnn_plugin_sdk::stripArchFeatures(context.deviceProperties.gcnArchName) != "gfx1250"
-       || facts.dtype != "bf16" || facts.graphClass != CLASS_CAUSAL || facts.batch != 1
+       || facts.dtype != "bf16" || facts.graphClass != CLASS_CAUSAL || facts.batch < 1
        || facts.numVHeads != facts.numKvHeads || facts.headDimQk != 256 || facts.headDimV != 256
        || facts.dropout || facts.dbias || context.graph.nodeCount() != 1)
     {
@@ -1732,7 +1724,7 @@ bool matchesQualifiedD256(const MatchContext& context,
     }
     const auto& a
         = context.graph.getNodeWrapper(0).attributesAs<data_objects::SdpaBackwardAttributes>();
-    const auto alignment = bottomRight ? data_objects::DiagonalAlignment::BOTTOM_RIGHT
+    const auto alignment = longKeyRect ? data_objects::DiagonalAlignment::BOTTOM_RIGHT
                                        : data_objects::DiagonalAlignment::TOP_LEFT;
     if(a.padding_mask() || a.alibi_mask() || a.attn_mask_tensor_uid().has_value()
        || a.scale_tensor_uid().has_value() || !a.causal_mask() || a.causal_mask_bottom_right()
@@ -1909,9 +1901,8 @@ bool matchesFp32D203Wmma(const MatchContext& context, const GraphFacts& facts)
 
 size_t fp32D203C2Bytes(const bwd::SdpaBwdProblem& problem)
 {
-    const auto plane
-        = static_cast<size_t>(problem.numHeads * problem.seqLenKv * problem.headDimQk)
-          * sizeof(float);
+    const auto plane = static_cast<size_t>(problem.numHeads * problem.seqLenKv * problem.headDimQk)
+                       * sizeof(float);
     return 2 * plane;
 }
 
@@ -1930,8 +1921,7 @@ bool matchesBf16PlainTranspose(const MatchContext& context, const GraphFacts& fa
     const auto k = facts.seqLenKv;
     const auto h = facts.numHeads;
     const auto b = facts.batch;
-    const bool measured
-        = (width == 64 || width == 128) && b >= 1 && h >= 1 && q >= 512 && k >= 512;
+    const bool measured = (width == 64 || width == 128) && b >= 1 && h >= 1 && q >= 512 && k >= 512;
     if(!measured || context.graph.nodeCount() != 1 || facts.dtype != "bf16"
        || facts.graphClass != CLASS_PLAIN || facts.headDimV != width || facts.dropout || facts.dbias
        || facts.numKvHeads != h || facts.numVHeads != h
@@ -1991,9 +1981,9 @@ bool matchesRecoveredD128Plain(const MatchContext& context, const GraphFacts& fa
     const auto hk = facts.numKvHeads;
     const auto batch = facts.batch;
     const bool eligible = batch >= 1 && hk > 0 && h >= hk && h % hk == 0 && q >= 512 && k >= 512;
-    if(!eligible || context.graph.nodeCount() != 1 || facts.numVHeads != hk
-       || facts.dtype != "bf16" || facts.graphClass != CLASS_PLAIN || facts.headDimQk != 128
-       || facts.headDimV != 128 || facts.dropout || facts.dbias
+    if(!eligible || context.graph.nodeCount() != 1 || facts.numVHeads != hk || facts.dtype != "bf16"
+       || facts.graphClass != CLASS_PLAIN || facts.headDimQk != 128 || facts.headDimV != 128
+       || facts.dropout || facts.dbias
        || hipdnn_plugin_sdk::stripArchFeatures(context.deviceProperties.gcnArchName) != "gfx1250")
     {
         return false;
@@ -2274,14 +2264,6 @@ bool matchesSplitQSchedule(const MatchContext& context,
         {
             return false;
         }
-        // Preserve specialized D128 routes.
-        if(tile == 128
-           && (causal ? (matchesLongCausalBshd(context, facts)
-                         || matchesD128Q64Producer(context, facts))
-                      : matchesRecoveredD128Plain(context, facts)))
-        {
-            return false;
-        }
     }
     if(facts.batch <= 0 || facts.numHeads <= 0 || facts.numKvHeads <= 0 || facts.seqLenQ <= 0
        || facts.seqLenKv <= 0 || facts.numHeads % facts.numKvHeads != 0
@@ -2531,8 +2513,7 @@ bool flydslSdpaBwdSplitKernelMatches(const MatchContext& context,
         case 8:
             if(SLOT != Slot::DKDV || row->tile != 256 || row->padded != 0 || row->blockQ != 32
                || row->blockKv != 16 || blockThreadsOf(SLOT, *row) != 128
-               || !matchesGeneralExact16Bit(context, *facts, "bf16", 256, row->causal != 0)
-               || matchesQualifiedD256(context, *facts, D256Schedule::Q16_PRODUCER))
+               || !matchesGeneralExact16Bit(context, *facts, "bf16", 256, row->causal != 0))
             {
                 return false;
             }
@@ -2550,8 +2531,7 @@ bool flydslSdpaBwdSplitKernelMatches(const MatchContext& context,
             if(SLOT != Slot::DQ || row->tile != 256 || row->padded != 0 || row->blockM != 32
                || flydsl_sdpa::integerMetadata(kernel, "block_n") != 16
                || blockThreadsOf(SLOT, *row) != 128
-               || !matchesGeneralExact16Bit(context, *facts, "bf16", 256, row->causal != 0)
-               || matchesQualifiedD256(context, *facts, D256Schedule::DQ_WIDE))
+               || !matchesGeneralExact16Bit(context, *facts, "bf16", 256, row->causal != 0))
             {
                 return false;
             }
@@ -4805,10 +4785,9 @@ private:
                 = fp32HeadSplit
                       ? static_cast<int64_t>(plan.grid.x) * static_cast<int64_t>(fp32Channels)
                       : static_cast<int64_t>(plan.grid.x) + static_cast<int64_t>(prefixTiles);
-            const int64_t producerGridZ
-                = prefixTiles != 0
-                      ? int64_t{1}
-                      : static_cast<int64_t>(plan.grid.z) * static_cast<int64_t>(splits);
+            const int64_t producerGridZ = prefixTiles != 0 ? int64_t{1}
+                                                           : static_cast<int64_t>(plan.grid.z)
+                                                                 * static_cast<int64_t>(splits);
             const int64_t zLimit
                 = hipdnn_plugin_sdk::stripArchFeatures(context.deviceProperties.gcnArchName)
                           == "gfx1250"
@@ -4818,9 +4797,9 @@ private:
                || !launchAxisFits(producerGridX, static_cast<int64_t>(plan.blockThreads))
                || producerGridZ <= 0 || producerGridZ > zLimit)
             {
-                native::failBadParam(
-                    ERROR_SCOPE,
-                    "C2 launch grid exceeds its limits for kernel '" + kernel.name + "'");
+                native::failBadParam(ERROR_SCOPE,
+                                     "C2 launch grid exceeds its limits for kernel '" + kernel.name
+                                         + "'");
             }
             producer.setGridSize(static_cast<unsigned int>(producerGridX),
                                  plan.grid.y,
@@ -5037,6 +5016,17 @@ private:
                                     dsinkReduceSignature(),
                                     DSINK_REDUCE_THREADS,
                                     plan.dsinkGrid);
+#if defined(HIPDNN_FLYDSL_GFX1250_BWD_PITCH)
+        if constexpr(SLOT == Slot::PREP || SLOT == Slot::DQ)
+        {
+            if(plan.repack && resolveBwdPitchCopy(plan.repack->widthWords) != hipSuccess)
+            {
+                throw hipdnn_plugin_sdk::HipdnnPluginException(
+                    HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+                    "flydsl_sdpa_bwd_split: failed to preload odd-pitch copy kernels");
+            }
+        }
+#endif
         return std::make_unique<PreparedFlydslSdpaBwdSplit>(std::move(plan),
                                                             std::move(code),
                                                             std::move(record),

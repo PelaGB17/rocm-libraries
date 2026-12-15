@@ -154,13 +154,14 @@ Packaging probes pack descriptors with the real packer for one explicit architec
 
 With `HIPKERNELPROVIDER_ENABLE_ROCKE=ON`, the shipped rocKE descriptor bundles keep their large files (the KDPs, kernel objects, and heuristic model files) in DVC, not git. Each trained model is its own output: `heuristics/<ued-id>/<role>/<arch>/<metric>/model.bin` with a `model.bin.dvc` pointer beside its `heuristic.uhd.json`. FlyDSL's prebuilt kernels (one folder per op and target, under `descriptors/FlyDSL/`) do the same when `HIPKERNELPROVIDER_ENABLE_FLYDSL` is ON with the kernel ingestor, and are checked the same way. Run `dvc pull -r ingestor <pointer>.dvc`, or let TheRock's `fetch_sources` do it, to get them. Without the pull, configure warns and the shipped bundle is not packed; builds and tests still run. A model that was not pulled is left out of an otherwise complete bundle: the pack warns, does not ship that model's UHD, and the engine runs with that role off. Release builds should set `-DHIPKERNELPROVIDER_REQUIRE_DVC_DESCRIPTORS=ON` to make a missing file, a missing model included, an error. To skip the shipped bundles, set `-DHIPKERNELPROVIDER_PRODUCTION_SOURCE_ROOT` to another tree, such as `descriptor-packaging/examples/descriptors`. See [Large rocKE files live in DVC](src/engines/kernel_ingestor_engine/descriptors/README.md#large-rocke-files-live-in-dvc).
 
-### Source-built gfx1250 SDPA algorithms
+### Pure-HIP gfx1250 SDPA algorithms (`.kpack`)
 
-`HIPKERNELPROVIDER_ENABLE_GFX1250_SDPA_ALGORITHMS=ON` adds two experimental
-hipDNN engines on Linux. It requires the kernel ingestor (for its graph
-matchers), rocBLAS, and a ROCm `hipcc` that targets `gfx1250`. It defaults
-off and does not require DVC artifacts for these two engines.
-
+When `HIPDNN_ENABLE_KERNEL_INGESTOR=ON` and `gfx1250` is in `GPU_TARGETS`, the
+provider packages six pure-HIP SDPA helper kernels (`HipGfx1250Sdpa`) via
+`HkpPackaging.cmake` (`kernel_source.kind: "hip"`) into the per-arch `.kpack`
+archive and registers two native gfx1250 SDPA engines. These engines have no
+`rocBLAS`, `hipBLASLt`, or embedded `.hip_fatbin` dependency and do not require
+DVC artifacts.
 - `hipkernel:gfx1250_sdpa_split_kv` serves dense BF16/FP16 D64/D128/D256
   short queries with optional Stats and diagonal windows. Its paged path is
   limited to equal Q/K/V widths of 64, 128, or 256 and at most 64 queries.
@@ -180,20 +181,15 @@ off and does not require DVC artifacts for these two engines.
   workspace does not fit, a single online FP32 kernel uses zero scratch.
   On that geometry the two paths use 4,014,080 bytes and zero bytes,
   respectively, with split-prefix preferred when it fits.
-- `hipkernel:gfx1250_sdpa_grouped_bwd` uses tiled default-math rocBLAS for
-  compatible unmasked, unbiased dense FP32 graphs. When workspace permits,
-  it groups batches and KV heads in the same contractions. Masked and bias
-  graphs use mask-safe contractions. The general path caches one Delta per query
-  row when workspace permits and can recompute that value with zero scratch.
-  It supports padded and ragged sequences, independent K/V head groups and
-  widths, diagonal windows, ALiBi, broadcast dBias, and both dropout forms.
-  Scalar dBias can reuse one sum per dQ row when a second row-sized workspace
-  buffer fits. Other broadcasts and tighter caps use the existing reduction.
-  Discovery and ordering do not initialize or query rocBLAS. Before a grouped
-  plan is built, the configured cap bounds its workspace; the built plan
-  reports exact caller workspace, including the queried rocBLAS scratch.
-  If no existing affine layout fits, the planner also tries 64- and
-  32-query tiles before using the general fallback.
+- `hipkernel:gfx1250_sdpa_grouped_bwd` serves FP32 SDPA backward via pure-HIP
+  wave32 kernels packaged in `.kpack` (no `rocBLAS` dependency). The general
+  path caches one Delta per query row when workspace permits and can recompute
+  that value with zero scratch. It supports padded and ragged sequences,
+  independent K/V head groups and widths, diagonal windows, ALiBi, broadcast
+  dBias, and both dropout forms. Scalar dBias can reuse one sum per dQ row when
+  a second row-sized workspace buffer fits; other broadcasts and tighter caps
+  use the existing reduction. Before a plan is built, the configured cap bounds
+  its workspace and the built plan reports exact caller workspace.
   A zero-workspace BF16 path serves packed single-query top-left causal
   backward with D576 Q/K, D512 V/O, and one shared K/V head across 2–128
   query heads. It uses the saved O and FP32 LSE, reads only key/value token
