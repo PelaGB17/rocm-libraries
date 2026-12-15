@@ -13,28 +13,41 @@
 #include "engines/kernel_ingestor_engine/packs/ConvAotGeometryCommon.hpp"
 
 /// @file ConvAotGraphPredicates.hpp
-/// The tensor and attribute checks of the conv AOT engines' graph contracts (gfx950 and gfx1250), the
-/// same for every direction: which tensors the kernels can address, packed NHWC strides,
-/// 2-D attributes.
+/// The tensor and attribute checks of the conv AOT engines' graph contracts (gfx942, gfx950
+/// and gfx1250), the same for every direction: which tensors the kernels can address,
+/// packed NHWC strides, 2-D attributes.
 namespace hip_kernel_provider::kernel_ingestor_engine::conv_aot
 {
 
-/// A tensor the kernels address: non-virtual, passed by pointer, not ragged, 16-byte
-/// aligned, fp16 or bf16.
-inline bool isDeviceTensor(const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* tensor)
+/// A 16-bit floating-point element type: fp16 or bf16.
+inline bool isHalfType(hipdnn_flatbuffers_sdk::data_objects::DataType dtype)
+{
+    return dtype == hipdnn_flatbuffers_sdk::data_objects::DataType::HALF
+           || dtype == hipdnn_flatbuffers_sdk::data_objects::DataType::BFLOAT16;
+}
+
+/// A tensor the kernels can address, whatever its element type: non-virtual, passed by
+/// pointer, not ragged, 16-byte aligned.
+inline bool
+    isAddressableTensor(const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* tensor)
 {
     return tensor != nullptr && !tensor->virtual_()
            && !hipdnn_flatbuffers_sdk::utilities::isPassByValueTensor(tensor)
            && !tensor->ragged_offset_tensor_uid().has_value() && tensor->alignment() >= 16
-           && tensor->alignment() % 16 == 0
-           && (tensor->data_type() == hipdnn_flatbuffers_sdk::data_objects::DataType::HALF
-               || tensor->data_type() == hipdnn_flatbuffers_sdk::data_objects::DataType::BFLOAT16);
+           && tensor->alignment() % 16 == 0;
+}
+
+/// A tensor the kernels address as a 16-bit operand: addressable, fp16 or bf16.
+inline bool isDeviceTensor(const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* tensor)
+{
+    return isAddressableTensor(tensor) && isHalfType(tensor->data_type());
 }
 
 /// hipDNN [N, C, H, W] dims stored packed NHWC (an activation as NHWC or NHWK, a filter
-/// [K, C/G, Y, X] as KYXC), whose 16-bit elements span less than 2^62 bytes.
+/// [K, C/G, Y, X] as KYXC), whose @p elementBytes-byte elements span less than 2^62 bytes.
 inline bool
-    hasPackedNhwcStrides(const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* tensor)
+    hasPackedNhwcStrides(const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* tensor,
+                         int64_t elementBytes = 2)
 {
     if(tensor == nullptr || tensor->dims() == nullptr || tensor->strides() == nullptr
        || tensor->dims()->size() != 4 || tensor->strides()->size() != 4)
@@ -44,7 +57,7 @@ inline bool
     const auto* dims = tensor->dims();
     const std::array<int64_t, 4> extents{dims->Get(0), dims->Get(1), dims->Get(2), dims->Get(3)};
     if(std::any_of(extents.begin(), extents.end(), [](int64_t e) { return e <= 0; })
-       || !wideProduct({extents[0], extents[1], extents[2], extents[3], 2}))
+       || !wideProduct({extents[0], extents[1], extents[2], extents[3], elementBytes}))
     {
         return false;
     }

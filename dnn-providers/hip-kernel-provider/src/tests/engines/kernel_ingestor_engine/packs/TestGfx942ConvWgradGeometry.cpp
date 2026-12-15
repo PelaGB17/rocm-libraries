@@ -464,8 +464,10 @@ TEST(TestGfx942ConvWgradGeometry, FoldedPipelinesFoldThroughTheWorkspaceAndAtomi
             ASSERT_EQ(plan->steps.size(), 1U);
             EXPECT_EQ(plan->steps[0].abi, wgrad::Abi::IMPLICIT);
             EXPECT_EQ(plan->steps[0].values.size(), wgrad::IMPLICIT_KERNARG_NAMES.size());
-            // The split slices atomic-add into dW; ks_count is the last kernarg.
-            EXPECT_EQ(plan->zeroDw, plan->splitK > 1);
+            // A binary built split adds into dW through its packed-atomic epilogue at every
+            // launched degree, 1 included: dW is cleared by the baked split_k, not the
+            // resolved one. ks_count is the last kernarg.
+            EXPECT_EQ(plan->zeroDw, c.instance.implicit->splitK > 1) << c.family;
             EXPECT_EQ(plan->steps[0].values.back(), plan->splitK);
             continue;
         }
@@ -614,6 +616,18 @@ TEST(TestGfx942ConvWgradGeometry, TheSplitKDegreeIsALaunchValueNotTheBakedPlaceh
         EXPECT_EQ(d->splitK, 1);
         EXPECT_TRUE(d->zeroDw);
     }
+    // Resolved degree 1: a grid that already fills the device (8 x 72 = 576 tiles, CK
+    // formula floor(608 / 576) = 1) launches the split-built binary unsplit, and its dW is
+    // still cleared -- the packed-atomic epilogue adds at degree 1 too.
+    const Problem wide{1, 1024, 1024, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 1, FP16};
+    const auto one = wgrad::instancePlan(wide, implicitInstance(atomic));
+    ASSERT_TRUE(one);
+    EXPECT_EQ(one->splitK, 1);
+    EXPECT_EQ(one->steps[0].grid[2], 1);
+    EXPECT_TRUE(one->zeroDw);
+    const auto oneUnsplit = wgrad::instancePlan(wide, implicitInstance(unsplit));
+    ASSERT_TRUE(oneUnsplit);
+    EXPECT_FALSE(oneUnsplit->zeroDw);
     // A one-stage binary built split still needs an even store vector: vector_size_c 1
     // refuses, the unsplit-built twin serves.
     atomic.vectorC = 1;
@@ -649,7 +663,7 @@ TEST(TestGfx942ConvWgradGeometry, TwoStagePlansZeroTheScratchAndFoldItIntoDw)
         const auto ws = plan->workspace(wgrad::Buffer::WS);
         ASSERT_TRUE(ws);
         EXPECT_EQ(ws->offset, 0);
-        EXPECT_EQ(ws->bytes, 8 * 64 * wgN * 4);
+        EXPECT_EQ(ws->bytes, int64_t{8} * 64 * wgN * 4);
         ASSERT_EQ(plan->steps.size(), 2U);
         const auto& stage1 = plan->steps[0];
         EXPECT_EQ(stage1.abi, wgrad::Abi::IMPLICIT_TWO_STAGE);
@@ -907,16 +921,27 @@ TEST(TestGfx942ConvWgradGeometry, TiledQGroupsDoubleTheBlockAndHalveTheSegmentSp
     };
     for(const auto& [p, qGroups, pingpong, grid, block] :
         std::vector<std::tuple<wgrad::DirectProblem, int64_t, int64_t, int64_t, int64_t>>{
-            {small, 0, 0, 2, 256},
-            {small, 1, 0, 2, 256},
-            {small, 2, 0, 1, 512},
-            {small, 2, 1, 1, 512},
-            {big, 1, 0, 256, 256},
-            {big, 2, 1, 256, 512}})
+            {small, 0, 0, 2, 256}, {small, 1, 0, 2, 256}, {big, 1, 0, 256, 256}})
     {
         const auto l = launch(p, qGroups, pingpong);
         ASSERT_TRUE(l) << qGroups << " " << pingpong;
         EXPECT_EQ(l->grid, (std::array<int64_t, 3>{grid, 1, 1})) << qGroups << " " << pingpong;
+        EXPECT_EQ(l->block, block) << qGroups << " " << pingpong;
+    }
+    // With these knobs a second group needs past 100 KiB of LDS (the validators' 160 KiB
+    // admits it): more than gfx942's 64 KiB, so it is refused there.
+    EXPECT_FALSE(launch(small, 2, 0));
+    EXPECT_FALSE(launch(big, 2, 1));
+    // One 16-row tile per wave and a single prefetch fit both groups in gfx942's LDS:
+    // the block doubles, the segment-bound grid stays (the channel tiles bound it).
+    knobs.waveK16 = knobs.waveC16 = 1;
+    knobs.prefetch = 1;
+    for(const auto& [qGroups, pingpong, block] :
+        std::vector<std::tuple<int64_t, int64_t, int64_t>>{{1, 0, 256}, {2, 0, 512}, {2, 1, 512}})
+    {
+        const auto l = launch(big, qGroups, pingpong);
+        ASSERT_TRUE(l) << qGroups << " " << pingpong;
+        EXPECT_EQ(l->grid, (std::array<int64_t, 3>{256, 1, 1})) << qGroups << " " << pingpong;
         EXPECT_EQ(l->block, block) << qGroups << " " << pingpong;
     }
     // q_groups is 1 or 2, and pingpong needs the second group.
@@ -965,7 +990,7 @@ TEST(TestGfx942ConvWgradGeometry, ParsesEachFamilyFromItsMetadata)
 
 TEST(TestGfx942ConvWgradGeometry, RefusesMalformedOrOutOfContractMetadata)
 {
-    const auto refuses = [](Metadata m, const std::string& field, auto value) {
+    const auto refuses = [](Metadata m, const std::string& field, const auto& value) {
         m.fields[field] = value;
         EXPECT_FALSE(wgrad::parseAotInstance(m)) << field;
     };
@@ -1287,7 +1312,7 @@ std::optional<std::string> prepareRefusal(const IKernelDispatchHandler<Handle>& 
     }
     catch(const std::exception& error)
     {
-        const std::string message = error.what();
+        std::string message = error.what();
         if(message.find("convolution contract") != std::string::npos
            || message.find("helper") != std::string::npos)
         {
@@ -1317,7 +1342,7 @@ TEST(TestGfx942ConvWgradNative, GraphMatcherBindsTheWrwTensorsAndRefusesOtherNod
 
 TEST(TestGfx942ConvWgradNative, WorkspaceBytesAndPrepareRefuseInLockstep)
 {
-    auto oneStage = implicitMetadata();
+    const auto oneStage = implicitMetadata();
     std::vector<KernelDefinition> kernels{kernelOf(oneStage, 1, 70),
                                           kernelOf(twoStageMetadata(), 2, 70),
                                           kernelOf(dwMetadata(), 3, 70),
@@ -1355,7 +1380,7 @@ TEST(TestGfx942ConvWgradNative, WorkspaceBytesAndPrepareRefuseInLockstep)
     const std::vector<Case> cases{
         {"one-stage implicit", dense3x3, false, 0, true, 0},
         // groups * ws_replicas * kpg * Y * X * cpg f32.
-        {"two-stage implicit", dense3x3, false, 1, true, 8 * 64 * 576 * 4},
+        {"two-stage implicit", dense3x3, false, 1, true, size_t{8} * 64 * 576 * 4},
         {"two-stage without its Stage 2", dense3x3, false, 6, false, 0},
         {"the Stage 2 itself", dense3x3, false, 5, false, 0},
         {"two-stage on an fp32 dW", dense3x3, true, 1, false, 0},
@@ -1408,6 +1433,31 @@ TEST(TestGfx942ConvWgradNative, WorkspaceBytesAndPrepareRefuseInLockstep)
                  hipdnn_plugin_sdk::HipdnnPluginException);
 }
 
+TEST(TestGfx942ConvWgradNative, AHelperLoadedAgainUnderAnotherIdStillServes)
+{
+    // An engine whose shared state is built again (e.g. from a rebuilt catalog whose fold
+    // has another kernel id) files its helpers afresh: the entries of the released state
+    // stop counting instead of leaving the key ambiguous.
+    const Problem depthwise{4, 64, 64, 56, 56, 3, 3, 1, 1, 1, 1, 1, 1, 64, FP16};
+    const auto fixture = wgradFixture(depthwise, true);
+    const auto bound = matchesGraph(GFX942_CONV_WGRAD_AOT, fixture.context());
+    ASSERT_TRUE(bound);
+    {
+        std::vector<KernelDefinition> first{kernelOf(dwMetadata(), 1, 76),
+                                            kernelOf(foldMetadata(9), 2, 76)};
+        prepareAll(first);
+        EXPECT_TRUE(matchesKernel(GFX942_CONV_WGRAD_AOT, fixture.context(), first[0], *bound));
+    }
+    std::vector<KernelDefinition> second{kernelOf(dwMetadata(), 1, 76),
+                                         kernelOf(foldMetadata(9), 3, 76)};
+    prepareAll(second);
+    EXPECT_TRUE(matchesKernel(GFX942_CONV_WGRAD_AOT, fixture.context(), second[0], *bound));
+    // Two live folds under one key are still ambiguous, and serve nothing.
+    std::vector<KernelDefinition> another{kernelOf(foldMetadata(9), 4, 76)};
+    prepareAll(another);
+    EXPECT_FALSE(matchesKernel(GFX942_CONV_WGRAD_AOT, fixture.context(), second[0], *bound));
+}
+
 /// The shipped catalog as the engine loads it: one dispatch, every kernel in the pack
 /// make_conv_wgrad_aot_config.shard_name(spec, "family") puts it in -- implicit GEMM in
 /// {dtype}_implicit, each direct pipeline and each helper variant in {dtype}_{variant} --
@@ -1429,10 +1479,10 @@ TEST(TestGfx942ConvWgradNative, TheShippedPacksServeEveryPlannedInstance)
     {
         for(const auto& entry : catalog::catalog(dtype))
         {
-            const auto shard = std::string(dtype) + "_"
-                               + (entry.integer("kernel_family") == 0
-                                      ? std::string("implicit")
-                                      : entry.text("direct_variant"));
+            const auto shard
+                = std::string(dtype) + "_"
+                  + (entry.integer("kernel_family") == 0 ? std::string("implicit")
+                                                         : entry.text("direct_variant"));
             const auto pack = packs.emplace(shard, packs.size()).first->second;
             KernelDefinition kernel;
             kernel.kernelId = idOf16(next++, ENGINE + 1);
@@ -1469,8 +1519,7 @@ TEST(TestGfx942ConvWgradNative, TheShippedPacksServeEveryPlannedInstance)
         if(!bound)
         {
             // A problem outside the graph contract (a nonpositive dY, say) serves nothing.
-            EXPECT_EQ(std::string(row.served).find('1'), std::string::npos)
-                << describe(problem);
+            EXPECT_EQ(std::string(row.served).find('1'), std::string::npos) << describe(problem);
             continue;
         }
         const auto& entries = catalog::catalog(row.dtype);

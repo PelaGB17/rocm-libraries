@@ -47,11 +47,17 @@ using conv_dgrad_aot::I32_MAX;
 using conv_dgrad_aot::MAX_BLOCK_THREADS;
 using conv_dgrad_aot::MAX_GRID_DIM;
 
-/// gfx942 runs wave64 only.
-constexpr int64_t WAVE_SIZE = 64;
+/// The packaged engine's architecture (ArchTarget("gfx942")): wave64 only, and the LDS one
+/// workgroup can allocate (lds_capacity_bytes in rocke/core/arch/data/arch_specs.json).
+inline constexpr conv_dgrad_aot::Target GFX942{"gfx942", 64, 65536};
+constexpr int64_t WAVE_SIZE = GFX942.waveSize;
 
-/// The 160 KiB LDS budget every direct wgrad validator states.
-constexpr int64_t DIRECT_LDS_BUDGET_BYTES = 160 * 1024;
+/// The 160 KiB LDS budget every direct wgrad validator states, arch-independently.
+constexpr int64_t DIRECT_LDS_VALIDATOR_BUDGET_BYTES = int64_t{160} * 1024;
+/// What a direct wgrad instance may use on gfx942: the validators' budget, bounded by the
+/// device's LDS, so an instance past gfx942's LDS is never admitted.
+constexpr int64_t DIRECT_LDS_BUDGET_BYTES
+    = std::min(DIRECT_LDS_VALIDATOR_BUDGET_BYTES, GFX942.ldsCapacityBytes);
 
 /// a * b for nonnegative operands, saturating at INT64_MAX: knob products only ever meet
 /// small upper bounds, which a saturated value still exceeds.
@@ -256,7 +262,6 @@ inline int64_t ckFormulaSplitK(int64_t wgM,
     return std::max<int64_t>(1, std::min(splitK, cap));
 }
 
-
 // ---------------------------------------------------------------------------------------
 // Instances
 // ---------------------------------------------------------------------------------------
@@ -388,19 +393,7 @@ inline int64_t effectiveWsReplicas(const ImplicitInstance& instance)
 }
 
 /// What a direct binary compiles in. 0 cpg / kpg: a runtime channel count.
-struct DirectCapabilities
-{
-    int64_t filterH;
-    int64_t filterW;
-    int64_t strideH;
-    int64_t strideW;
-    int64_t padH;
-    int64_t padW;
-    int64_t dilationH;
-    int64_t dilationW;
-    int64_t cpg;
-    int64_t kpg;
-};
+using conv_aot::DirectCapabilities;
 
 /// The knobs of a direct or helper instance as the descriptor states them: 0 where the
 /// identity omitted one, which rocKE then gives its spec default (knobOr below).
@@ -667,10 +660,15 @@ std::optional<AotInstance> parseAotInstance(const Metadata& metadata)
     const bool helper = *family == KernelFamily::HELPER;
     // The Stage 2 fold records its slab count in ws_replicas; every other direct or
     // helper instance holds the placeholder 0 there.
-    const auto wsReplicas
-        = *variant == DirectVariant::WS_REDUCE
-              ? intIn("ws_replicas", 1, I32_MAX)
-              : (isZero("ws_replicas") ? std::optional<int64_t>(0) : std::nullopt);
+    std::optional<int64_t> wsReplicas;
+    if(*variant == DirectVariant::WS_REDUCE)
+    {
+        wsReplicas = intIn("ws_replicas", 1, I32_MAX);
+    }
+    else if(isZero("ws_replicas"))
+    {
+        wsReplicas = 0;
+    }
     if(*variant == DirectVariant::NONE || helper != isHelperVariant(*variant)
        || !equalsString("pipeline", "direct") || !equalsString("epilogue", "direct")
        || !equalsString("lds_layout", "default")
@@ -891,17 +889,7 @@ inline std::vector<int64_t> serializePlan(const Plan& plan)
 /// little-endian bytes.
 inline uint64_t planDigest(const Plan& plan)
 {
-    uint64_t hash = 0xCBF29CE484222325ULL;
-    for(const auto value : serializePlan(plan))
-    {
-        const auto bits = static_cast<uint64_t>(value);
-        for(int byte = 0; byte < 8; ++byte)
-        {
-            hash ^= (bits >> (8 * byte)) & 0xFFU;
-            hash *= 0x100000001B3ULL;
-        }
-    }
-    return hash;
+    return conv_aot::fnv1a64(serializePlan(plan));
 }
 
 /// _grid_reason: a grid of @p block-thread workgroups launches when every axis is
@@ -997,7 +985,7 @@ constexpr int64_t WS_REDUCE_TILE_N = 64;
 constexpr int64_t CAST_WS_REPLICAS = 1;
 
 /// _WORKSPACE_ALIGN: workspace regions after the first start at a multiple of this.
-constexpr int64_t WORKSPACE_ALIGN = 256;
+constexpr int64_t WORKSPACE_ALIGN = conv_aot::WORKSPACE_ALIGNMENT;
 
 /// The values for IMPLICIT_KERNARG_NAMES: ConvArgs.to_launch_values for a wgrad
 /// ConvProblem at @p splitK. GEMM M = kpg, N = Y * X * cpg, K = N * Ho * Wo; strides are
@@ -1094,7 +1082,7 @@ inline std::vector<int32_t> directWgradValues(const Problem& p, const Geometry& 
                                          p.hi * p.wi * p.c,
                                          p.wi * p.c,
                                          p.c};
-    return std::vector<int32_t>(values.begin(), values.end());
+    return {values.begin(), values.end()};
 }
 
 // ---- implicit GEMM -------------------------------------------------------------------
@@ -1667,7 +1655,7 @@ inline int64_t foldTaps(DirectVariant variant, int64_t kh, int64_t kw, int64_t c
 
 /// DwWgradFoldSpec.launch_geometry: ceil(channels * taps / 64) blocks of 16 waves.
 constexpr int64_t FOLD_COLUMNS = 64;
-constexpr int64_t FOLD_THREADS = 16 * 64;
+constexpr int64_t FOLD_THREADS = int64_t{16} * 64;
 
 /// _direct_plan: one stride and one padding, rocKE's capability match, the variant's
 /// validator and launch geometry on the real problem, then
@@ -1762,12 +1750,13 @@ inline std::optional<Plan> directPlan(const Problem& problem, const DirectInstan
     {
         // The pass atomic-adds into a zeroed fp32 dW: the graph's own, or the WS region
         // the cast then writes the 16-bit dW from.
-        plan.steps.push_back(Step{PlanKernel::SELF,
-                                  Abi::DIRECT_WGRAD,
-                                  launch->grid,
-                                  launch->block,
-                                  {Buffer::DY, Buffer::X, problem.dwFloat ? Buffer::DW : Buffer::WS},
-                                  directWgradValues(problem, g)});
+        plan.steps.push_back(
+            Step{PlanKernel::SELF,
+                 Abi::DIRECT_WGRAD,
+                 launch->grid,
+                 launch->block,
+                 {Buffer::DY, Buffer::X, problem.dwFloat ? Buffer::DW : Buffer::WS},
+                 directWgradValues(problem, g)});
         if(problem.dwFloat)
         {
             plan.zeroDw = true;
@@ -1854,10 +1843,10 @@ inline std::optional<Plan> instancePlan(const Problem& problem, const AotInstanc
 /// each serves only the narrow regime it was built to win) in [3, 3.5], the generic
 /// atomic ones (direct_wgrad, _tiled) in [2, 2.5); implicit GEMM in [0, 1.01) by the
 /// fraction of the launched tile area that is real dW times how well the grid (split-K
-/// slices included) fills a device of 256 compute units, with wider vectors breaking ties.
+/// slices included) fills gfx942's NUM_CUS compute units, with wider vectors breaking ties.
 inline double planScore(const AotInstance& instance, const Plan& plan)
 {
-    constexpr double CU_COUNT = 256.0;
+    constexpr auto CU_COUNT = static_cast<double>(NUM_CUS);
     const auto& compute = plan.steps.front();
     const auto blocks = static_cast<double>(compute.grid[0]) * static_cast<double>(compute.grid[1])
                         * static_cast<double>(compute.grid[2]);

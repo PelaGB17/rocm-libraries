@@ -38,6 +38,8 @@
 #include "core/Handle.hpp"
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvAotGraphPredicates.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvAotNativeCommon.hpp"
 #include "engines/kernel_ingestor_engine/packs/Gfx942ConvWgradGeometry.hpp"
 
 /// @file Gfx942ConvWgradNative.cpp
@@ -103,60 +105,11 @@ struct MatchedProblem
     }
 };
 
-const data_objects::TensorAttributes* findTensor(const MatchContext& context, int64_t uid)
-{
-    const auto& tensors = context.graph.getTensorMap();
-    const auto it = tensors.find(uid);
-    return it == tensors.end() ? nullptr : it->second;
-}
-
-bool isDeviceTensor(const data_objects::TensorAttributes* tensor)
-{
-    return tensor != nullptr && !tensor->virtual_()
-           && !hipdnn_flatbuffers_sdk::utilities::isPassByValueTensor(tensor)
-           && !tensor->ragged_offset_tensor_uid().has_value() && tensor->alignment() >= 16
-           && tensor->alignment() % 16 == 0;
-}
-
-bool isHalfType(data_objects::DataType dtype)
-{
-    return dtype == data_objects::DataType::HALF || dtype == data_objects::DataType::BFLOAT16;
-}
-
-/// hipDNN [N, C, H, W] dims stored NHWC: X [N, C, Hi, Wi] as NHWC, dY [N, K, Ho, Wo] as
-/// NHWK, dW [K, C/G, Y, X] as KYXC.
-bool hasPackedNhwcStrides(const data_objects::TensorAttributes* tensor)
-{
-    if(tensor == nullptr || tensor->dims() == nullptr || tensor->strides() == nullptr
-       || tensor->dims()->size() != 4 || tensor->strides()->size() != 4)
-    {
-        return false;
-    }
-    const auto* dims = tensor->dims();
-    const std::array<int64_t, 4> extents{dims->Get(0), dims->Get(1), dims->Get(2), dims->Get(3)};
-    if(std::any_of(extents.begin(), extents.end(), [](int64_t e) { return e <= 0; })
-       || !wgrad::wideProduct({extents[0], extents[1], extents[2], extents[3], 4}))
-    {
-        return false;
-    }
-    // The byte-size guard above bounds every multiplication here.
-    const std::array<int64_t, 4> expected{
-        extents[1] * extents[2] * extents[3], 1, extents[1] * extents[3], extents[1]};
-    for(flatbuffers::uoffset_t axis = 0; axis < 4; ++axis)
-    {
-        // A unit-extent axis never contributes to an address, whatever its stride.
-        if(extents[axis] != 1 && tensor->strides()->Get(axis) != expected[axis])
-        {
-            return false;
-        }
-    }
-    return true;
-}
-
-bool hasSpatialRankTwo(const flatbuffers::Vector<int64_t>* values)
-{
-    return values != nullptr && values->size() == 2;
-}
+using conv_aot::findTensor;
+using conv_aot::hasPackedNhwcStrides;
+using conv_aot::hasSpatialRankTwo;
+using conv_aot::isAddressableTensor;
+using conv_aot::isHalfType;
 
 /// The graph contract: one ConvolutionWrwAttributes node on gfx942 (wave64) with FLOAT
 /// accumulation, cross-correlation, 2-D symmetric padding, three distinct device tensors
@@ -200,10 +153,16 @@ std::optional<MatchedProblem> matchProblem(const MatchContext& context)
     const auto* dy = findTensor(context, binding.dy);
     const auto* dw = findTensor(context, binding.dw);
     if(binding.x == binding.dy || binding.x == binding.dw || binding.dy == binding.dw
-       || !isDeviceTensor(x) || !isDeviceTensor(dy) || !isDeviceTensor(dw)
-       || !hasPackedNhwcStrides(x) || !hasPackedNhwcStrides(dy) || !hasPackedNhwcStrides(dw)
+       || !isAddressableTensor(x) || !isAddressableTensor(dy) || !isAddressableTensor(dw)
        || !isHalfType(x->data_type()) || dy->data_type() != x->data_type()
        || (dw->data_type() != x->data_type() && dw->data_type() != data_objects::DataType::FLOAT))
+    {
+        return std::nullopt;
+    }
+    // X and dY are 16-bit; dW is 16-bit or fp32.
+    const int64_t dwElementBytes = dw->data_type() == data_objects::DataType::FLOAT ? 4 : 2;
+    if(!hasPackedNhwcStrides(x) || !hasPackedNhwcStrides(dy)
+       || !hasPackedNhwcStrides(dw, dwElementBytes))
     {
         return std::nullopt;
     }
@@ -331,25 +290,7 @@ std::optional<BoundTokens> graphMatches(const MatchContext& context)
                        {std::string(PROBLEM_TOKEN), problemTokenValues(*matched)}};
 }
 
-/// A kernel's metadata as parseAotInstance reads it.
-struct KernelMetadata
-{
-    const KernelDefinition& kernel;
-
-    std::optional<int64_t> intField(std::string_view field) const
-    {
-        const auto it = kernel.metadata.find(std::string(field));
-        const auto* value
-            = it == kernel.metadata.end() ? nullptr : std::get_if<int64_t>(&it->second);
-        return value == nullptr ? std::nullopt : std::optional<int64_t>(*value);
-    }
-
-    const std::string* stringField(std::string_view field) const
-    {
-        const auto it = kernel.metadata.find(std::string(field));
-        return it == kernel.metadata.end() ? nullptr : std::get_if<std::string>(&it->second);
-    }
-};
+using conv_aot::KernelMetadata;
 
 /// The instance @p kernel describes, when it is a kpack kernel whose metadata is a
 /// complete instance of one family (wgrad::parseAotInstance).
@@ -377,76 +318,19 @@ struct HelperKey
 
     bool operator<(const HelperKey& other) const
     {
-        return std::tie(archive, dispatchId, dtype, variant, parameter)
-               < std::tie(
+        return std::tie(archive, dispatchId, dtype, variant, parameter) < std::tie(
                    other.archive, other.dispatchId, other.dtype, other.variant, other.parameter);
     }
 };
 
-/// The archive @p kernel's code object is read from, as buildIngestorKernelCode resolves
-/// it; empty for a definition built outside a descriptor tree.
-std::string archiveOf(const KernelDefinition& kernel)
+using conv_aot::archiveOf;
+
+/// Every helper the engine has loaded (the folds, the Stage 2 folds), filed by HelperKey
+/// (conv_aot::HelperRegistry): the folded and two-stage pipelines' matcher and dispatch
+/// look theirs up here.
+conv_aot::HelperRegistry<HelperKey>& helperRegistry()
 {
-    if(kernel.source.library.empty())
-    {
-        return {};
-    }
-    std::error_code ignored;
-    const auto origin = std::filesystem::weakly_canonical(kernel.originDirectory, ignored);
-    return std::filesystem::weakly_canonical(origin / kernel.source.library, ignored)
-        .generic_string();
-}
-
-/// Every fold helper the engine has loaded, filed by HelperKey. The kernel prepare hook
-/// files each one when the engine's shared state is built, which precedes any match and
-/// any dispatch; the folded pipelines' matcher and dispatch look their fold up here, since
-/// no native hook sees the catalog. A key holding two different kernels is ambiguous and
-/// serves nothing.
-class HelperRegistry
-{
-public:
-    void add(HelperKey key, const KernelDefinition& kernel)
-    {
-        const std::lock_guard<std::mutex> lock(_mutex);
-        auto& entries = _helpers[std::move(key)];
-        for(auto& entry : entries)
-        {
-            if(entry.kernelId == kernel.kernelId)
-            {
-                entry = stripped(kernel);
-                return;
-            }
-        }
-        entries.push_back(stripped(kernel));
-    }
-
-    std::optional<KernelDefinition> find(const HelperKey& key) const
-    {
-        const std::lock_guard<std::mutex> lock(_mutex);
-        const auto it = _helpers.find(key);
-        if(it == _helpers.end() || it->second.size() != 1)
-        {
-            return std::nullopt;
-        }
-        return it->second.front();
-    }
-
-private:
-    static KernelDefinition stripped(const KernelDefinition& kernel)
-    {
-        auto copy = kernel;
-        copy.prepared = nullptr;
-        copy.preparedBy = nullptr;
-        return copy;
-    }
-
-    mutable std::mutex _mutex;
-    std::map<HelperKey, std::vector<KernelDefinition>> _helpers;
-};
-
-HelperRegistry& helperRegistry()
-{
-    static HelperRegistry s_registry;
+    static conv_aot::HelperRegistry<HelperKey> s_registry;
     return s_registry;
 }
 
@@ -471,13 +355,13 @@ std::optional<KernelDefinition> findHelper(const KernelDefinition& kernel,
     }
     if(helper == wgrad::PlanKernel::WS_REDUCE && (instance.implicit || instance.direct))
     {
-        return helperRegistry().find(
-            HelperKey{archiveOf(kernel),
-                      kernel.dispatchId,
-                      instance.dtype,
-                      wgrad::DirectVariant::WS_REDUCE,
-                      instance.implicit ? wgrad::effectiveWsReplicas(*instance.implicit)
-                                        : wgrad::CAST_WS_REPLICAS});
+        return helperRegistry().find(HelperKey{archiveOf(kernel),
+                                               kernel.dispatchId,
+                                               instance.dtype,
+                                               wgrad::DirectVariant::WS_REDUCE,
+                                               instance.implicit
+                                                   ? wgrad::effectiveWsReplicas(*instance.implicit)
+                                                   : wgrad::CAST_WS_REPLICAS});
     }
     return std::nullopt;
 }
@@ -515,7 +399,8 @@ std::shared_ptr<const void> aotPrepare(const KernelDefinition& kernel)
                                            variant == wgrad::DirectVariant::WS_REDUCE
                                                ? instance->direct->wsReplicas
                                                : instance->direct->knobs.taps},
-                                 kernel);
+                                 kernel,
+                                 prepared);
         }
         return prepared;
     }
@@ -607,33 +492,8 @@ void requireBindings(const BoundTokens& bound, const Binding& binding)
     }
 }
 
-/// One argument of a kernel signature: its recorded name and whether it is a pointer.
-struct ArgumentSpec
-{
-    std::string_view name;
-    bool pointer;
-};
-
-/// The ABI buildIngestorKernelCode verifies the loaded symbol against, laid out as the
-/// kernarg segment is: each argument at the next offset aligned to its own size. NAMES ARE
-/// LOAD-BEARING: every problem argument is a by_value i32, so kind and size alone cannot
-/// tell p_Hi from p_Wi, and requireSignatureMatch compares the names hkp_pack recorded.
-std::vector<KernelArgument> kernelSignature(const std::vector<ArgumentSpec>& arguments)
-{
-    std::vector<KernelArgument> signature;
-    uint32_t offset = 0;
-    for(const auto& argument : arguments)
-    {
-        const uint32_t size = argument.pointer ? sizeof(void*) : sizeof(int32_t);
-        offset = (offset + size - 1) / size * size;
-        signature.push_back({argument.pointer ? "global_buffer" : "by_value",
-                             size,
-                             offset,
-                             std::string(argument.name)});
-        offset += size;
-    }
-    return signature;
-}
+using conv_aot::ArgumentSpec;
+using conv_aot::kernelSignature;
 
 /// The @p pointers, then their byte sizes @p sizes and the @p names as i32.
 template <size_t Pointers, size_t Count>
@@ -642,6 +502,7 @@ std::vector<ArgumentSpec> arguments(const std::array<std::string_view, Pointers>
                                     const std::array<std::string_view, Count>& names)
 {
     std::vector<ArgumentSpec> out;
+    out.reserve(2 * Pointers + Count);
     for(const auto name : pointers)
     {
         out.push_back({name, true});
@@ -966,26 +827,35 @@ public:
                 sizes[i] = static_cast<int32_t>(size);
             }
             std::vector<void*> params;
+            params.reserve(step.values.size() + 7);
             void* wsPointer = nullptr;
             if(step.abi == wgrad::Abi::FOLD)
             {
-                params = {&pointers[0], &pointers[2], &sizes[0], &sizes[2]};
+                params = {static_cast<void*>(pointers.data()),
+                          static_cast<void*>(pointers.data() + 2),
+                          static_cast<void*>(sizes.data()),
+                          static_cast<void*>(sizes.data() + 2)};
             }
             else if(step.abi == wgrad::Abi::WS_REDUCE)
             {
-                params = {&pointers[0], &pointers[2]};
+                params = {static_cast<void*>(pointers.data()),
+                          static_cast<void*>(pointers.data() + 2)};
             }
             else
             {
-                params
-                    = {&pointers[0], &pointers[1], &pointers[2], &sizes[0], &sizes[1], &sizes[2]};
+                params = {static_cast<void*>(pointers.data()),
+                          static_cast<void*>(pointers.data() + 1),
+                          static_cast<void*>(pointers.data() + 2),
+                          static_cast<void*>(sizes.data()),
+                          static_cast<void*>(sizes.data() + 1),
+                          static_cast<void*>(sizes.data() + 2)};
             }
             for(size_t i = 0; i < step.values.size(); ++i)
             {
                 if(step.abi == wgrad::Abi::IMPLICIT_TWO_STAGE && i == wgrad::TWO_STAGE_WS_POSITION)
                 {
                     wsPointer = region(wgrad::Buffer::WS).first;
-                    params.push_back(&wsPointer);
+                    params.push_back(static_cast<void*>(&wsPointer));
                 }
                 params.push_back(const_cast<int32_t*>(&step.values[i]));
             }

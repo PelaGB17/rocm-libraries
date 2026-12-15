@@ -42,6 +42,7 @@
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/descriptors/rocKE/gfx950_conv_dgrad_aot/ConvDgradTableUploadContract.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotGraphPredicates.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvAotNativeCommon.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvDgradAotGeometry.hpp"
 
 /// @file ConvDgradAotNative.cpp
@@ -130,13 +131,7 @@ struct MatchedProblem
     data_objects::DataType dtype;
 };
 
-const data_objects::TensorAttributes* findTensor(const MatchContext& context, int64_t uid)
-{
-    const auto& tensors = context.graph.getTensorMap();
-    const auto it = tensors.find(uid);
-    return it == tensors.end() ? nullptr : it->second;
-}
-
+using conv_aot::findTensor;
 using conv_aot::hasPackedNhwcStrides;
 using conv_aot::hasSpatialRankTwo;
 using conv_aot::isDeviceTensor;
@@ -290,25 +285,7 @@ std::optional<BoundTokens> graphMatches(const MatchContext& context)
                        {std::string(E.problemToken), problemTokenValues(*matched)}};
 }
 
-/// A kernel's metadata as parseAotInstance reads it.
-struct KernelMetadata
-{
-    const KernelDefinition& kernel;
-
-    std::optional<int64_t> intField(std::string_view field) const
-    {
-        const auto it = kernel.metadata.find(std::string(field));
-        const auto* value
-            = it == kernel.metadata.end() ? nullptr : std::get_if<int64_t>(&it->second);
-        return value == nullptr ? std::nullopt : std::optional<int64_t>(*value);
-    }
-
-    const std::string* stringField(std::string_view field) const
-    {
-        const auto it = kernel.metadata.find(std::string(field));
-        return it == kernel.metadata.end() ? nullptr : std::get_if<std::string>(&it->second);
-    }
-};
+using conv_aot::KernelMetadata;
 
 /// The instance @p kernel describes, when it is a kpack kernel whose metadata is a
 /// complete instance of one family of @p target's engine (dgrad::parseAotInstance).
@@ -349,19 +326,7 @@ struct HelperKey
     }
 };
 
-/// The archive @p kernel's code object is read from, as buildIngestorKernelCode resolves
-/// it; empty for a definition built outside a descriptor tree.
-std::string archiveOf(const KernelDefinition& kernel)
-{
-    if(kernel.source.library.empty())
-    {
-        return {};
-    }
-    std::error_code ignored;
-    const auto origin = std::filesystem::weakly_canonical(kernel.originDirectory, ignored);
-    return std::filesystem::weakly_canonical(origin / kernel.source.library, ignored)
-        .generic_string();
-}
+using conv_aot::archiveOf;
 
 /// Where the table-upload kernel is looked up: the same archive and the same engine
 /// (its dispatch). It is no rocKE instance, so it has no pack, dtype or identity of its
@@ -378,52 +343,9 @@ struct TableUploadKey
 };
 
 /// Every helper kernel the engine has loaded, filed by its key (HelperKey,
-/// TableUploadKey). The kernel prepare hook files each one when the engine's shared state
-/// is built, which precedes any match and any dispatch; the MFMA matcher and the dispatch
-/// look their helpers up here, since no native hook sees the catalog. A key holding two
-/// different kernels is ambiguous and serves nothing.
-template <typename Key>
-class HelperRegistry
-{
-public:
-    void add(Key key, const KernelDefinition& kernel)
-    {
-        const std::lock_guard<std::mutex> lock(_mutex);
-        auto& entries = _helpers[std::move(key)];
-        for(auto& entry : entries)
-        {
-            if(entry.kernelId == kernel.kernelId)
-            {
-                entry = stripped(kernel);
-                return;
-            }
-        }
-        entries.push_back(stripped(kernel));
-    }
-
-    std::optional<KernelDefinition> find(const Key& key) const
-    {
-        const std::lock_guard<std::mutex> lock(_mutex);
-        const auto it = _helpers.find(key);
-        if(it == _helpers.end() || it->second.size() != 1)
-        {
-            return std::nullopt;
-        }
-        return it->second.front();
-    }
-
-private:
-    static KernelDefinition stripped(const KernelDefinition& kernel)
-    {
-        auto copy = kernel;
-        copy.prepared = nullptr;
-        copy.preparedBy = nullptr;
-        return copy;
-    }
-
-    mutable std::mutex _mutex;
-    std::map<Key, std::vector<KernelDefinition>> _helpers;
-};
+/// TableUploadKey; conv_aot::HelperRegistry): the MFMA matcher and the dispatch look
+/// their helpers up here.
+using conv_aot::HelperRegistry;
 
 HelperRegistry<HelperKey>& helperRegistry()
 {
@@ -543,11 +465,13 @@ std::shared_ptr<const void> aotPrepare(const KernelDefinition& kernel)
         if(instance && instance->direct && dgrad::isHelperVariant(instance->direct->variant)
            && (prepared->dtype == "fp16" || prepared->dtype == "bf16"))
         {
-            helperRegistry().add(helperKey(kernel, prepared->dtype, *instance->direct), kernel);
+            helperRegistry().add(
+                helperKey(kernel, prepared->dtype, *instance->direct), kernel, prepared);
         }
         else if(!instance && isTableUpload(kernel, E.target))
         {
-            tableUploadRegistry().add(TableUploadKey{archiveOf(kernel), kernel.dispatchId}, kernel);
+            tableUploadRegistry().add(
+                TableUploadKey{archiveOf(kernel), kernel.dispatchId}, kernel, prepared);
         }
         return prepared;
     }
@@ -651,34 +575,8 @@ void requireBindings(const Engine& engine, const BoundTokens& bound, const Bindi
     }
 }
 
-/// One argument of a kernel signature: its kind, size and recorded name.
-struct ArgumentSpec
-{
-    std::string_view name;
-    bool pointer;
-};
-
-/// The ABI buildIngestorKernelCode verifies the loaded symbol against, laid out as the
-/// kernarg segment is: each argument at the next offset aligned to its own size (so the
-/// implicit-GEMM sub_gemm_buf sits at 184 after a 4-byte pad). NAMES ARE LOAD-BEARING:
-/// every problem argument is a by_value i32, so kind and size alone cannot tell p_Hi from
-/// p_Wi, and requireSignatureMatch compares the names hkp_pack recorded.
-std::vector<KernelArgument> kernelSignature(const std::vector<ArgumentSpec>& arguments)
-{
-    std::vector<KernelArgument> signature;
-    uint32_t offset = 0;
-    for(const auto& argument : arguments)
-    {
-        const uint32_t size = argument.pointer ? sizeof(void*) : sizeof(int32_t);
-        offset = (offset + size - 1) / size * size;
-        signature.push_back({argument.pointer ? "global_buffer" : "by_value",
-                             size,
-                             offset,
-                             std::string(argument.name)});
-        offset += size;
-    }
-    return signature;
-}
+using conv_aot::ArgumentSpec;
+using conv_aot::kernelSignature;
 
 /// (A*, B*, D*, A_bytes, B_bytes, D_bytes) under @p leading's names, then @p names as i32.
 template <size_t Count>

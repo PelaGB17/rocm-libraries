@@ -10,6 +10,7 @@
 #include <limits>
 #include <optional>
 #include <string_view>
+#include <vector>
 
 /// @file ConvAotGeometryCommon.hpp
 /// What the conv AOT engines (gfx950 and gfx1250) share, whatever their direction: launch geometry,
@@ -84,6 +85,43 @@ inline std::optional<int64_t> wideProduct(std::initializer_list<int64_t> factors
     }
     return product;
 }
+
+/// The adapters' Plan.digest: FNV-1a 64 over a serialized plan, each value as 8
+/// little-endian bytes.
+inline uint64_t fnv1a64(const std::vector<int64_t>& values)
+{
+    uint64_t hash = 0xCBF29CE484222325ULL;
+    for(const auto value : values)
+    {
+        const auto bits = static_cast<uint64_t>(value);
+        for(int byte = 0; byte < 8; ++byte)
+        {
+            hash ^= (bits >> (8 * byte)) & 0xFFU;
+            hash *= 0x100000001B3ULL;
+        }
+    }
+    return hash;
+}
+
+/// A plan's workspace regions after the first start at a multiple of this
+/// (convolution_backward_data's MFMA ws_coa, convolution_backward_filter's
+/// _WORKSPACE_ALIGN).
+constexpr int64_t WORKSPACE_ALIGNMENT = 256;
+
+/// What a direct or helper binary compiles in. 0 cpg / kpg: runtime channel counts.
+struct DirectCapabilities
+{
+    int64_t filterH;
+    int64_t filterW;
+    int64_t strideH;
+    int64_t strideW;
+    int64_t padH;
+    int64_t padW;
+    int64_t dilationH;
+    int64_t dilationW;
+    int64_t cpg;
+    int64_t kpg;
+};
 
 /// The compiled pointer arguments are noalias. Check complete storage ranges, including
 /// partially overlapping views, before passing them to the kernel.
