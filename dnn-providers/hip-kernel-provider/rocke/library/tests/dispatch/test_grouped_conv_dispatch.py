@@ -181,18 +181,49 @@ _DGRAD_SHAPES = {
 _WGRAD_SHAPES = {
     "dense3x3": dict(N=2, C=64, K=64, Hi=28, Wi=28, Y=3, X=3, pad_h=1, pad_w=1),
     "dense_stride2": dict(
-        N=2, C=64, K=128, Hi=28, Wi=28, Y=3, X=3, pad_h=1, pad_w=1,
-        stride_h=2, stride_w=2,
+        N=2,
+        C=64,
+        K=128,
+        Hi=28,
+        Wi=28,
+        Y=3,
+        X=3,
+        pad_h=1,
+        pad_w=1,
+        stride_h=2,
+        stride_w=2,
     ),
-    "grouped_cpg4": dict(N=2, C=512, K=512, G=128, Hi=28, Wi=28, Y=3, X=3, pad_h=1, pad_w=1),
-    "depthwise3x3": dict(N=4, C=64, K=64, G=64, Hi=56, Wi=56, Y=3, X=3, pad_h=1, pad_w=1),
+    "grouped_cpg4": dict(
+        N=2, C=512, K=512, G=128, Hi=28, Wi=28, Y=3, X=3, pad_h=1, pad_w=1
+    ),
+    "depthwise3x3": dict(
+        N=4, C=64, K=64, G=64, Hi=56, Wi=56, Y=3, X=3, pad_h=1, pad_w=1
+    ),
     "gather_c24": dict(N=4, C=24, K=128, Hi=56, Wi=56, Y=3, X=3, pad_h=1, pad_w=1),
     "grouped_mfma_cpg4": dict(
-        N=4, C=16, K=16, G=4, Hi=56, Wi=56, Y=3, X=3, pad_h=1, pad_w=1,
+        N=4,
+        C=16,
+        K=16,
+        G=4,
+        Hi=56,
+        Wi=56,
+        Y=3,
+        X=3,
+        pad_h=1,
+        pad_w=1,
     ),
     # The cases_wgrad.txt stem the shipped direct_wgrad_dw_cols instances serve.
     "stem_n42_c3_11x11_bf16": dict(
-        N=42, C=3, K=3, G=3, Hi=480, Wi=640, Y=11, X=11, pad_h=5, pad_w=5,
+        N=42,
+        C=3,
+        K=3,
+        G=3,
+        Hi=480,
+        Wi=640,
+        Y=11,
+        X=11,
+        pad_h=5,
+        pad_w=5,
         dtype="bf16",
     ),
 }
@@ -331,9 +362,7 @@ def test_every_swept_family_builds_the_kernel_compile_all_builds(direction):
                 dks.direct_job_for_identity(ident), arch, ident.dtype_a
             )[0]
         else:
-            want = ks.kernel_for_job(ks.job_for_identity(ident), arch, ident.dtype_a)[
-                0
-            ]
+            want = ks.kernel_for_job(ks.job_for_identity(ident), arch, ident.dtype_a)[0]
         assert result.build().name == want.name, result.spec.name
 
 
@@ -382,8 +411,17 @@ def test_nothing_outside_the_lists_dispatches(kw, match):
 
 def test_gfx942_wgrad_dispatches_its_registered_list():
     req = gc.ConvGroupedRequest(
-        N=2, C=64, K=64, Hi=28, Wi=28, Y=3, X=3, pad_h=1, pad_w=1,
-        arch="gfx942", direction="wgrad",
+        N=2,
+        C=64,
+        K=64,
+        Hi=28,
+        Wi=28,
+        Y=3,
+        X=3,
+        pad_h=1,
+        pad_w=1,
+        arch="gfx942",
+        direction="wgrad",
     )
     picked = gc.dispatch_conv_grouped(req)
     assert picked.spec.identity.arch == "gfx942"
@@ -830,9 +868,11 @@ def _cache_side_plan(spec, req, ptrs, sizes):
         # after the conv pass; every other helper (the MFMA dgrad weight
         # transforms) before it.
         for identity, step in zip(
-            (ident, *helpers)
-            if gc._split_c(ident) > 1 or ident.algorithm in DIRECT_WGRAD_FOLDED
-            else (*helpers, ident),
+            (
+                (ident, *helpers)
+                if gc._split_c(ident) > 1 or ident.algorithm in DIRECT_WGRAD_FOLDED
+                else (*helpers, ident)
+            ),
             run_steps,
             strict=True,
         )
@@ -913,11 +953,13 @@ def test_launch_plan_matches_the_aot_run_path(arch, direction, shape):
         # whose reduction runs after it (first step).
         _ident = result.spec.identity
         own = plan.steps[
-            0
-            if gc._split_c(_ident) > 1
-            or _ident.direction == "direct_wgrad"
-            or _ident.needs_stage2
-            else -1
+            (
+                0
+                if gc._split_c(_ident) > 1
+                or _ident.direction == "direct_wgrad"
+                or _ident.needs_stage2
+                else -1
+            )
         ]
         assert own.identity == result.spec.identity, name
         assert (result.grid, result.block) == (own.grid, own.block), name
@@ -1469,7 +1511,19 @@ def test_two_stage_wgrad_serves_odd_and_even_dw_rows():
     atomic does): it is admitted for odd C/groups and even alike, and every
     plan clears its scratch -- not dW -- and folds it with the shared reduce."""
     for C in (33, 64):
-        req = _req(arch=_WGRAD_ARCH, direction="wgrad", N=32, C=C, K=64, Hi=20, Wi=20, Y=3, X=3, pad_h=1, pad_w=1)
+        req = _req(
+            arch=_WGRAD_ARCH,
+            direction="wgrad",
+            N=32,
+            C=C,
+            K=64,
+            Hi=20,
+            Wi=20,
+            Y=3,
+            X=3,
+            pad_h=1,
+            pad_w=1,
+        )
         results = _two_stage_results(req)
         assert results, f"C={C}: no two-stage instance admitted"
         for r in results:
@@ -1512,7 +1566,19 @@ def test_direct_wgrad_plans_write_the_requests_16_bit_dw():
 
 
 def test_one_stage_split_wgrad_zeroes_dw():
-    req = _req(arch=_WGRAD_ARCH, direction="wgrad", N=32, C=64, K=64, Hi=20, Wi=20, Y=3, X=3, pad_h=1, pad_w=1)
+    req = _req(
+        arch=_WGRAD_ARCH,
+        direction="wgrad",
+        N=32,
+        C=64,
+        K=64,
+        Hi=20,
+        Wi=20,
+        Y=3,
+        X=3,
+        pad_h=1,
+        pad_w=1,
+    )
     for r in gc.dispatch_conv_grouped_all(req):
         ident = r.spec.identity
         if ident.is_direct or ident.two_stage:
@@ -1536,8 +1602,17 @@ def test_one_stage_wgrad_baked_split_clears_dw_at_degree_1():
     ][:1]
     ident = dataclasses.replace(base, split_k=2)
     req = _req(
-        arch=_WGRAD_ARCH, direction="wgrad",
-        N=2, C=2048, K=2048, Hi=7, Wi=7, Y=3, X=3, pad_h=1, pad_w=1,
+        arch=_WGRAD_ARCH,
+        direction="wgrad",
+        N=2,
+        C=2048,
+        K=2048,
+        Hi=7,
+        Wi=7,
+        Y=3,
+        X=3,
+        pad_h=1,
+        pad_w=1,
         dtype=ident.dtype_a,
     )
     ok, why = gc._admits(ident, req)
@@ -1559,8 +1634,17 @@ def test_two_stage_wgrad_on_a_single_k_tile_follows_the_ck_formula():
     add zeros) instead of refusing as the gfx950 cost model does. Whatever it
     picks, the plan is two-stage at that degree: scratch zeroed, Stage 2 last."""
     req = _req(
-        arch=_WGRAD_ARCH, direction="wgrad",
-        N=1, C=64, K=64, Hi=2, Wi=2, Y=1, X=1, pad_h=0, pad_w=0,
+        arch=_WGRAD_ARCH,
+        direction="wgrad",
+        N=1,
+        C=64,
+        K=64,
+        Hi=2,
+        Wi=2,
+        Y=1,
+        X=1,
+        pad_h=0,
+        pad_w=0,
     )
     results = _two_stage_results(req)
     assert results
@@ -1577,7 +1661,20 @@ def test_two_stage_workspace_matches_the_kernel_scratch_size():
     )
     from kernels.common.conv_implicit_gemm_wgrad import WgradConvSpec
 
-    req = _req(arch=_WGRAD_ARCH, direction="wgrad", N=8, C=96, K=96, G=24, Hi=24, Wi=24, Y=3, X=3, pad_h=1, pad_w=1)
+    req = _req(
+        arch=_WGRAD_ARCH,
+        direction="wgrad",
+        N=8,
+        C=96,
+        K=96,
+        G=24,
+        Hi=24,
+        Wi=24,
+        Y=3,
+        X=3,
+        pad_h=1,
+        pad_w=1,
+    )
     results = _two_stage_results(req)
     assert results
     for r in results:
