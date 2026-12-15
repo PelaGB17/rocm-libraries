@@ -101,10 +101,56 @@ def test_pre_shuffled_operand_reads_by_panel(gp_gfx950, gfx950_iim, assembler, m
 
 def test_pre_shuffled_k_step_past_the_immediate(gp_gfx950, gfx950_iim, assembler):
     # A pre-shuffled K step is 1536 B: at DepthU 512, K steps 1 and 2 fit the
-    # 12-bit load immediate and K step 3 (4608 B) takes an SGPR soffset.
+    # 12-bit load immediate.  Copied in pairs, K step 3 (4608 B) adds its
+    # offset into the load's address VGPR instead.
     src = emit(gfx950_iim, assembler, _MT64x64, depth_u=512, problem=_STA)
     loads = _dtlLoads(src, "A")
+    assert _paired(src, "A") is False and "A: c0c1 paired GR offsets" in src
     assert any("offset:1536 lds" in l for l in loads)
     assert any("offset:3072 lds" in l for l in loads)
-    assert "s_mov_b32 s[sgprFp6KStepBytesA3], 4608" in src
-    assert any("s[sgprFp6KStepBytesA3] offen offset:0 lds" in l for l in loads)
+    adds = re.findall(r"v_add_u32 (v\d+), 0x1200, v\d+ +// A: K step 3", src)
+    assert adds
+    assert any(re.search(r"buffer_load_dwordx4 %s, .* 0 offen offset:0 lds // A fp6 K 3" % adds[0], l)
+               for l in loads)
+
+
+def _ldsDestsByKStep(src, tc):
+    """LDS byte addresses (m0 plus the load immediate) of tc's chunk loads,
+    by K step, from the main loop's 'fp6 K' load comments."""
+    m0 = None
+    dests = {}
+    for l in src.splitlines():
+        m = re.search(r"s_add_u32 m0, s\[sgprLocalWriteBaseAddr(\w+)\], (-?\d+)", l)
+        if m:
+            m0 = (m.group(1), int(m.group(2)))
+            continue
+        m = re.search(r"buffer_load_dwordx4 .*Srd%s.* offset:(\d+) lds // %s fp6 K (\d+)" % (tc, tc), l)
+        if m:
+            assert m0[0] == tc
+            dests.setdefault(int(m.group(2)), set()).add(m0[1] + int(m.group(1)))
+    return dests
+
+
+_DU512_MT64x64 = dict(mi=_MT64x64, depth_u=512, PrefetchGlobalRead=1)
+
+
+@pytest.mark.parametrize("plr", [1, 0])
+def test_ring_slots_alternate_by_k_step(gp_gfx950, gfx950_iim, assembler, plr):
+    # At DepthU 512 PGR1 the canonical operand is held as line planes and the
+    # other one as a two-slot ring of K steps: K step k lands in slot k % 2.
+    # A K step is 4 tiles = 6 chunks over 4 waves, so 6 KB a slot, its last
+    # round starting at chunk 2.
+    src = emit(gfx950_iim, assembler, problem=_STA, PrefetchLocalRead=plr, **_DU512_MT64x64)
+    assert "B: fp6 line-plane GR offsets" in src
+    slot = 6 * 1024
+    assert _ldsDestsByKStep(src, "A") == {k: {(k % 2) * slot, (k % 2) * slot + 2048} for k in range(4)}
+
+
+@pytest.mark.parametrize("plr", [1, 0])
+def test_line_planes_for_a(gp_gfx950, gfx950_iim, assembler, plr):
+    # Canonical A in line planes keeps one LDS buffer, which goes after the
+    # double-buffered regions, so A's LDS addresses take a start offset.
+    src = emit(gfx950_iim, assembler, problem=_STB, PrefetchLocalRead=plr, **_DU512_MT64x64)
+    assert "A: fp6 line-plane GR offsets" in src
+    assert "A: + ldsStartOffset" in src
+    assert "A matrix offset in LDS" in src
