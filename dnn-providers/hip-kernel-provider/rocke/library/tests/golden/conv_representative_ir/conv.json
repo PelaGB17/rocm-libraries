@@ -1,6 +1,6 @@
 {
   "aliases": {},
-  "fingerprint": "6004f4b52297b8e79a7c343239dfafb29ab7769c524b550da8550fa9572c0a1a",
+  "fingerprint": "8cf43a37ba37ba1e4466d53eb8ee82bcd073ea799f6c560df8bfd351f9dafbeb",
   "flavors": {
     "llvm20": {
       "cases": {
@@ -110,18 +110,18 @@
         },
         "conv/gfx950/n1h7c256k64r3/pgr_compv3_fp16": {
           "arch": "gfx950",
-          "bytes": 44736,
+          "bytes": 46306,
           "family": "conv",
           "kernel_name": "irhash_conv_950_pgr_compv3_fp16_N1H7W7C256_K64Y3X3_t64x64x64_w2x2_a16x16x32_compv3_cshuffle_pgr",
-          "sha256": "4654a67cad9436f590a61e2e72d3bf8963a1cb0ac8de6a7fac7b752023ed1efe",
+          "sha256": "68da6f3bf5dbdf7a59f3ba6bcd9b9ae873fffeb9107ed37aa792c066dc3e1ffd",
           "status": "ok"
         },
         "conv/gfx950/n1h7c256k64r3/pgr_compv4_bf16": {
           "arch": "gfx950",
-          "bytes": 44466,
+          "bytes": 46036,
           "family": "conv",
           "kernel_name": "irhash_conv_950_pgr_compv4_bf16_N1H7W7C256_K64Y3X3_t64x64x64_w2x2_a32x32x16_compv4_cshuffle_pgr",
-          "sha256": "f5797175c81e37c3f16d46cb563846a227403e51835ce1f46f49092103ee0c77",
+          "sha256": "461af539d81f32703ed1b965b85d942bb425cc1809110e8238b4b5b0c057b549",
           "status": "ok"
         },
         "conv/gfx950/n1h7c256k64r3/splitk_compv3_bf16": {
@@ -344,18 +344,18 @@
         },
         "conv/gfx950/n1h7c256k64r3/pgr_compv3_fp16": {
           "arch": "gfx950",
-          "bytes": 44875,
+          "bytes": 46445,
           "family": "conv",
           "kernel_name": "irhash_conv_950_pgr_compv3_fp16_N1H7W7C256_K64Y3X3_t64x64x64_w2x2_a16x16x32_compv3_cshuffle_pgr",
-          "sha256": "f1e1a4d3e0f1cf2fc8be353f9098267fa3049852be147f6602fbb110386fb8c8",
+          "sha256": "33ee8197a53182571e06538d6643fc80b1f2c9d5c046dbd110b0fe5e0f1007fb",
           "status": "ok"
         },
         "conv/gfx950/n1h7c256k64r3/pgr_compv4_bf16": {
           "arch": "gfx950",
-          "bytes": 44605,
+          "bytes": 46175,
           "family": "conv",
           "kernel_name": "irhash_conv_950_pgr_compv4_bf16_N1H7W7C256_K64Y3X3_t64x64x64_w2x2_a32x32x16_compv4_cshuffle_pgr",
-          "sha256": "bcf2f5da327d96cc168a4452d7ab99f2ae8eb4b2e66741120923e5f9ec2ef7f4",
+          "sha256": "448b521d615198156cf7698a6f62f90032b6da0aa957a71da3a0f73ab903d1d2",
           "status": "ok"
         },
         "conv/gfx950/n1h7c256k64r3/splitk_compv3_bf16": {
@@ -586,18 +586,18 @@
         },
         "conv/gfx950/n1h7c256k64r3/pgr_compv3_fp16": {
           "arch": "gfx950",
-          "bytes": 44939,
+          "bytes": 46509,
           "family": "conv",
           "kernel_name": "irhash_conv_950_pgr_compv3_fp16_N1H7W7C256_K64Y3X3_t64x64x64_w2x2_a16x16x32_compv3_cshuffle_pgr",
-          "sha256": "5968d96270ca7b7c37b8a4b248c122eb47013ba6dadda029fd6b85aee8d3ed27",
+          "sha256": "8951675e12ede5156e2143dbb2c3f678485204846ed2c23034716af9702db56c",
           "status": "ok"
         },
         "conv/gfx950/n1h7c256k64r3/pgr_compv4_bf16": {
           "arch": "gfx950",
-          "bytes": 44669,
+          "bytes": 46239,
           "family": "conv",
           "kernel_name": "irhash_conv_950_pgr_compv4_bf16_N1H7W7C256_K64Y3X3_t64x64x64_w2x2_a32x32x16_compv4_cshuffle_pgr",
-          "sha256": "e427b0fe65d99b41f12de07c884f1442d9e30483b0880d0ca7c8665d88128b99",
+          "sha256": "973b4dba6efbf1de57b2e7841357d680a91b9be291b898ba3e3a692e0e760414",
           "status": "ok"
         },
         "conv/gfx950/n1h7c256k64r3/splitk_compv3_bf16": {
@@ -823,18 +823,18 @@
         },
         "conv/gfx950/n1h7c256k64r3/pgr_compv3_fp16": {
           "arch": "gfx950",
-          "bytes": 44939,
+          "bytes": 46499,
           "family": "conv",
           "kernel_name": "irhash_conv_950_pgr_compv3_fp16_N1H7W7C256_K64Y3X3_t64x64x64_w2x2_a16x16x32_compv3_cshuffle_pgr",
-          "sha256": "5968d96270ca7b7c37b8a4b248c122eb47013ba6dadda029fd6b85aee8d3ed27",
+          "sha256": "63fd507c17d8c6706df85bfa0fce913a2f48784e753794359fe6041685fae170",
           "status": "ok"
         },
         "conv/gfx950/n1h7c256k64r3/pgr_compv4_bf16": {
           "arch": "gfx950",
-          "bytes": 44669,
+          "bytes": 46229,
           "family": "conv",
           "kernel_name": "irhash_conv_950_pgr_compv4_bf16_N1H7W7C256_K64Y3X3_t64x64x64_w2x2_a32x32x16_compv4_cshuffle_pgr",
-          "sha256": "e427b0fe65d99b41f12de07c884f1442d9e30483b0880d0ca7c8665d88128b99",
+          "sha256": "2cf4a5ad53e23f49f8c1645d72f4fb1c44d3bdd34b10990eadd970c246540092",
           "status": "ok"
         },
         "conv/gfx950/n1h7c256k64r3/splitk_compv3_bf16": {
