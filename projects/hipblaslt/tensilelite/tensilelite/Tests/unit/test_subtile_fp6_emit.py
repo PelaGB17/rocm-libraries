@@ -1,0 +1,81 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+"""Emitted gfx950 MXFP6 subtile kernels: how canonical tiles are copied to LDS.
+
+A 16x128 fp6 tile is 1536 B.  Tiles copy in pairs, three non-overlapping 1 KB
+loads per two tiles, where that lowers a wave's load count; otherwise each
+tile is two overlapping 1 KB loads.  A K step's LDS slot holds just its chunks:
+a last round of loads that not every wave fills starts early instead.
+"""
+
+import re
+
+import pytest
+
+from subtile_fp6_test_helpers import emit
+
+pytestmark = pytest.mark.unit
+
+_MT32x32 = [16, 16, 128, 1, 1, 2, 2, 1, 1]    # one wave, 2 tiles per operand: paired
+_MT64x64 = [16, 16, 128, 1, 1, 2, 2, 2, 2]    # 4 tiles over 4 waves: pairing saves nothing
+_MT320x64 = [16, 16, 128, 1, 1, 10, 2, 2, 2]  # A: 20 tiles, 30 chunks over 4 waves
+
+
+def _dtlLoads(src, tc):
+    return [l for l in src.splitlines() if re.search(r"buffer_load_dwordx4 .*Srd%s.* lds" % tc, l)]
+
+
+def _loadM0Offsets(src, tc):
+    """The offset of the last m0 write before each of tc's direct-to-LDS loads
+    (the scheduler may place other instructions between the two)."""
+    m0 = None
+    offsets = []
+    for l in src.splitlines():
+        m = re.search(r"s_add_u32 m0, s\[sgprLocalWriteBaseAddr(\w+)\], (-?\d+)", l)
+        if m:
+            m0 = (m.group(1), int(m.group(2)))
+        elif re.search(r"buffer_load_dwordx4 .*Srd%s.* lds" % tc, l):
+            assert m0 is not None and m0[0] == tc, l
+            offsets.append(m0[1])
+    return offsets
+
+
+def _paired(src, tc):
+    return "%s: fp6 packed-row paired GR offsets" % tc in src
+
+
+def test_two_tiles_copy_as_three_loads(gp_gfx950, gfx950_iim, assembler):
+    # Without prefetch the kernel copies each of DepthU 256's two K steps
+    # once: 3 loads per operand per K step, not 4.
+    src = emit(gfx950_iim, assembler, _MT32x32, PrefetchGlobalRead=0, PrefetchLocalRead=0)
+    for tc in "AB":
+        assert _paired(src, tc)
+        assert len(_dtlLoads(src, tc)) == 2 * 3
+        # The wave's first chunk is its own KB of the slot.
+        assert "%s: wave * 1 KB" % tc in src
+    # K step 1 starts after K step 0's 3 KB, less its 96 B global step that
+    # rides in the load immediate.
+    assert sorted(set(_loadM0Offsets(src, "A"))) == [0, 1024, 2048, 3072 - 96, 4096 - 96, 5120 - 96]
+
+
+def test_prefetched_pairs_emit(gp_gfx950, gfx950_iim, assembler):
+    src = emit(gfx950_iim, assembler, _MT32x32)
+    assert _paired(src, "A") and _paired(src, "B")
+
+
+def test_no_pairing_without_a_saving(gp_gfx950, gfx950_iim, assembler):
+    src = emit(gfx950_iim, assembler, _MT64x64)
+    for tc in "AB":
+        assert not _paired(src, tc)
+        assert "%s: fp6 packed-row GR offsets" % tc in src
+
+
+def test_uneven_last_round_starts_early(gp_gfx950, gfx950_iim, assembler):
+    src = emit(gfx950_iim, assembler, _MT320x64)
+    assert _paired(src, "A") and not _paired(src, "B")
+    starts = sorted(set(_loadM0Offsets(src, "A")))
+    # K step 0: rounds of 4 waves at 0, 4, ... 24 KB, then the last round at
+    # chunk 30 - 4 = 26 rather than 28, repeating chunks 26 and 27.
+    assert starts[:8] == [k * 1024 for k in (0, 4, 8, 12, 16, 20, 24, 26)]
+    # K step 1's slot starts at 30 KB: no padding after K step 0's 30 chunks.
+    assert starts[8] == 30 * 1024 - 96
