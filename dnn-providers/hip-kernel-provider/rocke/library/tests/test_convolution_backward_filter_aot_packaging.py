@@ -496,6 +496,35 @@ _TWO_STAGE_SHAPES = {
 }
 
 
+def test_one_stage_baked_split_clears_dw_at_degree_1():
+    """A one-stage binary baked split_k > 1 adds into dW through its
+    packed-atomic epilogue at every degree: on a problem resolving to degree 1
+    the plan still zeroes dW, as dispatch.launch_plan_for does
+    (dispatch.grouped_convolution.wgrad_clears_dw). The catalog's one-stage
+    instances are all baked split_k == 1, so the sweeps above never meet one."""
+    (base,) = [
+        i.identity
+        for i in gc.registered_conv_grouped_instances(_ARCH, "wgrad")
+        if not i.identity.is_direct and not i.identity.two_stage
+    ][:1]
+    problem = _p(2, 7, 7, 2048, 2048, 3, 3, p=(1, 1), dtype=base.dtype_a)
+    for baked, zero_dw in ((2, True), (1, False)):
+        spec = _spec(replace(base, split_k=baked))
+        plan, why = gfx942_conv_wgrad_aot_plan(spec, problem)
+        assert plan is not None, why
+        assert (plan.split_k, plan.zero_dw) == (1, zero_dw), baked
+        req = _req(problem)
+        theirs = gc.launch_plan_for(
+            req,
+            gc.ConvInstanceSpec(
+                name=spec.to_identity().label(),
+                identity=spec.to_identity(),
+                block=gc._instance_block(spec.to_identity()),
+            ),
+        )
+        assert theirs.zero == (("dw",) if zero_dw else ())
+
+
 def _byte_values(dispatch_values: dict, names: list) -> tuple:
     return tuple((name, dispatch_values[name]) for name in names)
 

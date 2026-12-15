@@ -1435,8 +1435,39 @@ def test_one_stage_split_wgrad_zeroes_dw():
         if ident.is_direct or ident.two_stage:
             continue
         plan = gc.launch_plan_for(r.request, r.spec)
-        assert plan.zero == (("dw",) if plan.split_k > 1 else ())
+        # Cleared whenever the binary is baked atomic (split_k > 1), whatever
+        # degree it resolves to (gc.wgrad_clears_dw).
+        assert plan.zero == (("dw",) if ident.split_k > 1 else ())
         assert not plan.workspaces
+
+
+def test_one_stage_wgrad_baked_split_clears_dw_at_degree_1():
+    """A one-stage binary baked split_k > 1 carries the packed-atomic
+    epilogue, which adds into dW at every launch degree: on a problem whose
+    split-K resolves to 1 its plan still clears dW. (The catalog's one-stage
+    instances are all baked split_k == 1, so the test above never meets one.)"""
+    (base,) = [
+        i.identity
+        for i in gc.registered_conv_grouped_instances(_WGRAD_ARCH, "wgrad")
+        if not i.identity.is_direct and not i.identity.two_stage
+    ][:1]
+    ident = dataclasses.replace(base, split_k=2)
+    req = _req(
+        arch=_WGRAD_ARCH, direction="wgrad",
+        N=2, C=2048, K=2048, Hi=7, Wi=7, Y=3, X=3, pad_h=1, pad_w=1,
+        dtype=ident.dtype_a,
+    )
+    ok, why = gc._admits(ident, req)
+    assert ok, why
+    assert gc._wgrad_split_k(ident, req) == 1
+    spec = gc.ConvInstanceSpec(
+        name=ident.label(), identity=ident, block=gc._instance_block(ident)
+    )
+    plan = gc.launch_plan_for(req, spec)
+    assert (plan.split_k, plan.zero) == (1, ("dw",))
+    # Baked split_k == 1 stores dW whole: nothing to clear.
+    unsplit = dataclasses.replace(spec, identity=base, name=base.label())
+    assert gc.launch_plan_for(req, unsplit).zero == ()
 
 
 def test_two_stage_wgrad_on_a_single_k_tile_follows_the_ck_formula():
