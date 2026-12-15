@@ -695,6 +695,9 @@ class TileInfo:
     # that sizes or addresses LDS uses bpe.  They differ only for fp6.
     self.globalBpe = getattr(geometry, "globalBpe", geometry.bpe)
     self.isFp6 = self.globalBpe != geometry.bpe
+    self.grLoadsPerAtom = None # buffer_loads per scheduler GR atom when not 1/loadRatioGR
+    self.fp6Paired = False     # set by _initLdsImage
+    self.grAddrVgpr = None     # per-load GR address VGPR (SubtileGREmit)
     if isinstance(geometry, ABTilePair):
       self.loadWidthGR = geometry.gr.loadWidth
       self.loadWidthLR = geometry.lr.loadWidth
@@ -758,9 +761,49 @@ class TileInfo:
     self.ldsSubtileSize = int(self.subtileSize * packing)
     self.ldsRowBytes = int(self.subIterKBytes * packing)
     self.ldsLoadBackoff = int(self.waveSize * self.loadWidthGR * (1 - packing))
+    if self.isFp6:
+      self._initFp6Pairs()
+
+  def _initFp6Pairs(self):
+    """An fp6 K step is filled in 1 KB chunks, one load each with no overlap:
+    two 1536 B tiles are 3 chunks.  The tiles keep their packed rows, so the K
+    step is its tiles' images in turn.  Chunk c goes to c KB of the K step's
+    slot, and in round i wave w copies chunk fp6PairedRoundStart(i) + w
+    (SubtileGREmit).  A last round that is not every wave's starts early and
+    repeats chunks of the round before, so the slot is just its chunks.
+
+    Pairs need single-tile subtiles and an even tile count per wave, so a
+    wave's reads start on a pair; otherwise each tile is two overlapping loads
+    (ldsLoadBackoff).
+    """
+    tiles = int(self.globalSubtileGrid[0])
+    loadBytes = self.waveSize * self.loadWidthGR
+    tileBytes = int(self.mmaTileShape[0] * self.mmaTileShape[1] * self.globalBpe)
+    if tuple(self.subtileShape) != (1, 1) or tiles % 2 or int(self.localSubtileGrid[0]) % 2 \
+        or 2 * tileBytes != 3 * loadBytes:
+      return
+    chunks = tiles // 2 * 3
+    loadsPerKStep = -(-chunks // self.numWaves)
+    # Tiles pair only where that saves a wave loads.
+    if loadsPerKStep * int(self.localSubtileGrid[1]) >= self.numGRTotal:
+      return
+    self.fp6Paired = True
+    # Global bytes between a tile's K steps.
+    self.fp6KStepBytes = int(self.mmaTileShape[1] * self.globalBpe)
+    self.fp6PairedChunks = chunks
+    self.grLoadsPerAtom = loadsPerKStep
+    self.numGRTotal = self.grLoadsPerAtom * int(self.localSubtileGrid[1])
+    self.fp6PairedSlotBytes = max(self.fp6PairedChunks, self.numWaves) * loadBytes
+
+  def fp6PairedRoundStart(self, i):
+    """First chunk of a paired K step's load round i, wave w copying chunk
+    start + w."""
+    return min(self.numWaves * i, max(self.fp6PairedChunks - self.numWaves, 0))
 
   def ldsSubtileOffset(self, sId0, sId1):
     """LDS byte offset of subtile (sId0, sId1), sId1 being the K window."""
+    if self.fp6Paired:
+      return int(sId0 * self.ldsSubtileSize + sId1 * self.fp6PairedSlotBytes)
     return int((sId0 + sId1 * self.globalSubtileGrid[0]) * self.ldsSubtileSize)
 
   def ldsLoadOffset(self, i):
@@ -1551,6 +1594,11 @@ def mainLoop(writer, kernel):
     grBGran = ReadGranularity(mn=tiB.localMMATileGrid[0], k=tiB.localMMATileGrid[1])
   else:
     grBGran = ReadGranularity(mn=grMNB, k=grKB) if tiB.loadRatioGR <= 1.0 else ReadGranularity(mn=2*grMNB, k=grKB)
+  # A paired fp6 operand copies a K step of every tile in one atom per wave.
+  if tiA.fp6Paired:
+    grAGran = ReadGranularity(mn=tiA.localMMATileGrid[0], k=1)
+  if tiB.fp6Paired:
+    grBGran = ReadGranularity(mn=tiB.localMMATileGrid[0], k=1)
   def _scaleLRGran(ti):
     # An odd dimension places its scale reads per tile (its pieces need not be
     # whole pairs; registers go per pair, LogicalScheduler._reg_tile), an even

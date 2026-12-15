@@ -53,6 +53,7 @@ BenchmarkProblems:
           - [16, 16, 128, 1,  1, 2, 2,  2, 2]   # MT64x64   wg2x2
           - [16, 16, 128, 1,  1, 4, 4,  2, 2]   # MT128x128 wg2x2
           - [16, 16, 128, 1,  1, 2, 8,  4, 1]   # MT128x128 wg4x1
+          - [16, 16, 128, 1,  1, 10, 2,  2, 2]  # MT320x64  wg2x2, A tiles in pairs over an uneven last round
         - PrefetchGlobalRead: [0, 2]
         - PrefetchLocalRead: [0, 1]
         - DepthU: [256]
@@ -70,3 +71,4 @@ BenchmarkProblems:
           - Exact: [256, 256, 1, 1024]  # several workgroups
           - Exact: [96, 96, 1, 256]     # M,N inside one macro tile
           - Exact: [200, 136, 1, 512]   # M,N edges
+          - Exact: [656, 400, 1, 1024]  # M,N edges over several MT320x64 tiles
