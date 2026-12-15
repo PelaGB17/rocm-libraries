@@ -27,21 +27,17 @@ from kernels.conv.kernel_identity import DIRECTIONS
 
 FILL_CHOICES = ("uniform", "miopen")
 
-# ROCKE_FILL_NORMAL=<sigma>: every U(-1, 1) data draw of the conv benchmarks becomes N(0, sigma) instead
-# (sigma 0.577 has U(-1, 1)'s variance). Set by
-# environment so the sub-sweeps benchmark_conv_compare.py spawns inherit it.
+# ROCKE_FILL_NORMAL=<sigma>: every U(-1, 1) data draw of fill_x / fill_w becomes
+# N(0, sigma) instead (sigma 0.577 has U(-1, 1)'s variance). Set by environment
+# so the sub-sweeps benchmark_conv_compare.py spawns inherit it.
 _NORMAL_SIGMA = os.environ.get("ROCKE_FILL_NORMAL")
-if _NORMAL_SIGMA:
-    import torch as _torch
 
-    _uniform = _torch.Tensor.uniform_
 
-    def _uniform_or_normal(self, a=0.0, b=1.0, *, generator=None):
-        if (float(a), float(b)) == (-1.0, 1.0):
-            return self.normal_(0.0, float(_NORMAL_SIGMA), generator=generator)
-        return _uniform(self, a, b, generator=generator)
+def _draw(rng: np.random.Generator, lo: float, hi: float, shape) -> np.ndarray:
+    if _NORMAL_SIGMA and (lo, hi) == (-1.0, 1.0):
+        return rng.normal(0.0, float(_NORMAL_SIGMA), shape).astype(np.float32)
+    return rng.uniform(lo, hi, shape).astype(np.float32)
 
-    _torch.Tensor.uniform_ = _uniform_or_normal
 
 _MODE = "uniform"
 
@@ -60,7 +56,7 @@ def mode() -> str:
 def fill_x(shape, rng: np.random.Generator) -> np.ndarray:
     """New float32 input activations of ``shape``, drawn from ``rng`` per the mode."""
     lo, hi = (0.0, 0.01) if _MODE == "miopen" else (-1.0, 1.0)
-    return rng.uniform(lo, hi, shape).astype(np.float32)
+    return _draw(rng, lo, hi, shape)
 
 
 def fill_w(shape, dtype: str, rng: np.random.Generator) -> np.ndarray:
@@ -71,7 +67,7 @@ def fill_w(shape, dtype: str, rng: np.random.Generator) -> np.ndarray:
         lo, hi = 0.01 * lo, 0.01 * hi
     else:
         lo, hi = -1.0, 1.0
-    return rng.uniform(lo, hi, shape).astype(np.float32)
+    return _draw(rng, lo, hi, shape)
 
 
 def fwd_operands(

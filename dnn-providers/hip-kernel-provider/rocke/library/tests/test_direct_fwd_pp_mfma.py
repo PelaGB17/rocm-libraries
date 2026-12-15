@@ -406,7 +406,7 @@ def test_forward_matches_the_reference(dtype, kh, block_k, C, K):
     assert rel < tol, rel
 
 
-@_GPU
+@pytest.mark.gpu
 @pytest.mark.parametrize("dtype", ["bf16", "fp16"])
 @pytest.mark.parametrize(
     "kh,block_k,C,K",
@@ -416,29 +416,22 @@ def test_forward_matches_the_reference(dtype, kh, block_k, C, K):
         (7, 64, 72, 100),  # 31 x 35
     ],
 )
-def test_valid_padding_matches_torch(dtype, kh, block_k, C, K):
+def test_valid_padding_matches_the_reference(dtype, kh, block_k, C, K):
     """PAD 0 (valid padding): the tile grid, the input window (ih0 = oh0) and
     the store mask follow Ho / Wo = H - KH + 1 / W - KW + 1; the output starts
     NaN, so an unwritten pixel fails, and a store past Ho / Wo would land on
     another pixel of the packed output and break the comparison."""
-    if _gpu_arch() != "gfx950":
-        pytest.skip("needs a gfx950 GPU")
-    import torch
-
+    current_device_arch_in(("gfx950",), subject="the ping-pong MFMA forward")
     p = replace(_problem(C=C, K=K, KH=kh, dtype=dtype), PAD=0)
     assert (p.Ho % 16, p.Wo % 16) != (0, 0)
     spec = FwdPpMfmaSpec(problem=p, block_k=block_k)
     assert fwd_pp_mfma_reason(spec) is None
-    td = torch.bfloat16 if dtype == "bf16" else torch.float16
-    torch.manual_seed(0)
-    x = torch.empty(p.N, p.H, p.W, p.cpg, dtype=td, device="cuda").uniform_(-1, 1)
-    w = torch.empty(p.kpg, kh, kh, p.cpg, dtype=td, device="cuda").uniform_(-1, 1)
-    y = torch.full((p.N, p.Ho, p.Wo, p.kpg), float("nan"), dtype=td, device="cuda")
-    _launch(spec, x, w, y)
-    ref = torch.nn.functional.conv2d(
-        x.permute(0, 3, 1, 2).float(), w.permute(0, 3, 1, 2).float(), padding=0
-    ).permute(0, 2, 3, 1)
-    assert not torch.isnan(y).any()
+    rng = np.random.default_rng(0)
+    x = storage.encode(rng.uniform(-1, 1, (p.N, p.H, p.W, p.cpg)), dtype)
+    w = storage.encode(rng.uniform(-1, 1, (p.kpg, kh, kh, p.cpg)), dtype)
+    y = storage.decode(_launch(spec, x, w), dtype)
+    ref = direct_fwd_reference(p, storage.decode(x, dtype), storage.decode(w, dtype))
+    assert not np.isnan(y).any()
     tol = 2e-2 if dtype == "bf16" else 5e-3
-    rel = float((y.float() - ref).abs().max() / ref.abs().max().clamp(min=1))
+    rel = peak_relative_error(y, ref, floor=1.0)
     assert rel < tol, rel
