@@ -1416,7 +1416,9 @@ def test_pap_lds_reject_names_the_staged_tile(gp_gfx1250, gfx1250_iim, assembler
   sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True, DepthU=128, **_PAP)
   out = capsys.readouterr().out
   assert not sol.get("Valid") and asm is None, out
-  why = "; TDMStoreInst stages a %u-byte D tile from LDS offset %u" % (tdmStoreLdsBytes(sol), sol["_TDMStoreLdsOffset"])
+  # MaxLDS reject names PrefetchAcrossPersistent so the message matches the resource-insufficiency framing.
+  why = ("; TDMStoreInst with PrefetchAcrossPersistent stages a %u-byte D tile from LDS offset %u"
+         % (tdmStoreLdsBytes(sol), sol["_TDMStoreLdsOffset"]))
   assert re.search(r"Kernel Uses \d+ > \d+ bytes of LDS" + re.escape(why), out), out
   assert sol["_TDMStoreLdsOffset"] >= sol["LdsOffsetA_Blk"] + sol["LdsOffsetB"] + sol["ldsNumBytesB"]
   for overrides in ({"TDMStoreInst": False}, {"PrefetchAcrossPersistent": 0}):
