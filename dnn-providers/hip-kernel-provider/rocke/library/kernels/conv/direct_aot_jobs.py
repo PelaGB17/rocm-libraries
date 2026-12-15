@@ -4081,7 +4081,11 @@ def _knob_grid_base(
                 block_h=bh,
                 prefetch_rows=DW_WIN_MFMA_PREFETCH,
             )
-        if not (caps is not None and caps.stride == 2):
+        # the WIP extra / tall tiles are the wave64 MFMA's (gfx950); the
+        # wave32 WMMA grid keeps its own row tiles
+        if arch not in DW_DGRAD_WMMA_ARCHES and not (
+            caps is not None and caps.stride == 2
+        ):
             for fold, (waves, pf), bh in itertools.product(
                 DW_WIN_MFMA_FOLDS, _dw_win_mfma_extra(caps), block_hs
             ):
@@ -4499,9 +4503,16 @@ def _knob_grid_base(
     elif variant == "direct_wgrad_dw":
         # WIP: (channels per lane, lanes along channels): 5x5 / 7x7 hold 4 / 2
         # channels per lane; narrower channel tiles for small C
-        taps = caps.KH * caps.KW
-        lanes = ((8, 8), (4, 8), (4, 16), (2, 8), (2, 16)) if taps <= 16 else (
-            ((4, 16), (4, 8), (2, 32), (2, 16), (2, 8)) if taps <= 32 else ((2, 32), (2, 16), (2, 8)))
+        # (no caps: any cell, so every lane form)
+        taps = caps.KH * caps.KW if caps is not None else None
+        if taps is None:
+            lanes = ((8, 8), (4, 8), (4, 16), (2, 8), (2, 16), (2, 32))
+        elif taps <= 16:
+            lanes = ((8, 8), (4, 8), (4, 16), (2, 8), (2, 16))
+        elif taps <= 32:
+            lanes = ((4, 16), (4, 8), (2, 32), (2, 16), (2, 8))
+        else:
+            lanes = ((2, 32), (2, 16), (2, 8))
         for (lch, lc), lw, pf, rps, tb in itertools.product(
             lanes, WGRAD_DW_LANES_W, WGRAD_DW_PREFETCH, WGRAD_DW_RPS, WGRAD_DW_BLOCKS
         ):
@@ -4516,7 +4527,7 @@ def _knob_grid_base(
         ):
             yield dict(channels=c, strip=st, threads=th, target_blocks=tb)
     elif variant == "direct_wgrad_dw_mfma":
-        s2 = caps.stride == 2
+        s2 = caps is not None and caps.stride == 2
         for (qt, un), rpc, pf, tb in itertools.product(
             WGRAD_DW_MFMA_S2_TILES if s2 else WGRAD_DW_MFMA_TILES,
             WGRAD_DW_MFMA_S2_RPC if s2 else WGRAD_DW_MFMA_RPC,
@@ -5002,7 +5013,9 @@ def _knob_grid_base(
         raise ValueError(f"unknown direct conv variant {variant!r}")
 
 
-def _dw_win_policy_reason(caps: DirectCaps, knobs: dict, arch: str) -> Optional[str]:
+def _dw_win_policy_reason(
+    caps: DirectCaps, knobs: dict, arch: str, wave_size: int = 64
+) -> Optional[str]:
     """Why the cache does not build this windowed depthwise dgrad knob for
     ``caps`` (``None`` when it does). These are cache-scope rules of the knob
     image (see :data:`DW_WIN_TILES`), not kernel limits: the validator still
@@ -5011,6 +5024,12 @@ def _dw_win_policy_reason(caps: DirectCaps, knobs: dict, arch: str) -> Optional[
 
     if knobs.get("mfma"):
         if caps.cpg > 1 or caps.stride == 2:
+            return None
+        if wave_size == 32:
+            # the wave32 WMMA form (gfx1250) keeps its 'same'-padded scope;
+            # the 3x3 and valid 7x7 cells are the wave64 MFMA's (gfx950)
+            if caps.KH not in DW_WIN_MFMA_FILTERS or caps.PAD != _same_pad(caps.KH):
+                return "the WMMA form is cached for 'same'-padded 5x5..9x9 only"
             return None
         if (caps.KH, caps.PAD) in DW_WIN_MFMA_VALID_CAPS:
             return None
@@ -5921,7 +5940,7 @@ def _caps_jobs(
         if variant in _MFMA_DGRAD and _mfma_knobs_reason(probe, knobs, arch):
             continue
         if variant == "direct_depthwise_dgrad_win" and _dw_win_policy_reason(
-            caps, knobs, arch
+            caps, knobs, arch, wave_size
         ):
             continue
         if variant == "direct_grouped_dgrad_fused" and _dgrad_fused_policy_reason(
@@ -6061,14 +6080,40 @@ def _caps_jobs(
     return n_raw, out
 
 
+#: Forward families with no C++ mirror (rows-in-registers, row-streaming,
+#: tap-reuse; no parity pair, golden or engine-agreement test): the benchmark
+#: sweep builds them (``python_only=True``, as ``compile_all_direct`` asks),
+#: the shipped grid that :func:`count_direct_jobs` and
+#: ``direct_kernel_sweep.enumerate_direct_jobs`` walk by default does not.
+PYTHON_ONLY_DIRECT_VARIANTS: frozenset = frozenset(
+    {_FWD_RR_MFMA, _FWD_ROWSTREAM_MFMA, _FWD_TAP1D_MFMA}
+)
+
+
+def direct_grid_variants(python_only: bool = False) -> Tuple[str, ...]:
+    """The variants of :data:`DIRECT_CAPABILITIES` a grid walk builds:
+    every one with ``python_only``, else all but
+    :data:`PYTHON_ONLY_DIRECT_VARIANTS`."""
+    return tuple(
+        v
+        for v in DIRECT_CAPABILITIES
+        if python_only or v not in PYTHON_ONLY_DIRECT_VARIANTS
+    )
+
+
 def count_direct_jobs(
-    directions: Sequence[str], arch: str, dtype: str = DIRECT_DTYPE
+    directions: Sequence[str],
+    arch: str,
+    dtype: str = DIRECT_DTYPE,
+    python_only: bool = False,
 ) -> int:
     """Raw candidate count ``direct_kernel_sweep.enumerate_direct_jobs`` walks
-    (the progress denominator): capabilities times tuning knobs, before validation."""
+    (the progress denominator): capabilities times tuning knobs, before
+    validation. ``python_only`` as for :func:`direct_grid_variants`."""
     return sum(
         sum(1 for _ in _knob_grid(variant, arch, dtype, caps))
-        for variant, (direction, caps_list) in DIRECT_CAPABILITIES.items()
+        for variant in direct_grid_variants(python_only)
+        for direction, caps_list in (DIRECT_CAPABILITIES[variant],)
         if direction in directions
         for caps in caps_list
     )
