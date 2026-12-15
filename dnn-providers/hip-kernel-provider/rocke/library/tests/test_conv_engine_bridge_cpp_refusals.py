@@ -95,7 +95,9 @@ _FLEX_KNOB_VALUES = {
 
 def test_the_implicit_gemm_dict_carries_patch():
     assert eb.conv_implicit_gemm_spec_to_dict(_patch_spec())["patch"] is True
-    assert eb.conv_implicit_gemm_spec_to_dict(_patch_spec(patch=False))["patch"] is False
+    assert (
+        eb.conv_implicit_gemm_spec_to_dict(_patch_spec(patch=False))["patch"] is False
+    )
 
 
 def test_the_flex_dict_carries_every_knob():
@@ -117,7 +119,9 @@ def test_the_patch_forward_lowers_alike_through_both_engines():
     # The B load reads the runtime filter row stride (a patch spec read
     # without it would ignore a non-packed filter's rows).
     plain = _patch_spec(patch=False)
-    assert cpp != eb.lower_conv_implicit_gemm(plain, arch=_ARCH, backend="cpp").llvm_text
+    assert (
+        cpp != eb.lower_conv_implicit_gemm(plain, arch=_ARCH, backend="cpp").llvm_text
+    )
     assert any(
         "p_B_stride_y" in line
         for line in py.splitlines()
@@ -130,7 +134,9 @@ def test_the_cpp_flex_builder_refuses_a_knob_it_cannot_build(knob):
     eng = _engine()
     d = eb.conv_direct_fwd_flex_mfma_spec_to_dict(_flex_spec())
     d[knob] = int(_FLEX_KNOB_VALUES[knob])
-    with pytest.raises(ValueError, match=rf"FwdFlexMfmaSpec\.{knob}=.*backend=\"python\""):
+    with pytest.raises(
+        ValueError, match=rf"FwdFlexMfmaSpec\.{knob}=.*backend=\"python\""
+    ):
         eng.conv_direct_fwd_flex_mfma_lower_llvm(d, arch=_ARCH)
     with pytest.raises(ValueError, match=rf"FwdFlexMfmaSpec\.{knob}="):
         eng.conv_direct_fwd_flex_mfma_serialize_ir(d, arch=_ARCH)

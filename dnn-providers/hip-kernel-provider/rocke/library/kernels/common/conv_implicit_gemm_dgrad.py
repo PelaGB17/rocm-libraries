@@ -1374,7 +1374,9 @@ def _pgr_conflict(spec: "DgradConvSpec") -> str:
     if not spec.uniform_k_decode:
         return "prefetch_global_regs needs the uniform_k_decode loop"
     if spec.async_dma or spec.unroll_k or spec.pipeline == "wavelet":
-        return "prefetch_global_regs is not supported with async_dma, unroll_k or wavelet"
+        return (
+            "prefetch_global_regs is not supported with async_dma, unroll_k or wavelet"
+        )
     if spec.tap_outer_k or spec.dy_halo:
         return "prefetch_global_regs is not supported with tap_outer_k or dy_halo"
     return ""
@@ -3091,9 +3093,7 @@ def _build_tilde_dgrad(
         # plain loop below peels the tail. Multi-tap problems keep the plain loop.
         uk_single = b.land(b.cmp_eq(c_xs, c1), b.cmp_eq(rec_y_dot_slice, c1))
         uk_n_full = b.mul(b.div(b.sub(k_hi, k_lo), c_block_k), c_block_k)
-        uk_hi = b.select(
-            uk_ok, k_hi, b.select(uk_single, b.add(k_lo, uk_n_full), k_lo)
-        )
+        uk_hi = b.select(uk_ok, k_hi, b.select(uk_single, b.add(k_lo, uk_n_full), k_lo))
 
         uk_cap: List[Optional[Tuple[Value, ...]]] = [None]
 
@@ -3168,8 +3168,12 @@ def _build_tilde_dgrad(
             # issued by the last iteration are never stored.
             def load_tile(ko: Value, xd: Value, yd: Value):
                 uk_cap[0] = tile_uniforms(ko, xd, yd)
-                a_st = a_sync_loader.load_global(b, tid=tid, descriptor=dy_uk, rsrc=dy_rsrc)
-                b_st = b_sync_loader.load_global(b, tid=tid, descriptor=w_uk_fn, rsrc=w_rsrc)
+                a_st = a_sync_loader.load_global(
+                    b, tid=tid, descriptor=dy_uk, rsrc=dy_rsrc
+                )
+                b_st = b_sync_loader.load_global(
+                    b, tid=tid, descriptor=w_uk_fn, rsrc=w_rsrc
+                )
                 return a_st, b_st
 
             a0, b0 = load_tile(uk_k0, uk_x0, uk_y0)
@@ -3185,10 +3189,14 @@ def _build_tilde_dgrad(
                 av = iter_vars[n_acc + 3 : n_acc + 3 + n_a]
                 bv = iter_vars[n_acc + 3 + n_a :]
                 a_sync_loader.store_lds(
-                    b, smem_dst=A_smem, staged=[(r, c, v) for (r, c, _), v in zip(a0, av)]
+                    b,
+                    smem_dst=A_smem,
+                    staged=[(r, c, v) for (r, c, _), v in zip(a0, av)],
                 )
                 b_sync_loader.store_lds(
-                    b, smem_dst=B_smem, staged=[(r, c, v) for (r, c, _), v in zip(b0, bv)]
+                    b,
+                    smem_dst=B_smem,
+                    staged=[(r, c, v) for (r, c, _), v in zip(b0, bv)],
                 )
                 b.sync_lds_only()
                 nk, nx, ny = next_tile(ko, xd, yd)
@@ -3196,7 +3204,12 @@ def _build_tilde_dgrad(
                 new_accs = emit_mfma_phase(A_smem, B_smem, list(iter_vars[:n_acc]))
                 b.sync_lds_only()
                 b.scf_yield(
-                    *new_accs, nk, nx, ny, *[v for _, _, v in an], *[v for _, _, v in bn]
+                    *new_accs,
+                    nk,
+                    nx,
+                    ny,
+                    *[v for _, _, v in an],
+                    *[v for _, _, v in bn],
                 )
             uk_accs = list(for_pg.results)[:n_acc]
         else:
@@ -3597,9 +3610,7 @@ def _build_tilde_dgrad(
             b.land(
                 b.land(b.cmp_eq(rec_d_h_stride, _two), b.cmp_eq(rec_d_w_stride, _two)),
                 b.land(
-                    b.land(
-                        b.cmp_eq(rec_d_h_offset, c0), b.cmp_eq(rec_d_w_offset, c0)
-                    ),
+                    b.land(b.cmp_eq(rec_d_h_offset, c0), b.cmp_eq(rec_d_w_offset, c0)),
                     b.cmp_eq(b.mod(c_dg_N, b.const_i32(8)), c0),
                 ),
             ),
