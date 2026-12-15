@@ -1,7 +1,0 @@
-{
-  "version": "1.0",
-  "id": "678be10b-6e03-5fa3-94b8-4bd46b58928c",
-  "name": "hip gfx1250 sdpa kernel match",
-  "scope": "kernel",
-  "match_symbol": "hipkernel.hip_gfx1250_sdpa.kernel_match"
-}

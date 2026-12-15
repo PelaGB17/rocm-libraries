@@ -53,9 +53,11 @@ void resetPointwiseModuleCache();
 void registerStandalonePointwiseSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
 void resetStandalonePointwiseModuleCache();
 
-/// @see packs/HipGfx1250SdpaNative.cpp
-void registerHipGfx1250SdpaSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
-void resetHipGfx1250SdpaModuleCache();
+/// @see packs/HipGfx1250SdpaNative.cpp, which serves both engines
+void registerGfx1250SdpaSplitKvSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
+void resetGfx1250SdpaSplitKvModuleCache();
+void registerGfx1250SdpaGroupedBwdSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
+void resetGfx1250SdpaGroupedBwdModuleCache();
 
 /// @see packs/hip_mlops/HipMlopsNative.cpp, which serves the nine HIP MLOps engines, one per
 /// primary operation

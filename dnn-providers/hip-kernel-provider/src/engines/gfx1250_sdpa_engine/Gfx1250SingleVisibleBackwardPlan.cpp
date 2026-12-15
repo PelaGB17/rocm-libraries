@@ -43,9 +43,9 @@ void checkHip(hipError_t status, const char* context)
 {
     if(status != hipSuccess)
     {
-        throw hipdnn_plugin_sdk::HipdnnPluginException(
-            HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
-            std::string("gfx1250 SDPA: ") + context + ": " + hipGetErrorString(status));
+        throw hipdnn_plugin_sdk::HipdnnPluginException(HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+                                                       std::string("gfx1250 SDPA: ") + context
+                                                           + ": " + hipGetErrorString(status));
     }
 }
 
@@ -301,6 +301,27 @@ std::optional<BackwardPreview> previewBackward(const MatchContext& context, size
     return BackwardPreview{*bytes == 0 ? BackwardTier::SCALAR : BackwardTier::ROW_DELTA, *bytes};
 }
 
+bool matchSingleVisibleBackward(const MatchContext& context)
+{
+    return matchSingleVisible(context).has_value();
+}
+
+std::unique_ptr<Plan> makeSingleVisibleBackwardPlan(const MatchContext& context)
+{
+    const auto problem = matchSingleVisible(context);
+    if(!problem)
+    {
+        return nullptr;
+    }
+    const device::ScopedDevice bind(context.deviceId);
+    if(!bind.bound())
+    {
+        badParam("cannot bind one-visible-key backward preparation device");
+    }
+    checkHip(single::resolveKernels(problem->g), "resolve one-visible-key backward kernels");
+    return std::make_unique<SingleVisiblePlan>(*problem, context.deviceId);
+}
+
 std::unique_ptr<Plan>
     makeBackwardPlan(const Handle& /*handle*/, const MatchContext& context, size_t cap)
 {
@@ -308,15 +329,9 @@ std::unique_ptr<Plan>
     {
         return plan;
     }
-    if(const auto problem = matchSingleVisible(context))
+    if(auto plan = makeSingleVisibleBackwardPlan(context))
     {
-        const device::ScopedDevice bind(context.deviceId);
-        if(!bind.bound())
-        {
-            badParam("cannot bind one-visible-key backward preparation device");
-        }
-        checkHip(single::resolveKernels(problem->g), "resolve one-visible-key backward kernels");
-        return std::make_unique<SingleVisiblePlan>(*problem, context.deviceId);
+        return plan;
     }
     return makeFp32FallbackPlan(context, cap);
 }

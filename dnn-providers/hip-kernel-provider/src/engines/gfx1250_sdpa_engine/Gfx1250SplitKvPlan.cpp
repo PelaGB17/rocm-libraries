@@ -797,11 +797,96 @@ private:
     const Match _matched;
     const int _device;
 };
+
+std::optional<Match>
+    matchCandidate(const MatchContext& context, ForwardModule module, int splits, size_t maxCap)
+{
+    const auto best = match(context, maxCap);
+    if(!best)
+    {
+        return std::nullopt;
+    }
+    if(best->prefix.has_value())
+    {
+        if(module != ForwardModule::FP32_PREFIX)
+        {
+            return std::nullopt;
+        }
+        if(splits == 1)
+        {
+            const auto online = match(context, 0);
+            return online && online->workspace <= maxCap ? online : std::nullopt;
+        }
+        if(splits == 2 && !best->onlinePrefix)
+        {
+            return best;
+        }
+        return std::nullopt;
+    }
+    if(module != ForwardModule::SPLIT_KV)
+    {
+        return std::nullopt;
+    }
+    const int defaultSplits = best->args.base.splits;
+    if(splits < 1 || splits > defaultSplits)
+    {
+        return std::nullopt;
+    }
+    if(splits == defaultSplits)
+    {
+        return best;
+    }
+    if(splits == 1)
+    {
+        return match(context, 0);
+    }
+    if(best->workspace <= WORKSPACE_SLACK)
+    {
+        return std::nullopt;
+    }
+    const size_t bytesPerSplit
+        = (best->workspace - WORKSPACE_SLACK) / static_cast<size_t>(defaultSplits);
+    const size_t candidateCap = bytesPerSplit * static_cast<size_t>(splits) + WORKSPACE_SLACK;
+    const auto candidate = match(context, candidateCap);
+    if(!candidate || candidate->prefix.has_value() || candidate->args.base.splits != splits)
+    {
+        return std::nullopt;
+    }
+    return candidate;
+}
+
+std::unique_ptr<Plan> buildPlan(const Match& matched, int deviceId)
+{
+    const device::ScopedDevice bind(deviceId);
+    if(!bind.bound())
+    {
+        badBuffer("gfx1250 split-KV: cannot bind preparation device");
+    }
+    const hipError_t status
+        = matched.prefix ? fp32_prefix::resolveKernels(matched.onlinePrefix)
+                         : splitkv::resolveKernels(matched.bf16, matched.paged, matched.args.base);
+    if(status != hipSuccess)
+    {
+        throw hipdnn_plugin_sdk::HipdnnPluginException(
+            HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+            std::string("gfx1250 split-KV kernel resolution failed: ") + hipGetErrorString(status));
+    }
+    return std::make_unique<SplitKvPlan>(matched, deviceId);
+}
 } // namespace
 
 std::optional<size_t> forwardWorkspace(const MatchContext& context, size_t cap)
 {
     const auto matched = match(context, cap);
+    return matched ? std::optional<size_t>{matched->workspace} : std::nullopt;
+}
+
+std::optional<size_t> forwardWorkspaceForCandidate(const MatchContext& context,
+                                                   ForwardModule module,
+                                                   int splits,
+                                                   size_t maxCap)
+{
+    const auto matched = matchCandidate(context, module, splits, maxCap);
     return matched ? std::optional<size_t>{matched->workspace} : std::nullopt;
 }
 
@@ -812,21 +897,19 @@ std::unique_ptr<Plan> makeForwardPlan(const MatchContext& context, size_t cap)
     {
         return nullptr;
     }
-    const device::ScopedDevice bind(context.deviceId);
-    if(!bind.bound())
+    return buildPlan(*matched, context.deviceId);
+}
+
+std::unique_ptr<Plan> makeForwardPlanForCandidate(const MatchContext& context,
+                                                  ForwardModule module,
+                                                  int splits,
+                                                  size_t maxCap)
+{
+    const auto matched = matchCandidate(context, module, splits, maxCap);
+    if(!matched)
     {
-        badBuffer("gfx1250 split-KV: cannot bind preparation device");
+        return nullptr;
     }
-    const hipError_t status
-        = matched->prefix
-              ? fp32_prefix::resolveKernels(matched->onlinePrefix)
-              : splitkv::resolveKernels(matched->bf16, matched->paged, matched->args.base);
-    if(status != hipSuccess)
-    {
-        throw hipdnn_plugin_sdk::HipdnnPluginException(
-            HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
-            std::string("gfx1250 split-KV kernel resolution failed: ") + hipGetErrorString(status));
-    }
-    return std::make_unique<SplitKvPlan>(*matched, context.deviceId);
+    return buildPlan(*matched, context.deviceId);
 }
 } // namespace hip_kernel_provider::gfx1250_sdpa_engine

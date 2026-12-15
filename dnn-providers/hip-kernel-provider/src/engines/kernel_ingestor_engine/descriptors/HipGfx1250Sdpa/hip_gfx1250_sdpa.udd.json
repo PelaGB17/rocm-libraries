@@ -1,6 +1,0 @@
-{
-  "version": "1.0",
-  "id": "d761f8aa-7b9f-5f7a-be96-96f43be2e0c5",
-  "name": "hip gfx1250 sdpa dispatch",
-  "dispatch_symbol": "hipkernel.hip_gfx1250_sdpa.dispatch"
-}

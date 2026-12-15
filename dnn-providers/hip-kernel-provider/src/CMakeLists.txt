@@ -150,7 +150,6 @@ endif()
 if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     set(_hkp_sdpa_dir "${CMAKE_CURRENT_SOURCE_DIR}/engines/gfx1250_sdpa_engine")
     target_sources(hip_kernel_provider_impl PRIVATE
-        "${_hkp_sdpa_dir}/AlgorithmEngine.cpp"
         "${_hkp_sdpa_dir}/Gfx1250SplitKvPlan.cpp"
         "${_hkp_sdpa_dir}/Gfx1250SingleVisibleBackwardPlan.cpp"
         "${_hkp_sdpa_dir}/Gfx1250ShortMhaBackwardPlan.cpp"

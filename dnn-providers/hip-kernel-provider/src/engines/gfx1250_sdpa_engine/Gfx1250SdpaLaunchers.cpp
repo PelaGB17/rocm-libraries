@@ -55,17 +55,20 @@ struct PackedModuleSpec
     std::string label;
 };
 
-std::filesystem::path findPackedKdp(const std::string& arch)
+std::vector<std::filesystem::path> findPackedKdps(const std::string& arch)
 {
     static constexpr const char* BUNDLE_DIR = "HipGfx1250Sdpa";
-    static constexpr const char* KDP_FILE = "hip_gfx1250_sdpa.kdp.json";
+    static constexpr std::array<std::string_view, 2> KDP_FILES{
+        "gfx1250_sdpa_split_kv.kdp.json",
+        "gfx1250_sdpa_grouped_bwd.kdp.json",
+    };
 
-    std::vector<std::filesystem::path> candidates;
+    std::vector<std::filesystem::path> baseDirs;
     for(const auto& root :
         hip_kernel_provider::kernel_ingestor_engine::descriptorSearchDirectories())
     {
-        candidates.push_back(root / arch / BUNDLE_DIR / KDP_FILE);
-        candidates.push_back(root / BUNDLE_DIR / KDP_FILE);
+        baseDirs.push_back(root / arch / BUNDLE_DIR);
+        baseDirs.push_back(root / BUNDLE_DIR);
     }
     try
     {
@@ -73,27 +76,32 @@ std::filesystem::path findPackedKdp(const std::string& arch)
         const auto pluginDir = asm_sdpa_engine::asm_kernels::currentPluginDirectory();
 #else
         const auto pluginDir = hipdnn_data_sdk::utilities::getLoadedLibraryDirectoryForAddress(
-            reinterpret_cast<const void*>(&findPackedKdp));
+            reinterpret_cast<const void*>(&findPackedKdps));
 #endif
-        candidates.push_back(pluginDir / "arch_content" / "hip-kernel-provider" / arch / BUNDLE_DIR
-                             / KDP_FILE);
+        baseDirs.push_back(pluginDir / "arch_content" / "hip-kernel-provider" / arch / BUNDLE_DIR);
     }
     catch(const std::runtime_error& e)
     {
         // Static test binary without a shared library path; earlier roots still cover it.
-        HIPDNN_PLUGIN_LOG_INFO("findPackedKdp: skipping pluginDir lookup (" << e.what() << ")");
+        HIPDNN_PLUGIN_LOG_INFO("findPackedKdps: skipping pluginDir lookup (" << e.what() << ")");
     }
 
+    std::vector<std::filesystem::path> found;
     std::error_code ec;
-    for(const auto& candidate : candidates)
+    for(const auto kdpFile : KDP_FILES)
     {
-        if(std::filesystem::is_regular_file(candidate, ec))
+        for(const auto& dir : baseDirs)
         {
-            return candidate;
+            const auto candidate = dir / kdpFile;
+            if(std::filesystem::is_regular_file(candidate, ec))
+            {
+                found.push_back(candidate);
+                break;
+            }
+            ec.clear();
         }
-        ec.clear();
     }
-    return {};
+    return found;
 }
 
 std::unordered_map<std::string, PackedModuleSpec>
@@ -187,7 +195,7 @@ public:
         {
             return locked == KpackAvailability::AVAILABLE;
         }
-        const bool available = !findPackedKdp("gfx1250").empty();
+        const bool available = !findPackedKdps("gfx1250").empty();
         _kpackAvailable.store(available ? KpackAvailability::AVAILABLE
                                         : KpackAvailability::UNAVAILABLE,
                               std::memory_order_release);
@@ -347,12 +355,19 @@ private:
             }
         }
 
-        const auto kdpPath = findPackedKdp(arch);
-        if(kdpPath.empty())
+        const auto kdpPaths = findPackedKdps(arch);
+        if(kdpPaths.empty())
         {
             return false;
         }
-        const auto specs = parsePackedKdp(kdpPath);
+        std::unordered_map<std::string, PackedModuleSpec> specs;
+        for(const auto& kdpPath : kdpPaths)
+        {
+            for(auto& [name, spec] : parsePackedKdp(kdpPath))
+            {
+                specs.emplace(name, std::move(spec));
+            }
+        }
         if(specs.empty())
         {
             return false;

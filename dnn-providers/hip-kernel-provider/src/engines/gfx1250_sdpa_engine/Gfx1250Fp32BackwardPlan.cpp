@@ -543,8 +543,7 @@ std::optional<Problem> match(const MatchContext& context)
     }
     const auto scale = node.scale_tensor_uid();
     p.args.scale = node.attn_scale_value().value_or(1.0F);
-    if((scale.has_value() && node.attn_scale_value().has_value())
-       || !std::isfinite(p.args.scale)
+    if((scale.has_value() && node.attn_scale_value().has_value()) || !std::isfinite(p.args.scale)
        || std::fabs(static_cast<double>(p.args.scale))
               > kernel_ingestor_engine::sdpa_graph::MAX_SOFTMAX_SCALE
        || !bindScalar(context, scale, false, p.scale) || !bindBand(node, p.args)
@@ -777,6 +776,37 @@ std::optional<size_t> fp32FallbackWorkspace(const MatchContext& context, size_t 
 {
     const auto problem = match(context);
     return problem ? std::optional<size_t>{selectWorkspace(*problem, cap).bytes} : std::nullopt;
+}
+
+std::optional<size_t>
+    fp32BackwardWorkspaceForTier(const MatchContext& context, Fp32BackwardTier tier, size_t maxCap)
+{
+    const auto problem = match(context);
+    if(!problem)
+    {
+        return std::nullopt;
+    }
+    if(tier == Fp32BackwardTier::SCALAR)
+    {
+        return size_t{0};
+    }
+    const auto full = selectWorkspace(*problem, maxCap);
+    if(tier == Fp32BackwardTier::BIAS_PARTIALS)
+    {
+        return full.biasPartialOffset != 0 ? std::optional<size_t>{full.bytes} : std::nullopt;
+    }
+    if(full.bytes == 0)
+    {
+        return std::nullopt;
+    }
+    if(full.biasPartialOffset == 0)
+    {
+        return full.bytes;
+    }
+    const size_t rowDeltaBytes = full.bytes - full.biasPartialOffset * sizeof(float);
+    return selectWorkspace(*problem, rowDeltaBytes).bytes == rowDeltaBytes
+               ? std::optional<size_t>{rowDeltaBytes}
+               : std::nullopt;
 }
 
 std::unique_ptr<Plan> makeFp32FallbackPlan(const MatchContext& context, size_t cap)
