@@ -18,17 +18,22 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <system_error>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -169,6 +174,26 @@ public:
         return s_instance;
     }
 
+    bool isKpackAvailable()
+    {
+        const KpackAvailability cached = _kpackAvailable.load(std::memory_order_acquire);
+        if(cached != KpackAvailability::UNKNOWN)
+        {
+            return cached == KpackAvailability::AVAILABLE;
+        }
+        const std::lock_guard<std::mutex> lock(_mutex);
+        const KpackAvailability locked = _kpackAvailable.load(std::memory_order_relaxed);
+        if(locked != KpackAvailability::UNKNOWN)
+        {
+            return locked == KpackAvailability::AVAILABLE;
+        }
+        const bool available = !findPackedKdp("gfx1250").empty();
+        _kpackAvailable.store(available ? KpackAvailability::AVAILABLE
+                                        : KpackAvailability::UNAVAILABLE,
+                              std::memory_order_release);
+        return available;
+    }
+
     hipError_t
         getFunction(int ordinal, const char* moduleName, const char* symbolName, hipFunction_t* out)
     {
@@ -177,7 +202,7 @@ public:
             return hipErrorInvalidValue;
         }
 
-        const std::string fnKey = std::to_string(ordinal) + ":" + moduleName + ":" + symbolName;
+        const FunctionKeyView fnKey{ordinal, moduleName, symbolName};
         {
             const std::lock_guard<std::mutex> lock(_mutex);
             if(const auto it = _functions.find(fnKey); it != _functions.end())
@@ -229,8 +254,10 @@ public:
             }
 
             const std::lock_guard<std::mutex> lock(_mutex);
-            const auto it
-                = _functions.try_emplace(fnKey, FunctionEntry{func, std::move(program)}).first;
+            const auto it = _functions
+                                .try_emplace(FunctionKey{ordinal, moduleName, symbolName},
+                                             FunctionEntry{func, std::move(program)})
+                                .first;
             *out = it->second.func;
             return hipSuccess;
         }
@@ -249,11 +276,54 @@ public:
             const std::lock_guard<std::mutex> lock(_mutex);
             _functions.clear();
             _specsByArch.clear();
+            _kpackAvailable.store(KpackAvailability::UNKNOWN, std::memory_order_release);
         }
         _moduleCache.clear();
     }
 
 private:
+    enum class KpackAvailability : int
+    {
+        UNKNOWN = 0,
+        UNAVAILABLE = 1,
+        AVAILABLE = 2,
+    };
+
+    struct FunctionKey
+    {
+        int ordinal = 0;
+        std::string module;
+        std::string symbol;
+    };
+
+    struct FunctionKeyView
+    {
+        int ordinal = 0;
+        std::string_view module;
+        std::string_view symbol;
+    };
+
+    struct FunctionKeyLess
+    {
+        using is_transparent = void;
+
+        static std::tuple<int, std::string_view, std::string_view> tie(const FunctionKey& key)
+        {
+            return {key.ordinal, key.symbol, key.module};
+        }
+
+        static std::tuple<int, std::string_view, std::string_view> tie(const FunctionKeyView& key)
+        {
+            return {key.ordinal, key.symbol, key.module};
+        }
+
+        template <typename Lhs, typename Rhs>
+        bool operator()(const Lhs& lhs, const Rhs& rhs) const
+        {
+            return tie(lhs) < tie(rhs);
+        }
+    };
+
     struct FunctionEntry
     {
         hipFunction_t func = nullptr;
@@ -301,8 +371,9 @@ private:
 
     hip_kernel_provider::compilation::KpackModuleCache _moduleCache;
     std::mutex _mutex;
+    std::atomic<KpackAvailability> _kpackAvailable{KpackAvailability::UNKNOWN};
     std::unordered_map<std::string, std::unordered_map<std::string, PackedModuleSpec>> _specsByArch;
-    std::unordered_map<std::string, FunctionEntry> _functions;
+    std::map<FunctionKey, FunctionEntry, FunctionKeyLess> _functions;
 };
 
 hipError_t launchKernel(const char* moduleName,
@@ -346,6 +417,11 @@ hipError_t resolveSymbol(const char* moduleName, const char* symbolName)
 
 namespace hip_kernel_provider::gfx1250_sdpa_engine
 {
+bool isHipGfx1250SdpaKpackAvailable()
+{
+    return KpackSdpaLoader::instance().isKpackAvailable();
+}
+
 void resetKpackModuleCache()
 {
     KpackSdpaLoader::instance().reset();
@@ -939,28 +1015,110 @@ constexpr const char* HSACO = "Gfx1250SplitKv";
 constexpr int R = QUERY_TILE;
 constexpr int N = 32;
 
+size_t dimIndex(int dim)
+{
+    switch(dim)
+    {
+    case 64:
+        return 0;
+    case HEAD_DIM:
+        return 1;
+    case 256:
+        return 2;
+    default:
+        return 3;
+    }
+}
+
 bool validDim(int dim)
 {
-    return dim == 64 || dim == HEAD_DIM || dim == 256;
+    return dimIndex(dim) < 3;
 }
 
-std::string denseSegSymbol(bool bf16, const Forward& p)
+const char* denseSegSymbol(bool bf16, const Forward& p)
 {
+    static constexpr std::array<const char*, 36> SYMBOLS = {
+        "hkp_splitkv_seg_fp16_64_s0_a0_m0",  "hkp_splitkv_seg_fp16_64_s0_a1_m0",
+        "hkp_splitkv_seg_fp16_64_s0_a0_m1",  "hkp_splitkv_seg_fp16_64_s1_a0_m0",
+        "hkp_splitkv_seg_fp16_64_s1_a1_m0",  "hkp_splitkv_seg_fp16_64_s1_a0_m1",
+        "hkp_splitkv_seg_fp16_128_s0_a0_m0", "hkp_splitkv_seg_fp16_128_s0_a1_m0",
+        "hkp_splitkv_seg_fp16_128_s0_a0_m1", "hkp_splitkv_seg_fp16_128_s1_a0_m0",
+        "hkp_splitkv_seg_fp16_128_s1_a1_m0", "hkp_splitkv_seg_fp16_128_s1_a0_m1",
+        "hkp_splitkv_seg_fp16_256_s0_a0_m0", "hkp_splitkv_seg_fp16_256_s0_a1_m0",
+        "hkp_splitkv_seg_fp16_256_s0_a0_m1", "hkp_splitkv_seg_fp16_256_s1_a0_m0",
+        "hkp_splitkv_seg_fp16_256_s1_a1_m0", "hkp_splitkv_seg_fp16_256_s1_a0_m1",
+        "hkp_splitkv_seg_bf16_64_s0_a0_m0",  "hkp_splitkv_seg_bf16_64_s0_a1_m0",
+        "hkp_splitkv_seg_bf16_64_s0_a0_m1",  "hkp_splitkv_seg_bf16_64_s1_a0_m0",
+        "hkp_splitkv_seg_bf16_64_s1_a1_m0",  "hkp_splitkv_seg_bf16_64_s1_a0_m1",
+        "hkp_splitkv_seg_bf16_128_s0_a0_m0", "hkp_splitkv_seg_bf16_128_s0_a1_m0",
+        "hkp_splitkv_seg_bf16_128_s0_a0_m1", "hkp_splitkv_seg_bf16_128_s1_a0_m0",
+        "hkp_splitkv_seg_bf16_128_s1_a1_m0", "hkp_splitkv_seg_bf16_128_s1_a0_m1",
+        "hkp_splitkv_seg_bf16_256_s0_a0_m0", "hkp_splitkv_seg_bf16_256_s0_a1_m0",
+        "hkp_splitkv_seg_bf16_256_s0_a0_m1", "hkp_splitkv_seg_bf16_256_s1_a0_m0",
+        "hkp_splitkv_seg_bf16_256_s1_a1_m0", "hkp_splitkv_seg_bf16_256_s1_a0_m1",
+    };
+    const size_t d = dimIndex(p.dim);
+    if(d >= 3)
+    {
+        return nullptr;
+    }
     const bool masked = p.left >= 0 || p.right >= 0;
-    const bool aligned = !masked && (p.sk % N == 0);
-    return std::string("hkp_splitkv_seg_") + (bf16 ? "bf16_" : "fp16_") + std::to_string(p.dim)
-           + (p.splits == 1 ? "_s1" : "_s0") + (aligned ? "_a1" : "_a0") + (masked ? "_m1" : "_m0");
+    size_t mode = 0;
+    if(masked)
+    {
+        mode = 2;
+    }
+    else if(p.sk % N == 0)
+    {
+        mode = 1;
+    }
+    const size_t idx = (static_cast<size_t>(bf16) * size_t{18}) + (d * size_t{6})
+                       + (static_cast<size_t>(p.splits == 1) * size_t{3}) + mode;
+    return SYMBOLS[idx];
 }
 
-std::string pagedSegSymbol(bool bf16, const Forward& p)
+const char* pagedSegSymbol(bool bf16, const Forward& p)
 {
-    return std::string("hkp_splitkv_paged_") + (bf16 ? "bf16_" : "fp16_") + std::to_string(p.dim)
-           + (p.splits == 1 ? "_s1" : "_s0");
+    static constexpr std::array<const char*, 12> SYMBOLS = {
+        "hkp_splitkv_paged_fp16_64_s0",
+        "hkp_splitkv_paged_fp16_64_s1",
+        "hkp_splitkv_paged_fp16_128_s0",
+        "hkp_splitkv_paged_fp16_128_s1",
+        "hkp_splitkv_paged_fp16_256_s0",
+        "hkp_splitkv_paged_fp16_256_s1",
+        "hkp_splitkv_paged_bf16_64_s0",
+        "hkp_splitkv_paged_bf16_64_s1",
+        "hkp_splitkv_paged_bf16_128_s0",
+        "hkp_splitkv_paged_bf16_128_s1",
+        "hkp_splitkv_paged_bf16_256_s0",
+        "hkp_splitkv_paged_bf16_256_s1",
+    };
+    const size_t d = dimIndex(p.dim);
+    if(d >= 3)
+    {
+        return nullptr;
+    }
+    const size_t idx = (static_cast<size_t>(bf16) * size_t{6}) + (d * size_t{2})
+                       + static_cast<size_t>(p.splits == 1);
+    return SYMBOLS[idx];
 }
 
-std::string mergeSymbol(bool bf16, int dim)
+const char* mergeSymbol(bool bf16, int dim)
 {
-    return std::string("hkp_splitkv_merge_") + (bf16 ? "bf16_" : "fp16_") + std::to_string(dim);
+    static constexpr std::array<const char*, 6> SYMBOLS = {
+        "hkp_splitkv_merge_fp16_64",
+        "hkp_splitkv_merge_fp16_128",
+        "hkp_splitkv_merge_fp16_256",
+        "hkp_splitkv_merge_bf16_64",
+        "hkp_splitkv_merge_bf16_128",
+        "hkp_splitkv_merge_bf16_256",
+    };
+    const size_t d = dimIndex(dim);
+    if(d >= 3)
+    {
+        return nullptr;
+    }
+    return SYMBOLS[(static_cast<size_t>(bf16) * size_t{3}) + d];
 }
 } // namespace
 
@@ -970,8 +1128,8 @@ hipError_t resolveKernels(bool bf16, bool paged, const Forward& shape)
     {
         return hipErrorInvalidValue;
     }
-    const std::string seg = paged ? pagedSegSymbol(bf16, shape) : denseSegSymbol(bf16, shape);
-    if(const auto status = resolveSymbol(HSACO, seg.c_str()); status != hipSuccess)
+    const char* seg = paged ? pagedSegSymbol(bf16, shape) : denseSegSymbol(bf16, shape);
+    if(const auto status = resolveSymbol(HSACO, seg); status != hipSuccess)
     {
         return status;
     }
@@ -979,7 +1137,7 @@ hipError_t resolveKernels(bool bf16, bool paged, const Forward& shape)
     {
         return hipSuccess;
     }
-    return resolveSymbol(HSACO, mergeSymbol(bf16, shape.dim).c_str());
+    return resolveSymbol(HSACO, mergeSymbol(bf16, shape.dim));
 }
 
 hipError_t
@@ -996,16 +1154,16 @@ hipError_t
         = static_cast<unsigned int>((shape.heads / shape.kvHeads * shape.sq + R - 1) / R);
     const auto gridY = static_cast<unsigned int>(shape.batch * shape.kvHeads);
     const auto gridZ = static_cast<unsigned int>(shape.splits);
-    const std::string seg = denseSegSymbol(bf16, shape);
+    const char* seg = denseSegSymbol(bf16, shape);
     if(const auto status
-       = launchKernel(HSACO, seg.c_str(), gridX, gridY, gridZ, 128, 1, 1, stream, params.data());
+       = launchKernel(HSACO, seg, gridX, gridY, gridZ, 128, 1, 1, stream, params.data());
        status != hipSuccess || shape.splits == 1)
     {
         return status;
     }
     const int64_t nrows = static_cast<int64_t>(shape.batch) * shape.heads * shape.sq;
     return launchKernel(HSACO,
-                        mergeSymbol(bf16, shape.dim).c_str(),
+                        mergeSymbol(bf16, shape.dim),
                         static_cast<unsigned int>((nrows + 3) / 4),
                         1,
                         1,
@@ -1032,9 +1190,9 @@ hipError_t launchPagedForward(bool bf16,
     const auto gridX = static_cast<unsigned int>((p.heads / p.kvHeads * p.sq + R - 1) / R);
     const auto gridY = static_cast<unsigned int>(p.batch * p.kvHeads);
     const auto gridZ = static_cast<unsigned int>(p.splits);
-    const std::string seg = pagedSegSymbol(bf16, p);
+    const char* seg = pagedSegSymbol(bf16, p);
     if(const auto status
-       = launchKernel(HSACO, seg.c_str(), gridX, gridY, gridZ, 128, 1, 1, stream, params.data());
+       = launchKernel(HSACO, seg, gridX, gridY, gridZ, 128, 1, 1, stream, params.data());
        status != hipSuccess || p.splits == 1)
     {
         return status;
@@ -1044,7 +1202,7 @@ hipError_t launchPagedForward(bool bf16,
     std::array<void*, 2> mergeParams = {&baseCopy, &baseBufCopy};
     const int64_t nrows = static_cast<int64_t>(p.batch) * p.heads * p.sq;
     return launchKernel(HSACO,
-                        mergeSymbol(bf16, p.dim).c_str(),
+                        mergeSymbol(bf16, p.dim),
                         static_cast<unsigned int>((nrows + 3) / 4),
                         1,
                         1,

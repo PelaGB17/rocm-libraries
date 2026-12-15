@@ -301,14 +301,14 @@ const SplitContent GFX942_CONTENT{
     "fmha_bwd_tailzero_gfx950_kernel_0"};
 
 const SplitContent GFX1250_CONTENT{
-    {{{"prep", 40, 14, 14, 12}, {"dkdv", 309, 122, 101, 86}, {"dq", 295, 111, 99, 85}}},
+    {{{"prep", 40, 14, 14, 12}, {"dkdv", 330, 131, 111, 88}, {"dq", 312, 118, 107, 87}}},
     {{16, 32, 48, 64, 80, 96, 128, 160, 192, 224, 256, 320, 384, 512}, true, true},
     {{16, 32, 48, 64, 80, 96, 128, 160, 192, 224, 256, 512}, true, true},
     {"bk"},
     0,
     {0},
     {0},
-    78,
+    88,
     "fmha_bwd_dbias_reduce_gfx11_kernel_0",
     "fmha_bwd_dbias_reduce_f32_gfx11_kernel_0",
     "fmha_bwd_dbias_reduce_f32_gfx11_kernel_0",
@@ -566,7 +566,7 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
         size_t guardedRows = 0;
         if(concrete)
         {
-            EXPECT_EQ(slot.packs.size(), slotName == "prep" ? 1U : slotName == "dkdv" ? 4U : 3U);
+            EXPECT_EQ(slot.packs.size(), slotName == "prep" ? 1U : 3U);
         }
         size_t kernels = 0;
         for(const auto& pack : slot.packs)
@@ -633,7 +633,9 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
                     else
                     {
                         ++guardedRows;
-                        EXPECT_FALSE(hasBias && guarded != 63);
+                        const bool biasPolicy = guarded == 63 || guarded == 64 || guarded == 65
+                                                || guarded == 1121 || guarded == 1122;
+                        EXPECT_FALSE(hasBias && !biasPolicy);
                         EXPECT_EQ(integer("has_dropout"), 0);
                     }
                     EXPECT_EQ(integer("hints"), 1);
@@ -688,10 +690,20 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
                     }
                     else
                     {
-                        EXPECT_EQ(floorLabel,
-                                  headDim == 512           ? "384"
-                                  : integer("padded") == 0 ? "tail"
-                                                           : "g1");
+                        std::string expectedFloor;
+                        if(headDim == 512)
+                        {
+                            expectedFloor = dtype == "fp32" ? "256" : "384";
+                        }
+                        else if(integer("padded") == 0)
+                        {
+                            expectedFloor = "tail";
+                        }
+                        else
+                        {
+                            expectedFloor = "g1";
+                        }
+                        EXPECT_EQ(floorLabel, expectedFloor);
                         const auto waves = integer("num_waves");
                         EXPECT_TRUE(waves == 1 || waves == 2 || waves == 4 || waves == 8
                                     || waves == 16);
@@ -809,8 +821,7 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
                     const auto& rungBelow = dtype == "fp32" ? rungBelowFp32 : rungBelow16Bit;
                     if(concrete && headDim == 512)
                     {
-                        // The widened tier does not start after the 256 donor rung.
-                        EXPECT_EQ(floorLabel, "384") << kernel.name;
+                        EXPECT_EQ(floorLabel, dtype == "fp32" ? "256" : "384") << kernel.name;
                     }
                     else if(shape.prepFloorIsRungBelow && rungBelow.count(headDim) == 1)
                     {
@@ -982,7 +993,16 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ShipsEverySplitRowOnceAndNoKernelInTwoSlots)
         }
         if(concrete)
         {
-            EXPECT_EQ(guardedRows, slotName == "prep" ? 0U : slotName == "dkdv" ? 73U : 51U);
+            size_t expectedGuarded = 52U;
+            if(slotName == "prep")
+            {
+                expectedGuarded = 0U;
+            }
+            else if(slotName == "dkdv")
+            {
+                expectedGuarded = 78U;
+            }
+            EXPECT_EQ(guardedRows, expectedGuarded);
         }
         EXPECT_EQ(kernels, expected.rows);
         EXPECT_EQ(kernelCount(slot), expected.rows);
@@ -1223,10 +1243,12 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, EveryKernelDeclaresItsSlotsSignature)
                                         *dtype == "fp32" ? dkdv : c2Producer);
                         const auto* policy = tryGetMetadataField<int64_t>(
                             kernel.metadata, "gfx1250_long_causal_bshd");
+                        const bool usesRuntimeMerge = policy != nullptr
+                                                      && (*policy == 64 || *policy == 65
+                                                          || *policy == 1121 || *policy == 1122);
                         expectSignature(kernel.name + " merge",
                                         kernel.sources.at("merge"),
-                                        policy != nullptr && *policy == 64 ? c2MergeRuntime
-                                                                           : c2Merge);
+                                        usesRuntimeMerge ? c2MergeRuntime : c2Merge);
                         continue;
                     }
                     // A dkdv row of V heads of its own: the dK-only and dV-only launches take
@@ -1847,11 +1869,13 @@ void expectGfx1250ProbeMatches(const std::array<std::vector<KernelDefinition>, 3
         check(dtype,
               {"width in the gap",
                300,
-               is16Bit ? std::array<int64_t, 3>{320, 320, 320} : std::array<int64_t, 3>{0, 0, 0}});
+               is16Bit ? std::array<int64_t, 3>{320, 320, 320}
+                       : std::array<int64_t, 3>{512, 512, 512}});
         check(dtype,
               {"exclusive wide floor",
                384,
-               is16Bit ? std::array<int64_t, 3>{384, 384, 384} : std::array<int64_t, 3>{0, 0, 0}});
+               is16Bit ? std::array<int64_t, 3>{384, 384, 384}
+                       : std::array<int64_t, 3>{512, 512, 512}});
         check(dtype, {"above wide floor", 392, {512, 512, 512}});
         check(dtype, {"wide causal", 512, {512, 512, 512}, "none", "aligned", "causal"});
         check(dtype,

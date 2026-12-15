@@ -213,20 +213,21 @@ DVC artifacts.
   requirement; the FlyDSL split path remains eligible.
 
 Both honor `global.workspace_size_limit` with an internal 16 MiB ceiling.
-Default ordering prefers qualified fast routes and leaves the general
-backward tier behind the eligible split packs. Explicit engine selection
-and workspace caps remain available for qualification.
-On gfx1250, when the FlyDSL prefill engine is applicable, it ranks ahead of
-general FlyDSL for packed BSHD BF16 MHA with D192 Q/K,
-D128 V/O, equal query and KV lengths in [2048, 32768] divisible by 128, no
-mask, and no Stats. Unmasked BF16 BSHD D256 MHA decode at H16 and
-Q1/KV2048 uses eight native split-KV slices at B8 and four at B16 when the
-workspace cap permits, with smaller split counts under tighter caps.
-When the concrete FlyDSL decode pack is installed, dense unmasked BF16 Q1
-with equal D128 or D256 heads can use `hipkernel:flydsl_sdpa_rdna_decode`.
-It shares each KV tile across the query group and merges partials only
-when more than one split is used. The native split-KV engine remains
-available for its wider feature set and explicit selection.
+Default gfx1250 engine ordering (`ENGINE_ORDER_RULES` in `IngestorPacks.hpp`):
+- Forward: `hipkernel:flydsl_sdpa_rdna_decode` and
+  `hipkernel:flydsl_sdpa_gfx1250_prefill` rank ahead of
+  `hipkernel:flydsl_sdpa_gfx1250`, and all three FlyDSL forward engines rank
+  ahead of `hipkernel:gfx1250_sdpa_split_kv`.
+- Backward: `hipkernel:flydsl_sdpa_bwd_decode`,
+  `hipkernel:flydsl_sdpa_bwd_direct`, and
+  `hipkernel:flydsl_sdpa_bwd_selective` (with `direct` ahead of `selective`)
+  rank ahead of `hipkernel:flydsl_sdpa_bwd_split`, and all four FlyDSL
+  backward engines rank ahead of `hipkernel:gfx1250_sdpa_grouped_bwd`.
+Explicit engine selection and workspace caps remain available for
+qualification. When the concrete FlyDSL decode pack is installed, dense
+unmasked BF16/FP16 decode with equal D64, D128, or D256 heads can use
+`hipkernel:flydsl_sdpa_rdna_decode`, while `hipkernel:gfx1250_sdpa_split_kv`
+remains available for its wider feature set and explicit selection.
 
 Within the FlyDSL prefill engine, the single-KV-tile objects serve dense
 top-left causal attention with no finite left window: BF16/FP16 D128 and

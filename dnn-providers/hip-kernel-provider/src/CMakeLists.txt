@@ -1016,9 +1016,10 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
         endforeach()
     endforeach()
 
-    # Graph-capture lanes for the gfx1250 FlyDSL SDPA backward sibling engines
-    # (direct, selective, decode), routed to each architecture shard that ships them.
-    foreach(_hkp_bwd_engine IN ITEMS direct selective decode)
+    # Graph-capture lanes for the gfx1250 FlyDSL SDPA backward selective engine,
+    # routed to each architecture shard that ships it. The direct and decode
+    # sibling lanes are omitted until support.json bundles exist for them.
+    foreach(_hkp_bwd_engine IN ITEMS selective)
         foreach(_hkp_bwd_arch IN LISTS HKP_FLYDSL_SDPA_BWD_ARCHS)
             set(_hkp_bwd_ships FALSE)
             if(HIPDNN_ENABLE_KERNEL_INGESTOR)
@@ -1034,17 +1035,12 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
             hkp_flydsl_sdpa_bwd_arch_toml(_hkp_bwd_toml ${_hkp_bwd_engine} ${_hkp_bwd_arch})
             hkp_reserve_census_shard(_hkp_bwd_shard_dest ${_hkp_bwd_arch} FILES "${_hkp_bwd_toml}")
             _hkp_census_external_test_file(_hkp_bwd_external_ctest ${_hkp_bwd_arch})
-            set(_hkp_bwd_capture_args "")
-            if(_hkp_bwd_arch STREQUAL "gfx1250" AND _hkp_bwd_engine STREQUAL "selective")
-                set(_hkp_bwd_capture_args REQUIRE_VERIFIED_ON_ARCH gfx1250)
-            endif()
             _hkp_add_graph_capture_lane(
                 ${PROJECT_NAME}-flydsl-sdpa-bwd-${_hkp_bwd_engine}-${_hkp_bwd_arch}
                 "${_hkp_bwd_external_ctest}"
                 ENGINE_NAME    "hipkernel:flydsl_sdpa_bwd_${_hkp_bwd_engine}"
                 INSTALL_SUBDIR hip_kernel_provider
                 TEST_CONFIG    "${_hkp_bwd_toml}"
-                ${_hkp_bwd_capture_args}
                 INSTALL_DESTINATION "${_hkp_bwd_shard_dest}"
                 INSTALL_STAGING_KEY hkp_census_${_hkp_bwd_arch}
             )

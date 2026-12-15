@@ -3,6 +3,7 @@
 
 #include "AlgorithmEngine.hpp"
 #include "AlgorithmPlans.hpp"
+#include "SplitKvLaunch.hpp"
 #include "device/ScopedDevice.hpp"
 #include "engines/kernel_ingestor_engine/KernelIngestorEngine.hpp"
 #include "engines/kernel_ingestor_engine/packs/SdpaGraphMatch.hpp"
@@ -53,7 +54,8 @@ public:
 
     bool isApplicable(Handle& handle, const Graph& graph) const override
     {
-        return maxWorkspace(handle, graph, MAX_WORKSPACE).has_value();
+        return isHipGfx1250SdpaKpackAvailable()
+               && maxWorkspace(handle, graph, MAX_WORKSPACE).has_value();
     }
 
     void getDetails(Handle& handle,
@@ -123,6 +125,10 @@ private:
                const Graph& graph,
                F evaluate) const -> decltype(evaluate(std::declval<MatchContext>()))
     {
+        if(!isHipGfx1250SdpaKpackAvailable())
+        {
+            return {};
+        }
         int ordinal = -1;
         if(hipdnn_plugin_sdk::getDeviceFromStream(handle.getStream(), &ordinal) != hipSuccess
            || ordinal < 0)

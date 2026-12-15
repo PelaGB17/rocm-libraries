@@ -77,7 +77,7 @@ target_sources(hip_kernel_provider_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/serialization/TestSerializableSourceKind.cpp
 )
 
-if(HIPKERNELPROVIDER_ENABLE_GFX1250_SDPA_ALGORITHMS)
+if(HIPDNN_ENABLE_SDPA)
     target_sources(hip_kernel_provider_tests PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx1250ShortMhaBackward.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx1250SplitKv.cpp)

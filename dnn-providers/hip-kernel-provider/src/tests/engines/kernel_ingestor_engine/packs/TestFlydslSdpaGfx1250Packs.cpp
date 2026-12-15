@@ -231,14 +231,12 @@ TEST(TestFlydslSdpaGfx1250Packs, CumulativeLengthsReachTheMatcher)
         schema_gate::GatedEngine engine(set, "gfx1250");
         const auto recorder
             = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
-#ifdef HIPDNN_GFX1250_SDPA_ALGORITHMS
         if(std::string_view(name) == "hipkernel:flydsl_sdpa_gfx1250")
         {
             EXPECT_TRUE(engine.applicable(graph));
             EXPECT_TRUE(engine.providerApplicable(graph));
         }
         else
-#endif
         {
             EXPECT_FALSE(engine.applicable(graph));
             EXPECT_FALSE(engine.providerApplicable(graph));

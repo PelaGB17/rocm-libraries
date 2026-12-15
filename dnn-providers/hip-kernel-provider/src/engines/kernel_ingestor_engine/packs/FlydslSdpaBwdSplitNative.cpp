@@ -45,6 +45,9 @@
 #include "compilation/KpackKernelLoader.hpp"
 #include "compilation/KpackModuleCache.hpp"
 #include "core/Handle.hpp"
+#if defined(HIPDNN_FLYDSL_GFX1250_BWD_PITCH)
+#include "device/ScopedDevice.hpp"
+#endif
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
 #include "engines/kernel_ingestor_engine/IngestorLaunchRestore.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
@@ -1882,8 +1885,8 @@ bool matchesFp32D203Wmma(const MatchContext& context, const GraphFacts& facts)
     if(context.graph.nodeCount() != 1 || context.deviceProperties.warpSize != 32
        || hipdnn_plugin_sdk::stripArchFeatures(context.deviceProperties.gcnArchName) != "gfx1250"
        || facts.graphClass != CLASS_PLAIN || facts.dtype != "fp32" || facts.dropout || facts.dbias
-       || facts.batch < 1 || facts.numHeads != 10 || facts.numKvHeads != 2 || facts.numVHeads != 2
-       || facts.seqLenQ < 1 || facts.seqLenKv < 1 || facts.headDimQk != 203
+       || facts.batch != 1 || facts.numHeads != 10 || facts.numKvHeads != 2 || facts.numVHeads != 2
+       || facts.seqLenQ < 1 || facts.seqLenKv != 579 || facts.headDimQk != 203
        || facts.headDimV != 203)
     {
         return false;
@@ -4503,6 +4506,14 @@ public:
                                                 size_t scratchBytes) const override
     {
         const auto& split = dynamic_cast<const PreparedFlydslSdpaBwdSplit&>(prepared);
+        if(split.plan().repack.has_value())
+        {
+            serialization::refuseIngestorPlanSave(
+                serialization::IngestorPlanRefusal::INCOMPATIBLE,
+                "slot " + std::string(slotName(SLOT))
+                    + " requires FlydslSdpaBwdPitchCopy, which is not embedded in "
+                      "SlotStagePayload");
+        }
         serialization::SlotStagePayload stage;
         stage.name = slotName(SLOT);
         stage.kernelId = kernel.kernelId;
@@ -4712,6 +4723,11 @@ private:
             }
         }
         auto plan = planFor(SLOT, context, bound, kernel);
+        if(saved != nullptr && plan.repack.has_value())
+        {
+            refuseSlot("odd-pitch repack requires FlydslSdpaBwdPitchCopy, which is not embedded in "
+                       "SlotStagePayload");
+        }
         if constexpr(C2)
         {
             const auto row = readRow(kernel, SLOT);
@@ -5017,11 +5033,15 @@ private:
 #if defined(HIPDNN_FLYDSL_GFX1250_BWD_PITCH)
         if constexpr(SLOT == Slot::PREP || SLOT == Slot::DQ)
         {
-            if(plan.repack && resolveBwdPitchCopy(plan.repack->widthWords) != hipSuccess)
+            if(plan.repack)
             {
-                throw hipdnn_plugin_sdk::HipdnnPluginException(
-                    HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
-                    "flydsl_sdpa_bwd_split: failed to preload odd-pitch copy kernels");
+                const device::ScopedDevice bind(context.deviceId);
+                if(!bind.bound() || resolveBwdPitchCopy(plan.repack->widthWords) != hipSuccess)
+                {
+                    throw hipdnn_plugin_sdk::HipdnnPluginException(
+                        HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+                        "flydsl_sdpa_bwd_split: failed to preload odd-pitch copy kernels");
+                }
             }
         }
 #endif

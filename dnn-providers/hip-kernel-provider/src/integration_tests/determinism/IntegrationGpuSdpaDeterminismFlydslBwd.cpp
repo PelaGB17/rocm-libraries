@@ -132,6 +132,8 @@ struct BwdCase
     int64_t headSize = 64;
     /// Causal, bottom-right aligned (right bound 0).
     bool causal = false;
+    /// Keep packed BSHD row pitch (headSize) instead of rounding up to a 16-byte vector.
+    bool packedPitch = false;
     std::optional<BiasSpec> bias;
     /// Per-batch lengths of both Q and K with padding_mask; dense when empty.
     std::vector<int32_t> seqLens;
@@ -149,6 +151,12 @@ struct BwdCase
 [[maybe_unused]] BwdCase withCausal(BwdCase graph)
 {
     graph.causal = true;
+    return graph;
+}
+
+[[maybe_unused]] BwdCase withPackedPitch(BwdCase graph)
+{
+    graph.packedPitch = true;
     return graph;
 }
 
@@ -358,7 +366,8 @@ struct BwdCase
     const auto& c = graphCase;
     const int64_t valueHeads = c.valueHeads.value_or(c.kvHeads);
     const int64_t vector = c.dataType == DataType::FLOAT ? 4 : 8;
-    const int64_t pitch = (c.headSize + vector - 1) / vector * vector;
+    const int64_t pitch
+        = c.packedPitch ? c.headSize : (((c.headSize + vector - 1) / vector) * vector);
     const auto tokenMajor = [pitch](int64_t heads, int64_t seq) {
         return std::vector<int64_t>{seq * heads * pitch, pitch, heads * pitch, 1};
     };
@@ -1074,6 +1083,18 @@ std::vector<DeterminismRow> flydslBackwardRows()
                 "Bf16Hd64ValueHeadsPadding",
                 all,
                 withLens(withValueHeads(withHeads(graphOf(BF16, 64), 8, 2), 4), {128, 77}));
+
+        // Concrete gfx1250 split backward routes: D=320 (bf16), fp32 D=300 (257..384),
+        // oddPitchLayout (packed BSHD D=59), and gfx1250_long_causal_bshd (Sq=Skv=512).
+        const std::vector<std::string> gfx1250 = {"gfx1250"};
+        addCase(rows, SPLIT, "Bf16Hd320", gfx1250, withBatchHeads(graphOf(BF16, 320), 1, 2));
+        addCase(rows, SPLIT, "F32Hd300", gfx1250, withBatchHeads(graphOf(F32, 300), 1, 2));
+        addCase(rows, SPLIT, "Bf16Hd59OddPitch", gfx1250, withPackedPitch(graphOf(BF16, 59)));
+        addCase(rows,
+                SPLIT,
+                "Bf16Hd128LongCausalBshd",
+                gfx1250,
+                withCausal(withBatchHeads(withSeq(graphOf(BF16, 128), 512, 512), 1, 2)));
     }
 #endif
     return rows;

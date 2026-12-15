@@ -937,7 +937,6 @@ TEST(TestFlydslSdpaGfx1250Graph, CompactBottomRightBandsMatchButSchemaOnlyFeatur
     }
 }
 
-#ifdef HIPDNN_GFX1250_SDPA_ALGORITHMS
 TEST(TestFlydslSdpaGfx1250Graph, CuSeqLenAdmitsValidShapesAndComputesWorkspace)
 {
     const auto makeCuSeqLenGraph = [](SdpaGraphSpec spec,
@@ -1009,11 +1008,10 @@ TEST(TestFlydslSdpaGfx1250Graph, CuSeqLenAdmitsValidShapesAndComputesWorkspace)
                                      devicePropertiesFor("gfx1201"));
         EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_GFX1250, rdnaGraph.context()).has_value());
 
-        // Workspace must be non-zero for [B] conversion (256-byte aligned per side).
+        // Native cu_seq_len requires 0 workspace bytes.
         const size_t ws = dispatchHandler(FLYDSL_SDPA_GFX1250)
                               .workspaceBytes(graph.context(), *bound, generalCandidate(spec));
-        EXPECT_GE(ws, 2 * static_cast<size_t>(spec.batch) * sizeof(int32_t));
-        EXPECT_EQ(ws, 512U);
+        EXPECT_EQ(ws, 0U);
     }
 
     // 2. Packed (THD with ragged_offset_tensor_uid) + cu_seq_len_q/kv + padding_mask=true.
@@ -1067,7 +1065,6 @@ TEST(TestFlydslSdpaGfx1250Graph, CuSeqLenAdmitsValidShapesAndComputesWorkspace)
         EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_GFX1250, badBoth.context()).has_value());
     }
 }
-#endif // HIPDNN_GFX1250_SDPA_ALGORITHMS
 
 TEST(TestFlydslSdpaGfx1250Graph, HelperSelectionCannotEscapeItsSiblingDirectory)
 {

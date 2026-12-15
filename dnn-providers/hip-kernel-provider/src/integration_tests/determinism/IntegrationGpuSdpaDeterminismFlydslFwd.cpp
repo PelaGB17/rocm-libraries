@@ -488,7 +488,7 @@ std::vector<DeterminismRow> flydslForwardRows()
             shaped(F16, {1, 8, 1, 4, 8192, 128}, true),
             {},
             split);
-        // Concrete gfx1250 objects: dense BF16/FP16 Q1 at D64/D128/D256, causal=0 and
+        // Concrete gfx1250 objects: dense BF16/FP16 Q1..16 at D64/D128/D256, causal=0 and
         // (for BF16 D128/D256) causal=1 (sdpa_rdna_decode/gfx1250.SOURCE.md).
         add(rows,
             DECODE,
@@ -509,6 +509,27 @@ std::vector<DeterminismRow> flydslForwardRows()
             "Bf16Hd256DvSplitCausal",
             gfx1250,
             shaped(BF16, {1, 4, 1, 1, 16384, 256}, true),
+            {},
+            split);
+        add(rows,
+            DECODE,
+            "F16Hd64Split",
+            gfx1250,
+            shaped(F16, {1, 4, 2, 1, 16384, 64}, false),
+            {},
+            split);
+        add(rows,
+            DECODE,
+            "F16Hd256DvSplit",
+            gfx1250,
+            shaped(F16, {1, 4, 1, 1, 16384, 256}, false),
+            {},
+            split);
+        add(rows,
+            DECODE,
+            "Bf16Hd128Sq4Split",
+            gfx1250,
+            shaped(BF16, {1, 4, 2, 4, 16384, 128}, false),
             {},
             split);
     }

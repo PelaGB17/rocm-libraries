@@ -7,6 +7,11 @@
 
 #include "engines/kernel_ingestor_engine/descriptors/HipGfx1250Sdpa/kernels/SplitKvContract.hpp"
 
+namespace hip_kernel_provider::gfx1250_sdpa_engine
+{
+bool isHipGfx1250SdpaKpackAvailable();
+} // namespace hip_kernel_provider::gfx1250_sdpa_engine
+
 namespace hip_kernel_provider::gfx1250_sdpa_engine::splitkv
 {
 hipError_t resolveKernels(bool bf16, bool paged, const Forward& shape);
