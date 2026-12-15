@@ -541,7 +541,7 @@
         "revision": "1.0"
       }
     ],
-    "selector_revision": "generic-untuned-v1/4c2674e9da604ffd57d9d11033d492ac1686030f0b8819438668cffc74b11cad",
+    "selector_revision": "generic-untuned-v1/bcfe2bf9007adff4becb5d0773de547f4e1c8af6450018be857354c110743508",
     "feature_semantics_revision": 2,
     "x-restamps": [
       {
@@ -560,6 +560,13 @@
           "graph.logical_bytes",
           "graph.nodes[0].flops"
         ]
+      },
+      {
+        "member": "selector_revision",
+        "from": "generic-untuned-v1/4c2674e9da604ffd57d9d11033d492ac1686030f0b8819438668cffc74b11cad",
+        "to": "generic-untuned-v1/bcfe2bf9007adff4becb5d0773de547f4e1c8af6450018be857354c110743508",
+        "proof": "forced",
+        "reason": "Added gfx1250-only KMD field gfx1250_long_causal_bshd (default 0) to shared sdpa_bwd_{dkdv,dq} KMDs when consolidating sdpa_bwd_split UED (PR #17711). All non-gfx1250 code objects and dispatch decisions are unchanged (field is identically 0 on non-gfx1250 arches)."
       }
     ]
   },
