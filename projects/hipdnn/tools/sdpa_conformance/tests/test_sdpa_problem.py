@@ -345,3 +345,36 @@ def test_token_offset_fits_int32_even_when_element_offset_does_not(
         build()
     assert error.value.direction == "fwd"
     assert "token offsets" in error.value.reason and "INT32" in error.value.reason
+
+
+def test_negative_int32_ragged_offset_is_declined():
+    """Negative INT32 ragged offsets must be declined just like negative INT64 offsets."""
+    heads, feat, tokens = 4, 16, 4
+    base = torch.empty(tokens, heads, feat, device="meta")
+    view = base.permute(1, 0, 2).unsqueeze(0)
+    stats = torch.empty(tokens, heads, device="meta").permute(1, 0)[None, :, :, None]
+    pos = torch.tensor([-1, tokens], dtype=torch.int32)
+    lens = torch.tensor([tokens], dtype=torch.int32)
+    varlen = Varlen(lens, lens.clone(), pos, pos.clone(), tokens, tokens)
+
+    with pytest.raises(EngineDeclined) as error:
+        forward_problem(view, view, view, view, stats, 0.5, None, None, None, varlen)
+    assert error.value.direction == "fwd"
+    assert "token offsets" in error.value.reason and "INT32" in error.value.reason
+
+
+def test_meta_int64_ragged_offset_skips_range_check():
+    """Meta-device INT64 ragged offsets must convert to INT32 without reading values."""
+    heads, feat, tokens = 4, 16, 4
+    base = torch.empty(tokens, heads, feat, device="meta")
+    view = base.permute(1, 0, 2).unsqueeze(0)
+    stats = torch.empty(tokens, heads, device="meta").permute(1, 0)[None, :, :, None]
+    pos = torch.empty(2, dtype=torch.int64, device="meta")
+    lens = torch.empty(1, dtype=torch.int32, device="meta")
+    varlen = Varlen(lens, lens.clone(), pos, pos.clone(), tokens, tokens)
+
+    prob = forward_problem(view, view, view, view, stats, 0.5, None, None, None, varlen)
+    offsets = prob.tensors[prob.slots["q"].ragged]
+    assert offsets.dtype == torch.int32
+    assert offsets.device.type == "meta"
+    assert tuple(offsets.shape) == (2, 1, 1, 1)

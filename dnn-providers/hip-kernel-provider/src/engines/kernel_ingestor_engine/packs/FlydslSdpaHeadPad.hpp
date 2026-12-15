@@ -862,7 +862,8 @@ inline bool hasHeadPadKernel(const KernelDefinition& attention)
  */
 template <std::optional<BoundTokens> (*GRAPH_MATCH)(const MatchContext&),
           bool (*KERNEL_MATCH)(const MatchContext&, const BoundTokens&, const KernelDefinition&),
-          double (*SCORE)(const MatchContext&, const BoundTokens&, const KernelDefinition&)>
+          double (*SCORE)(const MatchContext&, const BoundTokens&, const KernelDefinition&),
+          bool (*USE_ORIGINAL)(const KernelDefinition&) = nullptr>
 struct HeadPadMatchers
 {
     static std::optional<BoundTokens> graphMatches(const MatchContext& context)
@@ -884,7 +885,7 @@ struct HeadPadMatchers
                               const BoundTokens& bound,
                               const KernelDefinition& kernel)
     {
-        if(!needsHeadPad(context))
+        if(!needsHeadPad(context) || (USE_ORIGINAL != nullptr && USE_ORIGINAL(kernel)))
         {
             return KERNEL_MATCH(context, bound, kernel);
         }
@@ -896,7 +897,7 @@ struct HeadPadMatchers
     static double
         score(const MatchContext& context, const BoundTokens& bound, const KernelDefinition& kernel)
     {
-        if(!needsHeadPad(context))
+        if(!needsHeadPad(context) || (USE_ORIGINAL != nullptr && USE_ORIGINAL(kernel)))
         {
             return SCORE(context, bound, kernel);
         }

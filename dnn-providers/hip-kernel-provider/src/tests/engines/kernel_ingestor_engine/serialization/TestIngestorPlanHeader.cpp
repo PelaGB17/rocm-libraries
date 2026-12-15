@@ -8,8 +8,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <exception>
 #include <initializer_list>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -25,6 +27,7 @@
 #include <hipdnn_plugin_sdk/ingestor/GenericPlan.hpp>
 #include <hipdnn_plugin_sdk/ingestor/IDeviceResolver.hpp>
 #include <hipdnn_plugin_sdk/ingestor/IKernelDispatchHandler.hpp>
+#include <hipdnn_plugin_sdk/ingestor/SlotProgramBenchmark.hpp>
 
 #include "engines/kernel_ingestor_engine/IngestorPlanCapture.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPlanRestore.hpp"
@@ -423,6 +426,156 @@ SlotProgramPayload makeValidSlotProgramPayload()
     return payload;
 }
 
+class ScopedDispatchRegistration
+{
+public:
+    ScopedDispatchRegistration(
+        std::string symbol,
+        const hipdnn_plugin_sdk::ingestor::IKernelDispatchHandler<Handle>* handler)
+        : _symbol(std::move(symbol))
+    {
+        hipdnn_plugin_sdk::ingestor::DispatchRegistry<Handle>::registerSymbol(_symbol, handler);
+    }
+
+    ~ScopedDispatchRegistration() noexcept
+    {
+        if(!_symbol.empty())
+        {
+            try
+            {
+                hipdnn_plugin_sdk::ingestor::DispatchRegistry<Handle>::unregisterSymbol(_symbol);
+            }
+            catch(...)
+            {
+                std::terminate();
+            }
+        }
+    }
+
+    ScopedDispatchRegistration(const ScopedDispatchRegistration&) = delete;
+    ScopedDispatchRegistration& operator=(const ScopedDispatchRegistration&) = delete;
+
+    ScopedDispatchRegistration(ScopedDispatchRegistration&& other) noexcept
+        : _symbol(std::move(other._symbol))
+    {
+        other._symbol.clear();
+    }
+
+    ScopedDispatchRegistration& operator=(ScopedDispatchRegistration&&) = delete;
+
+private:
+    std::string _symbol;
+};
+
+struct RawSlotLaunch
+{
+    std::string name;
+    fb::SourceKind sourceKind = fb::SourceKind::KPACK;
+    std::string symbol = "k";
+    std::string target = "gfx1250";
+    std::vector<uint8_t> codeObject = {42};
+    std::optional<std::string> sha256;
+};
+
+struct RawSlotStage
+{
+    std::string name = "prep";
+    std::string dispatchSymbol = "d";
+    std::optional<uint64_t> scratchBytes = 64;
+    std::vector<RawSlotLaunch> launches;
+};
+
+struct RawSlotProgram
+{
+    std::vector<uint8_t> graph = {1};
+    std::optional<uint64_t> alignedSharedBytes = 64;
+    std::optional<uint64_t> workspaceBytes = 128;
+    std::vector<RawSlotStage> stages;
+    std::string providerVersion = "test";
+};
+
+RawSlotProgram makeValidRawSlotProgram()
+{
+    RawSlotProgram raw;
+    RawSlotStage stage;
+    RawSlotLaunch launch;
+    launch.name = "l0";
+    stage.launches.push_back(std::move(launch));
+    raw.stages.push_back(std::move(stage));
+    return raw;
+}
+
+// Builds a sealed kind 3 payload directly with the generated FlatBuffers builder,
+// bypassing encodeSlotProgram()'s writer checks so readSlotProgram() can be tested on
+// corrupt bodies.
+std::vector<uint8_t> buildRawSlotProgramPayload(const RawSlotProgram& raw)
+{
+    flatbuffers::FlatBufferBuilder builder;
+    std::vector<flatbuffers::Offset<fb::SlotStage>> stageOffsets;
+    stageOffsets.reserve(raw.stages.size());
+    for(const RawSlotStage& stage : raw.stages)
+    {
+        std::vector<flatbuffers::Offset<fb::SlotLaunch>> launchOffsets;
+        launchOffsets.reserve(stage.launches.size());
+        for(const RawSlotLaunch& launch : stage.launches)
+        {
+            const auto signature
+                = builder.CreateVector(std::vector<flatbuffers::Offset<fb::KernelArgument>>{});
+            builder.ForceVectorAlignment(launch.codeObject.size(), sizeof(uint8_t), ALIGNMENT);
+            const auto codeBytes = builder.CreateVector(launch.codeObject);
+            const auto symbol = builder.CreateString(launch.symbol);
+            const auto target = builder.CreateString(launch.target);
+            const auto digest
+                = builder.CreateString(launch.sha256.value_or(sha256Of(launch.codeObject)));
+            const auto image = fb::CreateKernelImage(
+                builder, launch.sourceKind, symbol, target, digest, signature, codeBytes);
+            const auto launchName = builder.CreateString(launch.name);
+            launchOffsets.push_back(fb::CreateSlotLaunch(builder, launchName, image));
+        }
+        const auto launchesVector = builder.CreateVector(launchOffsets);
+        const auto valuesVector
+            = builder.CreateVector(std::vector<flatbuffers::Offset<fb::LaunchValue>>{});
+        const auto dispatchSymbol = builder.CreateString(stage.dispatchSymbol);
+        const auto dispatchData = fb::CreateDispatchData(builder, dispatchSymbol, valuesVector);
+        const auto stageName = builder.CreateString(stage.name);
+        const fb::Uuid kernelId;
+
+        fb::SlotStageBuilder stageBuilder(builder);
+        stageBuilder.add_name(stageName);
+        stageBuilder.add_kernel_descriptor_id(&kernelId);
+        stageBuilder.add_dispatch_data(dispatchData);
+        if(stage.scratchBytes.has_value())
+        {
+            stageBuilder.add_scratch_bytes(*stage.scratchBytes);
+        }
+        stageBuilder.add_launches(launchesVector);
+        stageOffsets.push_back(stageBuilder.Finish());
+    }
+
+    builder.ForceVectorAlignment(raw.graph.size(), sizeof(uint8_t), ALIGNMENT);
+    const auto graphVector = builder.CreateVector(raw.graph);
+    const auto stagesVector = builder.CreateVector(stageOffsets);
+    const auto version = builder.CreateString(raw.providerVersion);
+
+    fb::SlotProgramBuilder programBuilder(builder);
+    programBuilder.add_graph(graphVector);
+    if(raw.alignedSharedBytes.has_value())
+    {
+        programBuilder.add_aligned_shared_bytes(*raw.alignedSharedBytes);
+    }
+    if(raw.workspaceBytes.has_value())
+    {
+        programBuilder.add_workspace_bytes(*raw.workspaceBytes);
+    }
+    programBuilder.add_stages(stagesVector);
+    programBuilder.add_provider_version(version);
+    builder.Finish(programBuilder.Finish(), "HKSL");
+
+    const std::vector<uint8_t> body(builder.GetBufferPointer(),
+                                    builder.GetBufferPointer() + builder.GetSize());
+    return sealIngestorPlanBody(IngestorPlanKind::SLOT_PROGRAM, body);
+}
+
 TEST(TestIngestorPlanHeader, RefusesToResaveARestoredSlotProgram)
 {
     NullPreparedSlotHandler handler;
@@ -470,71 +623,226 @@ TEST(TestIngestorPlanHeader, RestoredSlotProgramRejectsInvalidInvariants)
 
 TEST(TestIngestorPlanHeader, SlotProgramCodecRejectsCorruptPayloads)
 {
-    const auto expectDecodeRefusal = [](SlotProgramPayload payload, const std::string& phrase) {
-        const auto encoded = encodeSlotProgram(std::move(payload));
+    const auto expectDecodeRefusal = [](const RawSlotProgram& raw, const std::string& phrase) {
+        const std::vector<uint8_t> encoded = buildRawSlotProgramPayload(raw);
         expectIngestorPlanRefusal(
-            [&] { static_cast<void>(decodeSlotProgram(encoded.bytes.get(), encoded.size)); },
+            [&] { static_cast<void>(decodeSlotProgram(encoded.data(), encoded.size())); },
             HIPDNN_PLUGIN_STATUS_INVALID_VALUE,
             phrase);
     };
 
     // shared > total
     {
-        auto payload = makeValidSlotProgramPayload();
-        payload.alignedSharedBytes = 256;
-        payload.workspaceBytes = 128;
-        expectDecodeRefusal(std::move(payload), "invalid slot program workspace");
+        auto raw = makeValidRawSlotProgram();
+        raw.alignedSharedBytes = 256;
+        raw.workspaceBytes = 128;
+        expectDecodeRefusal(raw, "invalid slot program workspace");
     }
     // scratch > total - shared
     {
+        auto raw = makeValidRawSlotProgram();
+        raw.stages[0].scratchBytes = 128;
+        expectDecodeRefusal(raw, "invalid slot name, scratch or launch count");
+    }
+    // empty graph
+    {
+        auto raw = makeValidRawSlotProgram();
+        raw.graph.clear();
+        expectDecodeRefusal(raw, "invalid slot program workspace, graph or stages");
+    }
+    // empty stages
+    {
+        auto raw = makeValidRawSlotProgram();
+        raw.stages.clear();
+        expectDecodeRefusal(raw, "invalid slot program workspace, graph or stages");
+    }
+    // empty stage name
+    {
+        auto raw = makeValidRawSlotProgram();
+        raw.stages[0].name.clear();
+        expectDecodeRefusal(raw, "invalid slot name, scratch or launch count");
+    }
+    // empty launches
+    {
+        auto raw = makeValidRawSlotProgram();
+        raw.stages[0].launches.clear();
+        expectDecodeRefusal(raw, "invalid slot name, scratch or launch count");
+    }
+    // duplicate stage names
+    {
+        auto raw = makeValidRawSlotProgram();
+        raw.stages.push_back(raw.stages[0]);
+        expectDecodeRefusal(raw, "invalid slot name, scratch or launch count");
+    }
+    // duplicate launch names
+    {
+        auto raw = makeValidRawSlotProgram();
+        raw.stages[0].launches.push_back(raw.stages[0].launches[0]);
+        expectDecodeRefusal(raw, "duplicate slot launch name");
+    }
+    // empty launch name in multi-launch stage
+    {
+        auto raw = makeValidRawSlotProgram();
+        RawSlotLaunch emptyLaunch;
+        emptyLaunch.name = "";
+        raw.stages[0].launches.push_back(std::move(emptyLaunch));
+        expectDecodeRefusal(raw, "empty launch name");
+    }
+    // bad kernel SHA-256
+    {
+        auto raw = makeValidRawSlotProgram();
+        raw.stages[0].launches[0].sha256
+            = "0000000000000000000000000000000000000000000000000000000000000000";
+        expectDecodeRefusal(raw, "kernel digest");
+    }
+    // unknown sourceKind
+    {
+        auto raw = makeValidRawSlotProgram();
+        raw.stages[0].launches[0].sourceKind = fb::SourceKind::UNSET;
+        expectDecodeRefusal(raw, "source kind");
+    }
+}
+
+TEST(TestIngestorPlanHeader, SlotProgramWriterInputsRejectInvalidPayloads)
+{
+    const auto expectEncodeError = [](SlotProgramPayload payload, const std::string& phrase) {
+        expectPluginInternalError([&] { static_cast<void>(encodeSlotProgram(std::move(payload))); },
+                                  phrase);
+    };
+
+    // empty providerVersion
+    {
         auto payload = makeValidSlotProgramPayload();
-        payload.stages[0].scratchBytes = 128;
-        expectDecodeRefusal(std::move(payload), "invalid slot name, scratch or launch count");
+        payload.providerVersion.clear();
+        expectEncodeError(std::move(payload), "provider version is empty");
     }
     // empty graph
     {
         auto payload = makeValidSlotProgramPayload();
         payload.graph.clear();
-        expectDecodeRefusal(std::move(payload), "invalid slot program workspace, graph or stages");
+        expectEncodeError(std::move(payload), "graph is empty");
     }
     // empty stages
     {
         auto payload = makeValidSlotProgramPayload();
         payload.stages.clear();
-        expectDecodeRefusal(std::move(payload), "invalid slot program workspace, graph or stages");
+        expectEncodeError(std::move(payload), "no stages");
     }
-    // empty launches
+    // alignedSharedBytes > workspaceBytes
     {
         auto payload = makeValidSlotProgramPayload();
-        payload.stages[0].launches.clear();
-        expectDecodeRefusal(std::move(payload), "invalid slot name, scratch or launch count");
+        payload.alignedSharedBytes = 256;
+        payload.workspaceBytes = 128;
+        expectEncodeError(std::move(payload), "shared workspace");
+    }
+    // empty stage name
+    {
+        auto payload = makeValidSlotProgramPayload();
+        payload.stages[0].name.clear();
+        expectEncodeError(std::move(payload), "name of slot stage 0 is empty");
     }
     // duplicate stage names
     {
         auto payload = makeValidSlotProgramPayload();
         payload.stages.push_back(payload.stages[0]);
-        expectDecodeRefusal(std::move(payload), "invalid slot name, scratch or launch count");
+        expectEncodeError(std::move(payload), "occurs more than once");
+    }
+    // scratchBytes > workspaceBytes - alignedSharedBytes
+    {
+        auto payload = makeValidSlotProgramPayload();
+        payload.stages[0].scratchBytes = 65;
+        expectEncodeError(std::move(payload), "scratch workspace");
+    }
+    // empty dispatchSymbol
+    {
+        auto payload = makeValidSlotProgramPayload();
+        payload.stages[0].dispatch.dispatchSymbol.clear();
+        expectEncodeError(std::move(payload), "dispatch symbol");
+    }
+    // empty launches
+    {
+        auto payload = makeValidSlotProgramPayload();
+        payload.stages[0].launches.clear();
+        expectEncodeError(std::move(payload), "no launches");
     }
     // duplicate launch names
     {
         auto payload = makeValidSlotProgramPayload();
         payload.stages[0].launches.push_back(payload.stages[0].launches[0]);
-        expectDecodeRefusal(std::move(payload), "duplicate slot launch name");
+        expectEncodeError(std::move(payload), "occurs more than once");
     }
-    // bad kernel SHA-256
+    // empty launch name when launches.size() > 1
     {
         auto payload = makeValidSlotProgramPayload();
-        payload.stages[0].launches[0].second.sha256
-            = "0000000000000000000000000000000000000000000000000000000000000000";
-        expectDecodeRefusal(std::move(payload), "kernel digest");
+        auto second = payload.stages[0].launches[0];
+        second.first.clear();
+        payload.stages[0].launches.push_back(std::move(second));
+        expectEncodeError(std::move(payload), "empty in a multi-launch stage");
     }
     // unknown sourceKind
     {
         auto payload = makeValidSlotProgramPayload();
         payload.stages[0].launches[0].second.sourceKind
             = static_cast<hipdnn_plugin_sdk::ingestor::KernelSourceKind>(99);
-        expectPluginInternalError([&] { static_cast<void>(encodeSlotProgram(std::move(payload))); },
-                                  "unknown slot launch source kind");
+        expectEncodeError(std::move(payload), "not a known kernel source kind");
+    }
+    // empty symbol
+    {
+        auto payload = makeValidSlotProgramPayload();
+        payload.stages[0].launches[0].second.symbol.clear();
+        expectEncodeError(std::move(payload), "kernel symbol");
+    }
+    // invalid sha256 (wrong length / non-lowercase hex)
+    {
+        auto payload = makeValidSlotProgramPayload();
+        payload.stages[0].launches[0].second.sha256 = "not-a-digest";
+        expectEncodeError(std::move(payload), "64 lowercase hex");
+    }
+    {
+        auto payload = makeValidSlotProgramPayload();
+        payload.stages[0].launches[0].second.sha256[0] = 'A';
+        expectEncodeError(std::move(payload), "64 lowercase hex");
+    }
+    // empty codeObject
+    {
+        auto payload = makeValidSlotProgramPayload();
+        payload.stages[0].launches[0].second.codeObject.clear();
+        payload.stages[0].launches[0].second.sha256 = sha256Of({});
+        expectEncodeError(std::move(payload), "code object");
+    }
+}
+
+TEST(TestIngestorPlanHeader, ReadSlotProgramPopulatesLaunchNameAndAcceptsValidNames)
+{
+    // Single-launch stage with empty launch name.
+    {
+        auto payload = makeValidSlotProgramPayload();
+        payload.stages[0].launches[0].first.clear();
+        const auto encoded = encodeSlotProgram(std::move(payload));
+        const auto decoded = decodeSlotProgram(encoded.bytes.get(), encoded.size);
+        ASSERT_EQ(decoded.stages.size(), 1U);
+        ASSERT_EQ(decoded.stages[0].launches.size(), 1U);
+        EXPECT_EQ(decoded.stages[0].launches[0].first, "");
+        EXPECT_EQ(decoded.stages[0].launches[0].second.launchName, "");
+    }
+
+    // Multi-launch stage with distinct non-empty launch names.
+    {
+        auto payload = makeValidSlotProgramPayload();
+        auto second = payload.stages[0].launches[0];
+        second.first = "epilogue";
+        second.second.symbol = "k_epilogue";
+        payload.stages[0].launches[0].first = "main";
+        payload.stages[0].launches.push_back(std::move(second));
+
+        const auto encoded = encodeSlotProgram(std::move(payload));
+        const auto decoded = decodeSlotProgram(encoded.bytes.get(), encoded.size);
+        ASSERT_EQ(decoded.stages.size(), 1U);
+        ASSERT_EQ(decoded.stages[0].launches.size(), 2U);
+        EXPECT_EQ(decoded.stages[0].launches[0].first, "main");
+        EXPECT_EQ(decoded.stages[0].launches[0].second.launchName, "main");
+        EXPECT_EQ(decoded.stages[0].launches[1].first, "epilogue");
+        EXPECT_EQ(decoded.stages[0].launches[1].second.launchName, "epilogue");
     }
 }
 
@@ -584,13 +892,17 @@ class RecordingSlotHandler final
       public ISlottedDispatchSerialization
 {
 public:
-    RecordingSlotHandler(std::string slotName,
-                         std::string dispatchSymbol,
-                         size_t scratchBytes,
-                         size_t alignedSharedBytes,
-                         std::vector<SlotLaunchRecord>* log,
-                         bool canSaveLaunchInputs = false,
-                         bool supportsAllLaunches = false)
+    RecordingSlotHandler(
+        std::string slotName,
+        std::string dispatchSymbol,
+        size_t scratchBytes,
+        size_t alignedSharedBytes,
+        std::vector<SlotLaunchRecord>* log,
+        bool canSaveLaunchInputs = false,
+        bool supportsAllLaunches = false,
+        std::vector<std::pair<std::string, hipdnn_plugin_sdk::ingestor::KernelSourceKind>>
+            capturedLaunches
+        = {})
         : _slotName(std::move(slotName))
         , _dispatchSymbol(std::move(dispatchSymbol))
         , _scratchBytes(scratchBytes)
@@ -598,6 +910,7 @@ public:
         , _log(log)
         , _canSaveLaunchInputs(canSaveLaunchInputs)
         , _supportsAllLaunches(supportsAllLaunches)
+        , _capturedLaunches(std::move(capturedLaunches))
     {
     }
 
@@ -666,14 +979,28 @@ public:
         stage.dispatch.dispatchSymbol = _dispatchSymbol;
         stage.scratchBytes = scratchBytes;
 
-        hipdnn_plugin_sdk::ingestor::SavedKernelCode code;
-        code.sourceKind = hipdnn_plugin_sdk::ingestor::KernelSourceKind::KPACK;
-        code.symbol = "k_" + _slotName;
-        code.target = "gfx1250";
-        code.codeObject = {42};
-        code.sha256 = detail::ingestorPlanDigestToHex(
-            detail::computeIngestorPlanBodyDigest(code.codeObject.data(), code.codeObject.size()));
-        stage.launches.emplace_back("l0", std::move(code));
+        const auto appendLaunch = [&](const std::string& launchName,
+                                      hipdnn_plugin_sdk::ingestor::KernelSourceKind sourceKind) {
+            hipdnn_plugin_sdk::ingestor::SavedKernelCode code;
+            code.sourceKind = sourceKind;
+            code.symbol = "k_" + _slotName;
+            code.target = "gfx1250";
+            code.codeObject = {42};
+            code.sha256 = detail::ingestorPlanDigestToHex(detail::computeIngestorPlanBodyDigest(
+                code.codeObject.data(), code.codeObject.size()));
+            stage.launches.emplace_back(launchName, std::move(code));
+        };
+        if(_capturedLaunches.empty())
+        {
+            appendLaunch("l0", hipdnn_plugin_sdk::ingestor::KernelSourceKind::KPACK);
+        }
+        else
+        {
+            for(const auto& [launchName, sourceKind] : _capturedLaunches)
+            {
+                appendLaunch(launchName, sourceKind);
+            }
+        }
         return stage;
     }
 
@@ -699,6 +1026,8 @@ private:
     std::vector<SlotLaunchRecord>* _log;
     bool _canSaveLaunchInputs;
     bool _supportsAllLaunches;
+    std::vector<std::pair<std::string, hipdnn_plugin_sdk::ingestor::KernelSourceKind>>
+        _capturedLaunches;
 };
 
 class NonSerializableSlotHandler final
@@ -776,21 +1105,11 @@ struct ThreeStageSlotTestFixture
         return s_handler;
     }
 
-    static void registerHandlers()
+    static std::array<ScopedDispatchRegistration, 3> scopedHandlers()
     {
-        using Registry = hipdnn_plugin_sdk::ingestor::DispatchRegistry<Handle>;
-        if(!Registry::isRegistered(PREP_SYMBOL))
-        {
-            Registry::registerSymbol(PREP_SYMBOL, &prepHandler());
-        }
-        if(!Registry::isRegistered(DKDV_SYMBOL))
-        {
-            Registry::registerSymbol(DKDV_SYMBOL, &dkdvHandler());
-        }
-        if(!Registry::isRegistered(DQ_SYMBOL))
-        {
-            Registry::registerSymbol(DQ_SYMBOL, &dqHandler());
-        }
+        return {ScopedDispatchRegistration{PREP_SYMBOL, &prepHandler()},
+                ScopedDispatchRegistration{DKDV_SYMBOL, &dkdvHandler()},
+                ScopedDispatchRegistration{DQ_SYMBOL, &dqHandler()}};
     }
 
     static hipdnn_plugin_sdk::ingestor::SlotProgramPlan<Handle>
@@ -824,6 +1143,7 @@ struct ThreeStageSlotTestFixture
 
 TEST(TestIngestorPlanHeader, CaptureSlotProgramEmitsKindThreePayloadAndRefusesEmptyGraph)
 {
+    const auto registered = ThreeStageSlotTestFixture::scopedHandlers();
     const auto graphBytes = std::make_shared<const std::vector<uint8_t>>(makeValidGraphBytes());
     const auto program = ThreeStageSlotTestFixture::makePlan(graphBytes);
     const Handle handle;
@@ -860,7 +1180,7 @@ TEST(TestIngestorPlanHeader, CaptureSlotProgramEmitsKindThreePayloadAndRefusesEm
 
 TEST(TestIngestorPlanHeader, RestoreSlotProgramSucceedsForMultiStageAndExecutesInOrder)
 {
-    ThreeStageSlotTestFixture::registerHandlers();
+    const auto registered = ThreeStageSlotTestFixture::scopedHandlers();
     ThreeStageSlotTestFixture::launchLog().clear();
 
     const auto graphBytes = std::make_shared<const std::vector<uint8_t>>(makeValidGraphBytes());
@@ -900,7 +1220,7 @@ TEST(TestIngestorPlanHeader, RestoreSlotProgramSucceedsForMultiStageAndExecutesI
 
 TEST(TestIngestorPlanHeader, RestoreSlotProgramRejectsBadOrderTargetAndSharedWorkspace)
 {
-    ThreeStageSlotTestFixture::registerHandlers();
+    const auto registered = ThreeStageSlotTestFixture::scopedHandlers();
 
     const auto graphBytes = std::make_shared<const std::vector<uint8_t>>(makeValidGraphBytes());
     const auto program = ThreeStageSlotTestFixture::makePlan(graphBytes);
@@ -954,13 +1274,10 @@ TEST(TestIngestorPlanHeader, RestoreSlotProgramRejectsBadOrderTargetAndSharedWor
 
 TEST(TestIngestorPlanHeader, RestoreSlotProgramRefusesNullPreparedDispatch)
 {
-    ThreeStageSlotTestFixture::registerHandlers();
+    const auto registered = ThreeStageSlotTestFixture::scopedHandlers();
     constexpr const char* SYMBOL = "test.null_prepared.slot";
-    static const NullPreparedSlotHandler s_handler;
-    if(!hipdnn_plugin_sdk::ingestor::DispatchRegistry<Handle>::isRegistered(SYMBOL))
-    {
-        hipdnn_plugin_sdk::ingestor::DispatchRegistry<Handle>::registerSymbol(SYMBOL, &s_handler);
-    }
+    const NullPreparedSlotHandler handler;
+    const ScopedDispatchRegistration nullHandlerRegistration(SYMBOL, &handler);
 
     const auto graphBytes = std::make_shared<const std::vector<uint8_t>>(makeValidGraphBytes());
     const auto program = ThreeStageSlotTestFixture::makePlan(graphBytes);
@@ -986,25 +1303,17 @@ TEST(TestIngestorPlanHeader, CaptureSlotProgramStaysKindTwoWhenAllStagesSupportL
     constexpr const char* DQ_SYM = "test.slot_hkmp.dq";
     constexpr const char* DKDV_MULTI_SYM = "test.slot_hkmp.dkdv_multi";
 
-    static const RecordingSlotHandler s_prep("prep", PREP_SYM, 32, 64, nullptr, true, false);
-    static const RecordingSlotHandler s_dkdv("dkdv", DKDV_SYM, 64, 64, nullptr, true, false);
-    static const RecordingSlotHandler s_dq("dq", DQ_SYM, 32, 64, nullptr, true, false);
-    static const RecordingSlotHandler s_dkdvMulti(
-        "dkdv", DKDV_MULTI_SYM, 64, 64, nullptr, true, true);
+    const RecordingSlotHandler prep("prep", PREP_SYM, 32, 64, nullptr, true, false);
+    const RecordingSlotHandler dkdv("dkdv", DKDV_SYM, 64, 64, nullptr, true, false);
+    const RecordingSlotHandler dq("dq", DQ_SYM, 32, 64, nullptr, true, false);
+    const RecordingSlotHandler dkdvMulti("dkdv", DKDV_MULTI_SYM, 64, 64, nullptr, true, true);
 
-    using Registry = hipdnn_plugin_sdk::ingestor::DispatchRegistry<Handle>;
-    for(const auto& [sym, handler] :
-        std::array<std::pair<const char*, const RecordingSlotHandler*>, 4>{
-            {{PREP_SYM, &s_prep},
-             {DKDV_SYM, &s_dkdv},
-             {DQ_SYM, &s_dq},
-             {DKDV_MULTI_SYM, &s_dkdvMulti}}})
-    {
-        if(!Registry::isRegistered(sym))
-        {
-            Registry::registerSymbol(sym, handler);
-        }
-    }
+    const std::array<ScopedDispatchRegistration, 4> registered{
+        ScopedDispatchRegistration{PREP_SYM, &prep},
+        ScopedDispatchRegistration{DKDV_SYM, &dkdv},
+        ScopedDispatchRegistration{DQ_SYM, &dq},
+        ScopedDispatchRegistration{DKDV_MULTI_SYM, &dkdvMulti},
+    };
 
     const auto graphBytes = std::make_shared<const std::vector<uint8_t>>(makeValidGraphBytes());
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(graphBytes->data(),
@@ -1037,9 +1346,9 @@ TEST(TestIngestorPlanHeader, CaptureSlotProgramStaysKindTwoWhenAllStagesSupportL
     // Single-launch stages with saveLaunchInputs() route to captureStage() (kind-2 HKMP), not HKSL.
     {
         std::vector<hipdnn_plugin_sdk::ingestor::SlotStage<Handle>> stages;
-        stages.push_back(makeStage("prep", 1U, s_prep, false));
-        stages.push_back(makeStage("dkdv", 2U, s_dkdv, false));
-        stages.push_back(makeStage("dq", 3U, s_dq, false));
+        stages.push_back(makeStage("prep", 1U, prep, false));
+        stages.push_back(makeStage("dkdv", 2U, dkdv, false));
+        stages.push_back(makeStage("dq", 3U, dq, false));
         const hipdnn_plugin_sdk::ingestor::SlotProgramPlan<Handle> program(
             std::move(stages), 64, graphBytes);
         expectPluginInternalError([&] { static_cast<void>(captureIngestorPlan(program, handle)); },
@@ -1049,9 +1358,9 @@ TEST(TestIngestorPlanHeader, CaptureSlotProgramStaysKindTwoWhenAllStagesSupportL
     // Multi-launch stage with supportsSavingAllLaunches() == true also stays on kind-2 HKMP path.
     {
         std::vector<hipdnn_plugin_sdk::ingestor::SlotStage<Handle>> stages;
-        stages.push_back(makeStage("prep", 1U, s_prep, false));
-        stages.push_back(makeStage("dkdv", 2U, s_dkdvMulti, true));
-        stages.push_back(makeStage("dq", 3U, s_dq, false));
+        stages.push_back(makeStage("prep", 1U, prep, false));
+        stages.push_back(makeStage("dkdv", 2U, dkdvMulti, true));
+        stages.push_back(makeStage("dq", 3U, dq, false));
         const hipdnn_plugin_sdk::ingestor::SlotProgramPlan<Handle> program(
             std::move(stages), 64, graphBytes);
         expectPluginInternalError([&] { static_cast<void>(captureIngestorPlan(program, handle)); },
@@ -1065,10 +1374,14 @@ TEST(TestIngestorPlanHeader, CaptureSlotProgramRoutesMultiLaunchWithoutSavingAll
     constexpr const char* DKDV_SYM = "test.slot_hksl_multi.dkdv";
     constexpr const char* DQ_SYM = "test.slot_hksl_multi.dq";
 
-    static const RecordingSlotHandler s_prep("prep", PREP_SYM, 32, 64, nullptr, true, false);
-    static const RecordingSlotHandler s_dkdv("dkdv", DKDV_SYM, 64, 64, nullptr, true, false);
-    static const RecordingSlotHandler s_dq("dq", DQ_SYM, 32, 64, nullptr, true, false);
-
+    const RecordingSlotHandler prep("prep", PREP_SYM, 32, 64, nullptr, true, false);
+    const RecordingSlotHandler dkdv("dkdv", DKDV_SYM, 64, 64, nullptr, true, false);
+    const RecordingSlotHandler dq("dq", DQ_SYM, 32, 64, nullptr, true, false);
+    const std::array<ScopedDispatchRegistration, 3> registered{
+        ScopedDispatchRegistration{PREP_SYM, &prep},
+        ScopedDispatchRegistration{DKDV_SYM, &dkdv},
+        ScopedDispatchRegistration{DQ_SYM, &dq},
+    };
     const auto graphBytes = std::make_shared<const std::vector<uint8_t>>(makeValidGraphBytes());
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(graphBytes->data(),
                                                                            graphBytes->size());
@@ -1098,9 +1411,9 @@ TEST(TestIngestorPlanHeader, CaptureSlotProgramRoutesMultiLaunchWithoutSavingAll
     };
 
     std::vector<hipdnn_plugin_sdk::ingestor::SlotStage<Handle>> stages;
-    stages.push_back(makeStage("prep", 1U, s_prep, false));
-    stages.push_back(makeStage("dkdv", 2U, s_dkdv, true));
-    stages.push_back(makeStage("dq", 3U, s_dq, false));
+    stages.push_back(makeStage("prep", 1U, prep, false));
+    stages.push_back(makeStage("dkdv", 2U, dkdv, true));
+    stages.push_back(makeStage("dq", 3U, dq, false));
     const hipdnn_plugin_sdk::ingestor::SlotProgramPlan<Handle> program(
         std::move(stages), 64, graphBytes);
 
@@ -1115,15 +1428,11 @@ TEST(TestIngestorPlanHeader, CaptureSlotProgramRoutesMultiLaunchWithoutSavingAll
 
 TEST(TestIngestorPlanHeader, SupportsExecutionPlanSerializationChecksSlottedHandlers)
 {
-    ThreeStageSlotTestFixture::registerHandlers();
+    const auto registered = ThreeStageSlotTestFixture::scopedHandlers();
     constexpr const char* NON_SERIALIZABLE_SYMBOL = "test.slot_program.non_serializable";
-    static const NonSerializableSlotHandler s_nonSerializableHandler;
-    if(!hipdnn_plugin_sdk::ingestor::DispatchRegistry<Handle>::isRegistered(
-           NON_SERIALIZABLE_SYMBOL))
-    {
-        hipdnn_plugin_sdk::ingestor::DispatchRegistry<Handle>::registerSymbol(
-            NON_SERIALIZABLE_SYMBOL, &s_nonSerializableHandler);
-    }
+    const NonSerializableSlotHandler nonSerializableHandler;
+    const ScopedDispatchRegistration nonSerializableRegistration(NON_SERIALIZABLE_SYMBOL,
+                                                                 &nonSerializableHandler);
 
     const auto makeSlotSet = [&](const char* dqSymbol, const std::string& engineName) {
         hipdnn_plugin_sdk::ingestor::DescriptorSet set;
@@ -1183,6 +1492,264 @@ TEST(TestIngestorPlanHeader, SupportsExecutionPlanSerializationChecksSlottedHand
     const auto wrongEngineSet
         = makeSlotSet(ThreeStageSlotTestFixture::DQ_SYMBOL, "hipkernel:other_slotted_engine");
     EXPECT_FALSE(supportsExecutionPlanSerialization(wrongEngineSet));
+}
+
+TEST(TestIngestorPlanHeader, RestoreSlotProgramChecksStructureBeforeTargetBeforeDispatch)
+{
+    const auto registered = ThreeStageSlotTestFixture::scopedHandlers();
+    const auto graphBytes = std::make_shared<const std::vector<uint8_t>>(makeValidGraphBytes());
+    const auto program = ThreeStageSlotTestFixture::makePlan(graphBytes);
+    const Handle handle;
+    const auto basePayload = std::get<SlotProgramPayload>(captureIngestorPlan(program, handle));
+
+    const FixedDeviceResolver resolver;
+    const IngestorPlanRestoreEnvironment env{&resolver};
+
+    // Empty stages -> DAMAGED (structural check runs first).
+    {
+        SlotProgramPayload payload = basePayload;
+        payload.stages.clear();
+        expectIngestorPlanRefusal(
+            [&] {
+                static_cast<void>(
+                    restoreIngestorSavedPlan(IngestorSavedPlan{std::move(payload)}, handle, env));
+            },
+            HIPDNN_PLUGIN_STATUS_INVALID_VALUE,
+            "no stages");
+    }
+
+    // scratchBytes > workspaceBytes - alignedSharedBytes -> DAMAGED, even when stage 0 has
+    // an unregistered dispatch symbol and an incompatible target.
+    {
+        SlotProgramPayload payload = basePayload;
+        payload.stages[0].dispatch.dispatchSymbol = "test.unregistered.slot";
+        payload.stages[0].launches[0].second.target = "gfx942";
+        payload.stages[1].scratchBytes = payload.workspaceBytes - payload.alignedSharedBytes + 1;
+        expectIngestorPlanRefusal(
+            [&] {
+                static_cast<void>(
+                    restoreIngestorSavedPlan(IngestorSavedPlan{std::move(payload)}, handle, env));
+            },
+            HIPDNN_PLUGIN_STATUS_INVALID_VALUE,
+            "scratch workspace exceeds remaining workspace");
+    }
+
+    // Empty launches -> DAMAGED, even when an earlier stage has an unregistered dispatch symbol
+    // and an incompatible target.
+    {
+        SlotProgramPayload payload = basePayload;
+        payload.stages[0].dispatch.dispatchSymbol = "test.unregistered.slot";
+        payload.stages[0].launches[0].second.target = "gfx942";
+        payload.stages[2].launches.clear();
+        expectIngestorPlanRefusal(
+            [&] {
+                static_cast<void>(
+                    restoreIngestorSavedPlan(IngestorSavedPlan{std::move(payload)}, handle, env));
+            },
+            HIPDNN_PLUGIN_STATUS_INVALID_VALUE,
+            "no launches");
+    }
+
+    // Target compatibility (check 11) runs before DispatchRegistry::tryResolve (check 12):
+    // stage 0 has an unregistered dispatch symbol, stage 1 has an incompatible GPU target.
+    {
+        SlotProgramPayload payload = basePayload;
+        payload.stages[0].dispatch.dispatchSymbol = "test.unregistered.slot";
+        payload.stages[1].launches[0].second.target = "gfx942";
+        expectIngestorPlanRefusal(
+            [&] {
+                static_cast<void>(
+                    restoreIngestorSavedPlan(IngestorSavedPlan{std::move(payload)}, handle, env));
+            },
+            HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE,
+            "target does not match device");
+    }
+}
+
+TEST(TestIngestorPlanHeader, CaptureSlotProgramUsesServedProgramWorkspaceOverBenchmark)
+{
+    constexpr const char* PREP_SYM = "test.slot_bench.prep";
+    constexpr const char* DKDV_SMALL_SYM = "test.slot_bench.dkdv_small";
+    constexpr const char* DKDV_LARGE_SYM = "test.slot_bench.dkdv_large";
+    constexpr const char* DQ_SYM = "test.slot_bench.dq";
+    constexpr size_t SHARED_BYTES = 64;
+    constexpr size_t SMALL_SCRATCH = 128;
+    constexpr size_t LARGE_SCRATCH = 512;
+
+    const RecordingSlotHandler prep("prep", PREP_SYM, 32, SHARED_BYTES, nullptr);
+    const RecordingSlotHandler dkdvSmall(
+        "dkdv", DKDV_SMALL_SYM, SMALL_SCRATCH, SHARED_BYTES, nullptr);
+    const RecordingSlotHandler dkdvLarge(
+        "dkdv", DKDV_LARGE_SYM, LARGE_SCRATCH, SHARED_BYTES, nullptr);
+    const RecordingSlotHandler dq("dq", DQ_SYM, 64, SHARED_BYTES, nullptr);
+
+    const std::array<ScopedDispatchRegistration, 4> registered{
+        ScopedDispatchRegistration{PREP_SYM, &prep},
+        ScopedDispatchRegistration{DKDV_SMALL_SYM, &dkdvSmall},
+        ScopedDispatchRegistration{DKDV_LARGE_SYM, &dkdvLarge},
+        ScopedDispatchRegistration{DQ_SYM, &dq},
+    };
+
+    const auto graphBytes = std::make_shared<const std::vector<uint8_t>>(makeValidGraphBytes());
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(graphBytes->data(),
+                                                                           graphBytes->size());
+    const FixedDeviceResolver resolver;
+    const hipdnn_plugin_sdk::ingestor::MatchContext context{graph, 0, resolver.deviceProperties(0)};
+    const hipdnn_plugin_sdk::ingestor::BoundTokens bound{};
+    const Handle handle;
+
+    const auto makeKernel = [&](uint8_t idByte, const RecordingSlotHandler& handler) {
+        hipdnn_plugin_sdk::ingestor::KernelDispatcher<Handle> dispatcher;
+        dispatcher.kernel.kernelId = hipdnn_plugin_sdk::ingestor::DescriptorId{idByte};
+        dispatcher.handler = &handler;
+        auto plan = std::make_shared<hipdnn_plugin_sdk::ingestor::GenericPlan<Handle>>(
+            std::move(dispatcher), context, bound);
+        hipdnn_plugin_sdk::ingestor::SlotProgramBenchmark<Handle>::Kernel entry;
+        entry.kernelId = hipdnn_plugin_sdk::ingestor::DescriptorId{idByte};
+        entry.plan = std::move(plan);
+        return entry;
+    };
+
+    using Benchmark = hipdnn_plugin_sdk::ingestor::SlotProgramBenchmark<Handle>;
+    std::vector<Benchmark::Slot> slots;
+    slots.push_back(Benchmark::Slot{"prep", {makeKernel(1U, prep)}, false});
+    slots.push_back(
+        Benchmark::Slot{"dkdv", {makeKernel(2U, dkdvSmall), makeKernel(3U, dkdvLarge)}, false});
+    slots.push_back(Benchmark::Slot{"dq", {makeKernel(4U, dq)}, false});
+
+    // Time each candidate proportionally to its workspace size so dkdvSmall wins.
+    const Benchmark::Timer timer = [](const hipdnn_plugin_sdk::IPlan<Handle>& candidate,
+                                      const Handle& timerHandle,
+                                      const hipdnnPluginDeviceBuffer_t* /*buffers*/,
+                                      uint32_t /*numBuffers*/,
+                                      void* /*workspace*/) -> std::optional<double> {
+        return static_cast<double>(candidate.getWorkspaceSize(timerHandle));
+    };
+
+    const Benchmark benchmark(
+        std::move(slots), SHARED_BYTES, timer, {}, "bench", "gfx1250", graphBytes);
+    EXPECT_EQ(benchmark.getWorkspaceSize(handle), SHARED_BYTES + LARGE_SCRATCH);
+
+    uint8_t workspaceStorage = 0;
+    benchmark.execute(handle, nullptr, 0, &workspaceStorage);
+    ASSERT_NE(benchmark.servedProgram(), nullptr);
+    EXPECT_EQ(benchmark.servedProgram()->getWorkspaceSize(handle), SHARED_BYTES + SMALL_SCRATCH);
+
+    const IngestorSavedPlan captured = captureIngestorPlan(benchmark, handle);
+    ASSERT_TRUE(std::holds_alternative<SlotProgramPayload>(captured));
+    EXPECT_EQ(std::get<SlotProgramPayload>(captured).workspaceBytes, SHARED_BYTES + SMALL_SCRATCH);
+}
+
+TEST(TestIngestorPlanHeader, CaptureSlotProgramEnforcesSourceKindRegistryAndLaunchNames)
+{
+    const auto graphBytes = std::make_shared<const std::vector<uint8_t>>(makeValidGraphBytes());
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(graphBytes->data(),
+                                                                           graphBytes->size());
+    const FixedDeviceResolver resolver;
+    const hipdnn_plugin_sdk::ingestor::MatchContext context{graph, 0, resolver.deviceProperties(0)};
+    const hipdnn_plugin_sdk::ingestor::BoundTokens bound{};
+    const Handle handle;
+
+    const auto makeProgram = [&](const RecordingSlotHandler& prep,
+                                 const RecordingSlotHandler& dkdv,
+                                 const RecordingSlotHandler& dq) {
+        const auto makeStage =
+            [&](const std::string& slotName, uint8_t idByte, const RecordingSlotHandler& handler) {
+                hipdnn_plugin_sdk::ingestor::KernelDispatcher<Handle> dispatcher;
+                dispatcher.kernel.kernelId = hipdnn_plugin_sdk::ingestor::DescriptorId{idByte};
+                dispatcher.handler = &handler;
+                auto plan = std::make_shared<hipdnn_plugin_sdk::ingestor::GenericPlan<Handle>>(
+                    std::move(dispatcher), context, bound);
+                return hipdnn_plugin_sdk::ingestor::SlotStage<Handle>{slotName, std::move(plan)};
+            };
+        std::vector<hipdnn_plugin_sdk::ingestor::SlotStage<Handle>> stages;
+        stages.push_back(makeStage("prep", 1U, prep));
+        stages.push_back(makeStage("dkdv", 2U, dkdv));
+        stages.push_back(makeStage("dq", 3U, dq));
+        return hipdnn_plugin_sdk::ingestor::SlotProgramPlan<Handle>(
+            std::move(stages), 64, graphBytes);
+    };
+
+    // Unregistered dispatch symbol -> NOT_APPLICABLE save refusal.
+    {
+        const auto program = ThreeStageSlotTestFixture::makePlan(graphBytes);
+        expectIngestorPlanSaveRefusal(
+            [&] { static_cast<void>(captureIngestorPlan(program, handle)); },
+            HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE,
+            "not registered to this handler");
+    }
+
+    // Dispatch symbol registered to a different handler -> NOT_APPLICABLE save refusal.
+    {
+        const NonSerializableSlotHandler wrongHandler;
+        const std::array<ScopedDispatchRegistration, 3> registered{
+            ScopedDispatchRegistration{ThreeStageSlotTestFixture::PREP_SYMBOL, &wrongHandler},
+            ScopedDispatchRegistration{ThreeStageSlotTestFixture::DKDV_SYMBOL,
+                                       &ThreeStageSlotTestFixture::dkdvHandler()},
+            ScopedDispatchRegistration{ThreeStageSlotTestFixture::DQ_SYMBOL,
+                                       &ThreeStageSlotTestFixture::dqHandler()},
+        };
+        const auto program = ThreeStageSlotTestFixture::makePlan(graphBytes);
+        expectIngestorPlanSaveRefusal(
+            [&] { static_cast<void>(captureIngestorPlan(program, handle)); },
+            HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE,
+            "not registered to this handler");
+    }
+
+    // Non-serializable sourceKind -> NOT_APPLICABLE save refusal (Save Rule 5).
+    {
+        constexpr const char* BAD_SRC_SYM = "test.slot_capture.bad_source";
+        const RecordingSlotHandler badDkdv(
+            "dkdv",
+            BAD_SRC_SYM,
+            64,
+            64,
+            nullptr,
+            false,
+            false,
+            {{"l0", hipdnn_plugin_sdk::ingestor::KernelSourceKind::HSACO_FILE}});
+        const std::array<ScopedDispatchRegistration, 3> registered{
+            ScopedDispatchRegistration{ThreeStageSlotTestFixture::PREP_SYMBOL,
+                                       &ThreeStageSlotTestFixture::prepHandler()},
+            ScopedDispatchRegistration{BAD_SRC_SYM, &badDkdv},
+            ScopedDispatchRegistration{ThreeStageSlotTestFixture::DQ_SYMBOL,
+                                       &ThreeStageSlotTestFixture::dqHandler()},
+        };
+        const auto program = makeProgram(ThreeStageSlotTestFixture::prepHandler(),
+                                         badDkdv,
+                                         ThreeStageSlotTestFixture::dqHandler());
+        expectIngestorPlanSaveRefusal(
+            [&] { static_cast<void>(captureIngestorPlan(program, handle)); },
+            HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE,
+            "source kind");
+    }
+
+    // Empty launch name in a multi-launch stage -> INTERNAL_ERROR.
+    {
+        constexpr const char* EMPTY_LAUNCH_SYM = "test.slot_capture.empty_launch";
+        const RecordingSlotHandler multiEmptyDkdv(
+            "dkdv",
+            EMPTY_LAUNCH_SYM,
+            64,
+            64,
+            nullptr,
+            false,
+            false,
+            {{"", hipdnn_plugin_sdk::ingestor::KernelSourceKind::KPACK},
+             {"l1", hipdnn_plugin_sdk::ingestor::KernelSourceKind::KPACK}});
+        const std::array<ScopedDispatchRegistration, 3> registered{
+            ScopedDispatchRegistration{ThreeStageSlotTestFixture::PREP_SYMBOL,
+                                       &ThreeStageSlotTestFixture::prepHandler()},
+            ScopedDispatchRegistration{EMPTY_LAUNCH_SYM, &multiEmptyDkdv},
+            ScopedDispatchRegistration{ThreeStageSlotTestFixture::DQ_SYMBOL,
+                                       &ThreeStageSlotTestFixture::dqHandler()},
+        };
+        const auto program = makeProgram(ThreeStageSlotTestFixture::prepHandler(),
+                                         multiEmptyDkdv,
+                                         ThreeStageSlotTestFixture::dqHandler());
+        expectPluginInternalError([&] { static_cast<void>(captureIngestorPlan(program, handle)); },
+                                  "empty launch name");
+    }
 }
 
 TEST(TestIngestorPlanHeader, RejectsABadHeaderSize)

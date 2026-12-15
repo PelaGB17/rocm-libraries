@@ -322,6 +322,111 @@ std::vector<fb::SourceKind> checkMultiKernelWriterInputs(const IngestorMultiKern
     return sourceKinds;
 }
 
+// Checks the rules of a kind 3 payload that the caller owns. Returns the FlatBuffers source
+// kind of each launch, indexed by stage then launch.
+std::vector<std::vector<fb::SourceKind>>
+    checkSlotProgramWriterInputs(const SlotProgramPayload& payload)
+{
+    if(payload.providerVersion.empty())
+    {
+        throwInternal("the provider version is empty");
+    }
+    if(payload.graph.empty())
+    {
+        throwInternal("the slot program graph is empty");
+    }
+    if(payload.stages.empty())
+    {
+        throwInternal("the slot program has no stages");
+    }
+    if(payload.alignedSharedBytes > payload.workspaceBytes)
+    {
+        throwInternal(
+            "the shared workspace region holds " + std::to_string(payload.alignedSharedBytes)
+            + " bytes, more than the total workspace of " + std::to_string(payload.workspaceBytes));
+    }
+    if(payload.workspaceBytes > std::numeric_limits<size_t>::max())
+    {
+        throwInternal("the total workspace of " + std::to_string(payload.workspaceBytes)
+                      + " bytes exceeds the platform size limit");
+    }
+
+    const uint64_t maxScratchBytes = payload.workspaceBytes - payload.alignedSharedBytes;
+    std::vector<std::vector<fb::SourceKind>> sourceKinds;
+    sourceKinds.reserve(payload.stages.size());
+    std::unordered_set<std::string_view> stageNames;
+
+    for(size_t stageIndex = 0; stageIndex < payload.stages.size(); ++stageIndex)
+    {
+        const SlotStagePayload& stage = payload.stages[stageIndex];
+        const std::string stageLabel = "slot stage " + std::to_string(stageIndex);
+        if(stage.name.empty())
+        {
+            throwInternal("the name of " + stageLabel + " is empty");
+        }
+        if(!stageNames.insert(stage.name).second)
+        {
+            throwInternal("slot stage name '" + ingestorPlanMessageText(stage.name)
+                          + "' occurs more than once");
+        }
+        if(stage.scratchBytes > maxScratchBytes)
+        {
+            throwInternal("the scratch workspace of " + stageLabel + " holds "
+                          + std::to_string(stage.scratchBytes)
+                          + " bytes, more than the remaining workspace of "
+                          + std::to_string(maxScratchBytes));
+        }
+        if(stage.dispatch.dispatchSymbol.empty())
+        {
+            throwInternal("the dispatch symbol of " + stageLabel + " is empty");
+        }
+        if(stage.launches.empty())
+        {
+            throwInternal(stageLabel + " has no launches");
+        }
+
+        std::vector<fb::SourceKind> stageSourceKinds;
+        stageSourceKinds.reserve(stage.launches.size());
+        std::unordered_set<std::string_view> launchNames;
+        for(const auto& [launchName, image] : stage.launches)
+        {
+            if(stage.launches.size() > 1 && launchName.empty())
+            {
+                throwInternal("a launch name of " + stageLabel
+                              + " is empty in a multi-launch stage");
+            }
+            if(!launchNames.insert(launchName).second)
+            {
+                throwInternal("launch name '" + ingestorPlanMessageText(launchName)
+                              + "' occurs more than once in " + stageLabel);
+            }
+            fb::SourceKind sourceKind = fb::SourceKind::UNSET;
+            if(!toFlatBufferSourceKind(image.sourceKind, sourceKind))
+            {
+                throwInternal("source kind " + std::to_string(static_cast<int>(image.sourceKind))
+                              + " of a launch in " + stageLabel
+                              + " is not a known kernel source kind");
+            }
+            if(image.symbol.empty())
+            {
+                throwInternal("a kernel symbol of " + stageLabel + " is empty");
+            }
+            if(!isLowercaseSha256Hex(image.sha256))
+            {
+                throwInternal("the kernel digest '" + ingestorPlanMessageText(image.sha256)
+                              + "' of " + stageLabel + " is not 64 lowercase hex characters");
+            }
+            if(image.codeObject.empty())
+            {
+                throwInternal("a code object of " + stageLabel + " is empty");
+            }
+            stageSourceKinds.push_back(sourceKind);
+        }
+        sourceKinds.push_back(std::move(stageSourceKinds));
+    }
+    return sourceKinds;
+}
+
 constexpr const char* MULTI_KERNEL_FILE_IDENTIFIER = "HKMP";
 
 // The verified root of a body of table type @p Root, which carries @p fileIdentifier.
@@ -894,6 +999,9 @@ IngestorSavedPlan decodeIngestorSavedPlan(const uint8_t* data, size_t size)
 
 EncodedIngestorPlan encodeSlotProgram(SlotProgramPayload payload)
 {
+    const std::vector<std::vector<fb::SourceKind>> sourceKinds
+        = checkSlotProgramWriterInputs(payload);
+
     size_t bytes = 0;
     const auto add = [&](size_t count) {
         if(count >= MAX_BODY_SIZE - bytes)
@@ -916,18 +1024,16 @@ EncodedIngestorPlan encodeSlotProgram(SlotProgramPayload payload)
     flatbuffers::FlatBufferBuilder builder(bytes);
     std::vector<flatbuffers::Offset<fb::SlotStage>> stages;
     stages.reserve(payload.stages.size());
-    for(auto& stage : payload.stages)
+    for(size_t stageIndex = 0; stageIndex < payload.stages.size(); ++stageIndex)
     {
+        auto& stage = payload.stages[stageIndex];
         std::vector<flatbuffers::Offset<fb::SlotLaunch>> launches;
         launches.reserve(stage.launches.size());
-        for(auto& [name, image] : stage.launches)
+        for(size_t launchIndex = 0; launchIndex < stage.launches.size(); ++launchIndex)
         {
-            fb::SourceKind kind = fb::SourceKind::UNSET;
-            if(!toFlatBufferSourceKind(image.sourceKind, kind))
-            {
-                throwInternal("unknown slot launch source kind");
-            }
-            const auto object = writeKernelImage(builder, image, kind);
+            auto& [name, image] = stage.launches[launchIndex];
+            const auto object
+                = writeKernelImage(builder, image, sourceKinds[stageIndex][launchIndex]);
             std::vector<uint8_t>().swap(image.codeObject);
             const auto launchName = builder.CreateString(name);
             launches.push_back(fb::CreateSlotLaunch(builder, launchName, object));
@@ -989,15 +1095,22 @@ SlotProgramPayload readSlotProgram(const fb::SlotProgram& plan)
         saved.dispatch.dispatchSymbol = stage->dispatch_data()->dispatch_symbol()->str();
         saved.dispatch.values = readLaunchValues(*stage->dispatch_data());
         std::set<std::string> launchNames;
+        saved.launches.reserve(stage->launches()->size());
         for(const auto* launch : *stage->launches())
         {
             auto name = launch->name()->str();
+            if(stage->launches()->size() > 1 && name.empty())
+            {
+                refuseIngestorPlan(IngestorPlanRefusal::DAMAGED,
+                                   "empty launch name in multi-launch slot stage");
+            }
             if(!launchNames.insert(name).second)
             {
                 refuseIngestorPlan(IngestorPlanRefusal::DAMAGED, "duplicate slot launch name");
             }
             SavedKernelCode object;
             object.kernelId = saved.kernelId;
+            object.launchName = name;
             readKernelImage(*launch->image(), checkKernelImage(*launch->image()), object);
             saved.launches.emplace_back(std::move(name), std::move(object));
         }
