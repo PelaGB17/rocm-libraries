@@ -804,16 +804,15 @@ struct ThreeStageSlotTestFixture
             graph, 0, resolver.deviceProperties(0)};
         const hipdnn_plugin_sdk::ingestor::BoundTokens bound{};
 
-        const auto makeStage = [&](const std::string& slotName,
-                                   uint8_t idByte,
-                                   const RecordingSlotHandler& handler) {
-            hipdnn_plugin_sdk::ingestor::KernelDispatcher<Handle> dispatcher;
-            dispatcher.kernel.kernelId = hipdnn_plugin_sdk::ingestor::DescriptorId{idByte};
-            dispatcher.handler = &handler;
-            auto plan = std::make_shared<hipdnn_plugin_sdk::ingestor::GenericPlan<Handle>>(
-                std::move(dispatcher), context, bound);
-            return hipdnn_plugin_sdk::ingestor::SlotStage<Handle>{slotName, std::move(plan)};
-        };
+        const auto makeStage =
+            [&](const std::string& slotName, uint8_t idByte, const RecordingSlotHandler& handler) {
+                hipdnn_plugin_sdk::ingestor::KernelDispatcher<Handle> dispatcher;
+                dispatcher.kernel.kernelId = hipdnn_plugin_sdk::ingestor::DescriptorId{idByte};
+                dispatcher.handler = &handler;
+                auto plan = std::make_shared<hipdnn_plugin_sdk::ingestor::GenericPlan<Handle>>(
+                    std::move(dispatcher), context, bound);
+                return hipdnn_plugin_sdk::ingestor::SlotStage<Handle>{slotName, std::move(plan)};
+            };
 
         std::vector<hipdnn_plugin_sdk::ingestor::SlotStage<Handle>> stages;
         stages.push_back(makeStage("prep", 1U, prepHandler()));
@@ -844,8 +843,7 @@ TEST(TestIngestorPlanHeader, CaptureSlotProgramEmitsKindThreePayloadAndRefusesEm
     EXPECT_EQ(payload.stages[2].scratchBytes, ThreeStageSlotTestFixture::DQ_SCRATCH_BYTES);
 
     const EncodedIngestorPlan encoded = saveIngestorPlan(program, handle);
-    const IngestorPlanHeader header
-        = decodeIngestorPlanHeader(encoded.bytes.get(), encoded.size);
+    const IngestorPlanHeader header = decodeIngestorPlanHeader(encoded.bytes.get(), encoded.size);
     EXPECT_EQ(header.kind, IngestorPlanKind::SLOT_PROGRAM);
     EXPECT_EQ(header.formatMinor, ingestorPlanMinorOf(IngestorPlanKind::SLOT_PROGRAM));
 
@@ -995,11 +993,12 @@ TEST(TestIngestorPlanHeader, CaptureSlotProgramStaysKindTwoWhenAllStagesSupportL
         "dkdv", DKDV_MULTI_SYM, 64, 64, nullptr, true, true);
 
     using Registry = hipdnn_plugin_sdk::ingestor::DispatchRegistry<Handle>;
-    for(const auto& [sym, handler] : std::array<std::pair<const char*, const RecordingSlotHandler*>,
-                                                4>{{{PREP_SYM, &s_prep},
-                                                    {DKDV_SYM, &s_dkdv},
-                                                    {DQ_SYM, &s_dq},
-                                                    {DKDV_MULTI_SYM, &s_dkdvMulti}}})
+    for(const auto& [sym, handler] :
+        std::array<std::pair<const char*, const RecordingSlotHandler*>, 4>{
+            {{PREP_SYM, &s_prep},
+             {DKDV_SYM, &s_dkdv},
+             {DQ_SYM, &s_dq},
+             {DKDV_MULTI_SYM, &s_dkdvMulti}}})
     {
         if(!Registry::isRegistered(sym))
         {
@@ -1130,29 +1129,29 @@ TEST(TestIngestorPlanHeader, SupportsExecutionPlanSerializationChecksSlottedHand
         hipdnn_plugin_sdk::ingestor::DescriptorSet set;
         set.engine.name = engineName;
 
-        const auto addSlot
-            = [&](const std::string& slotName, uint8_t idByte, const char* dispatchSymbol) {
-                  const hipdnn_plugin_sdk::ingestor::DescriptorId dispatchId{idByte};
-                  hipdnn_plugin_sdk::ingestor::DispatchDescriptor dispatch;
-                  dispatch.id = dispatchId;
-                  dispatch.dispatchSymbol = dispatchSymbol;
-                  set.dispatches.push_back(std::move(dispatch));
+        const auto addSlot =
+            [&](const std::string& slotName, uint8_t idByte, const char* dispatchSymbol) {
+                const hipdnn_plugin_sdk::ingestor::DescriptorId dispatchId{idByte};
+                hipdnn_plugin_sdk::ingestor::DispatchDescriptor dispatch;
+                dispatch.id = dispatchId;
+                dispatch.dispatchSymbol = dispatchSymbol;
+                set.dispatches.push_back(std::move(dispatch));
 
-                  hipdnn_plugin_sdk::ingestor::KernelDescriptor kernel;
-                  kernel.id = hipdnn_plugin_sdk::ingestor::DescriptorId{
-                      static_cast<uint8_t>(idByte + 16U)};
-                  kernel.source.kind = hipdnn_plugin_sdk::ingestor::KernelSourceKind::KPACK;
+                hipdnn_plugin_sdk::ingestor::KernelDescriptor kernel;
+                kernel.id
+                    = hipdnn_plugin_sdk::ingestor::DescriptorId{static_cast<uint8_t>(idByte + 16U)};
+                kernel.source.kind = hipdnn_plugin_sdk::ingestor::KernelSourceKind::KPACK;
 
-                  hipdnn_plugin_sdk::ingestor::KernelDescriptorPack pack;
-                  pack.dispatchId = dispatchId;
-                  pack.slot = slotName;
-                  pack.kernels.push_back(std::move(kernel));
+                hipdnn_plugin_sdk::ingestor::KernelDescriptorPack pack;
+                pack.dispatchId = dispatchId;
+                pack.slot = slotName;
+                pack.kernels.push_back(std::move(kernel));
 
-                  hipdnn_plugin_sdk::ingestor::SlotDescriptorSet slot;
-                  slot.name = slotName;
-                  slot.packs.push_back(std::move(pack));
-                  set.slots.push_back(std::move(slot));
-              };
+                hipdnn_plugin_sdk::ingestor::SlotDescriptorSet slot;
+                slot.name = slotName;
+                slot.packs.push_back(std::move(pack));
+                set.slots.push_back(std::move(slot));
+            };
 
         addSlot("prep", 1U, ThreeStageSlotTestFixture::PREP_SYMBOL);
         addSlot("dkdv", 2U, ThreeStageSlotTestFixture::DKDV_SYMBOL);
@@ -1163,8 +1162,8 @@ TEST(TestIngestorPlanHeader, SupportsExecutionPlanSerializationChecksSlottedHand
     constexpr auto SERIALIZATION_NOTE
         = static_cast<int32_t>(HIPDNN_BEHAVIOR_NOTE_SUPPORTS_EXECUTION_PLAN_SERIALIZATION);
 
-    const auto supportedSet = makeSlotSet(
-        ThreeStageSlotTestFixture::DQ_SYMBOL, "hipkernel:flydsl_sdpa_bwd_split");
+    const auto supportedSet
+        = makeSlotSet(ThreeStageSlotTestFixture::DQ_SYMBOL, "hipkernel:flydsl_sdpa_bwd_split");
     EXPECT_TRUE(supportsExecutionPlanSerialization(supportedSet));
     const auto supportedEngine = engineWithComputedBehaviorNotes(supportedSet);
     EXPECT_NE(std::find(supportedEngine.behaviorNotes.begin(),
