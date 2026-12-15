@@ -58,14 +58,19 @@ from kernels.common._conv_implicit_gemm_common import ConvDataSpec, ConvProblem
 from kernels.common.conv_abi import conv_args_signature, conv_direct_args_signature
 from kernels.common.conv_args import ConvArgs
 from rocke.core.ir import KernelDef
-from rocke.helpers.spec import require_bool
+from builders.common.conv_aot_launch import (
+    INT32_MAX,
+    MAX_DISPATCH_ITEMS,
+    fits_i32,
+    fnv1a64,
+    grid_reason,
+    launch_values,
+)
+from kernels.common.launch_limits import HIP_GRID_YZ_MAX
+from rocke.helpers.spec import align_up, ceil_div, require_bool
 
-_INT32_MAX = (1 << 31) - 1
 #: Grid y and z (and every axis of the direct compute grids, as for forward).
-_MAX_GRID_DIM = 65535
-#: A dispatch's x extent in work-items is 32-bit.
-_MAX_DISPATCH_ITEMS = (1 << 32) - 1
-_MAX_BLOCK_THREADS = 1024
+_MAX_GRID_DIM = HIP_GRID_YZ_MAX
 _DTYPES = ("fp16", "bf16")
 #: ``KernelIdentity.stable_hash()`` is a SHA-1 hex digest.
 _INSTANCE_ID_LENGTH = 40
@@ -453,14 +458,6 @@ SUB_GEMM_RECORD_FIELDS = 22
 SUB_GEMM_MAGIC_FIELDS = 8
 
 
-def _ceil_div(a: int, b: int) -> int:
-    return -(-a // b)
-
-
-def _align_up(value: int, alignment: int) -> int:
-    return _ceil_div(value, alignment) * alignment
-
-
 # ---------------------------------------------------------------------------
 # The runtime problem
 # ---------------------------------------------------------------------------
@@ -561,11 +558,11 @@ def _problem_error(problem: ConvDgradAotProblem) -> str:
     """The graph contract's problem checks; "" when accepted."""
     for name in ("N", "Hi", "Wi", "C", "K", "Y", "X", "sH", "sW", "dH", "dW"):
         value = getattr(problem, name)
-        if type(value) is not int or not 0 < value <= _INT32_MAX:
+        if type(value) is not int or not 0 < value <= INT32_MAX:
             return f"{name} must be a positive signed 32-bit integer"
     for name in ("pH", "pW"):
         value = getattr(problem, name)
-        if type(value) is not int or not 0 <= value <= _INT32_MAX:
+        if type(value) is not int or not 0 <= value <= INT32_MAX:
             return f"{name} must be a nonnegative signed 32-bit integer"
     if type(problem.groups) is not int or not 0 < problem.groups <= _MAX_GRID_DIM:
         return f"groups must be an integer in [1, {_MAX_GRID_DIM}] (grid y)"
@@ -583,7 +580,7 @@ def _problem_error(problem: ConvDgradAotProblem) -> str:
         ("effective filter height", problem.dH * (problem.Y - 1) + 1),
         ("effective filter width", problem.dW * (problem.X - 1) + 1),
     ):
-        if value > _INT32_MAX:
+        if value > INT32_MAX:
             return f"{label} exceeds signed 32-bit descriptor arithmetic"
     if problem.Ho <= 0 or problem.Wo <= 0:
         return "convolution has nonpositive output (dY) spatial dimensions"
@@ -591,7 +588,7 @@ def _problem_error(problem: ConvDgradAotProblem) -> str:
     # (conv_dgrad_aot_batch_chunks), so one image of each, and the filter,
     # must fit; the whole tensors stay addressable by a 64-bit offset.
     for label, size in zip(("dY", "W", "dX"), problem.tensor_bytes(1)):
-        if size > _INT32_MAX:
+        if size > INT32_MAX:
             return (
                 f"{label} byte count of one image exceeds the signed 32-bit kernel ABI"
             )
@@ -1227,7 +1224,7 @@ def _direct_error(spec: ConvDgradAotSpec) -> str:
         )
     for name in _DIRECT_CAPABILITY_FIELDS:
         value = getattr(spec, name)
-        if type(value) is not int or not 0 <= value <= _INT32_MAX:
+        if type(value) is not int or not 0 <= value <= INT32_MAX:
             return f"{name} must be a nonnegative signed 32-bit integer"
     for name in ("filter_h", "filter_w"):
         if getattr(spec, name) == 0:
@@ -1291,7 +1288,7 @@ def _direct_error(spec: ConvDgradAotSpec) -> str:
                 return f"{name} must be 0 or 1"
         elif name in _STRING_KNOBS:
             continue
-        elif not 0 <= value <= _INT32_MAX:
+        elif not 0 <= value <= INT32_MAX:
             # 0 is a knob the variant takes and this instance left out, or one whose
             # own zero means something (lds_pad, waves_per_eu). Whether the value
             # makes sense for the kernel is rocKE's validator to say, not this shape
@@ -1362,7 +1359,7 @@ def supports_conv_dgrad_aot(
         "max_sub_gemms",
     ):
         value = getattr(spec, name)
-        if type(value) is not int or not 0 < value <= _INT32_MAX:
+        if type(value) is not int or not 0 < value <= INT32_MAX:
             return False, f"{name} must be a positive signed 32-bit integer"
     if spec.wave_size != spec.target().wave_size:
         return False, f"wave_size must be {spec.target().wave_size} on {arch}"
@@ -1456,9 +1453,6 @@ _DIRECT_CONV_SPEC_ALGORITHMS = (
     "direct_dgrad_mfma_rtc",
     "direct_grouped_dgrad_fused",
 )
-_FNV_OFFSET = 0xCBF29CE484222325
-_FNV_PRIME = 0x100000001B3
-_U64 = (1 << 64) - 1
 
 
 @dataclass(frozen=True)
@@ -1541,11 +1535,7 @@ class ConvDgradAotPlan:
 
     def digest(self) -> int:
         """FNV-1a 64 over :meth:`serialize`, each value as 8 little-endian bytes."""
-        h = _FNV_OFFSET
-        for value in self.serialize():
-            for byte in (value & _U64).to_bytes(8, "little"):
-                h = ((h ^ byte) * _FNV_PRIME) & _U64
-        return h
+        return fnv1a64(self.serialize())
 
 
 def conv_dgrad_aot_step_signature(abi: str, dtype: str) -> list[dict]:
@@ -1582,19 +1572,6 @@ def conv_dgrad_aot_launch_problem(
     return replace(
         problem, Wi=folded.Wi, C=folded.C, X=folded.X, sW=folded.sW, pW=folded.pW
     )
-
-
-def _fits_i32(values) -> bool:
-    return all(-_INT32_MAX - 1 <= v <= _INT32_MAX for v in values)
-
-
-def _launch_values(conv_args, bytes_: tuple[int, int, int], **extra) -> tuple:
-    """``ConvArgs.to_launch_values`` past the operands and their sizes, as
-    ``(name, value)`` pairs in ABI order; the record-table pointer is left out (the
-    plan binds it as a buffer)."""
-    values = conv_args.to_launch_values(0, 0, 0, *bytes_, **extra)
-    names = [name for name, _ in conv_args.arg_names()]
-    return tuple((name, values[name]) for name in names[6:] if name != "sub_gemm_buf")
 
 
 def _covered(extent: int, runs) -> bool:
@@ -1663,20 +1640,6 @@ def _dx_fully_written(problem: ConvProblem, sub_gemms, patch: bool) -> bool:
     return _covered(problem.Hi, rows) and _covered(problem.Wi, cols)
 
 
-def _grid_reason(grid, block: int, x_cap: int) -> str:
-    """Why a ``grid`` of ``block``-thread workgroups cannot launch, or ``""``."""
-    if not 1 <= block <= _MAX_BLOCK_THREADS:
-        return f"block of {block} threads exceeds {_MAX_BLOCK_THREADS}"
-    if min(grid) < 1:
-        return f"empty grid {grid}"
-    if grid[0] > x_cap or grid[0] * block > _MAX_DISPATCH_ITEMS:
-        return f"grid x = {grid[0]} exceeds {x_cap}"
-    for axis, extent in zip("yz", grid[1:]):
-        if extent > _MAX_GRID_DIM:
-            return f"grid {axis} = {extent} exceeds {_MAX_GRID_DIM}"
-    return ""
-
-
 def conv_dgrad_aot_batch_chunks(
     problem: ConvDgradAotProblem,
 ) -> list[tuple[int, int]]:
@@ -1692,15 +1655,15 @@ def conv_dgrad_aot_batch_chunks(
     """
     dy_image, _, dx_image = problem.tensor_bytes(1)
     per_image = max(dy_image, dx_image)
-    if per_image * problem.N <= _INT32_MAX:
+    if per_image * problem.N <= INT32_MAX:
         return [(0, problem.N)]
-    if per_image > _INT32_MAX:
+    if per_image > INT32_MAX:
         raise ValueError(
             f"one image ({per_image} bytes) exceeds the kernels' 2^31-byte operand "
             f"addressing"
         )
-    n_chunks = _ceil_div(problem.N, _INT32_MAX // per_image)
-    step = _ceil_div(problem.N, n_chunks)
+    n_chunks = ceil_div(problem.N, INT32_MAX // per_image)
+    step = ceil_div(problem.N, n_chunks)
     return [(n0, min(step, problem.N - n0)) for n0 in range(0, problem.N, step)]
 
 
@@ -1740,17 +1703,17 @@ def _implicit_plan(
         if not sub_gemms:
             return None, "the problem decomposes into no non-empty tilde sub-GEMM"
         flat = sum(
-            _ceil_div(sg.gemm_m, spec.tile_m) * _ceil_div(sg.gemm_n, spec.tile_n)
+            ceil_div(sg.gemm_m, spec.tile_m) * ceil_div(sg.gemm_n, spec.tile_n)
             for sg in sub_gemms
         )
         grid = (flat, chunk.groups, 1)
-        why = _grid_reason(grid, threads, _INT32_MAX)
+        why = grid_reason(grid, threads, INT32_MAX, max_items=MAX_DISPATCH_ITEMS)
         if why:
             return None, f"dgrad tile grid: {why}"
         if chunk.N * chunk.Hi * chunk.Wi >= 1 << 31:
             return None, "gemm_m = N*Hi*Wi must stay below 2^31 (magic division)"
         table = tuple(_dgrad.pack_sub_gemm_buffer(sub_gemms, spec.tile_m, spec.tile_n))
-        values = _launch_values(
+        values = launch_values(
             ConvArgs.from_problem(
                 p, direction="dgrad", tile_m=spec.tile_m, tile_n=spec.tile_n
             ),
@@ -1758,7 +1721,7 @@ def _implicit_plan(
             sub_gemm_buf=0,
             num_sub_gemms=len(sub_gemms),
         )
-        if not _fits_i32(table) or not _fits_i32(v for _, v in values):
+        if not fits_i32(table) or not fits_i32(v for _, v in values):
             return None, "a launch value leaves the signed 32-bit kernel ABI"
         views = (None, None, None)
         if len(chunks) > 1:
@@ -1825,10 +1788,10 @@ def _direct_plan(
         if why:
             return None, why
     tensors = problem.tensor_bytes()
-    if max(tensors) > _INT32_MAX:
+    if max(tensors) > INT32_MAX:
         return None, "a tensor exceeds the direct kernels' 2^31-byte operand addressing"
     x_cap = (
-        _MAX_GRID_DIM if spec.algorithm in _DIRECT_CONV_SPEC_ALGORITHMS else _INT32_MAX
+        _MAX_GRID_DIM if spec.algorithm in _DIRECT_CONV_SPEC_ALGORITHMS else INT32_MAX
     )
     if not spec.is_mfma:
         grid, block = _direct.direct_launch_geometry(rocke_spec)
@@ -1843,7 +1806,7 @@ def _direct_plan(
         else:
             abi = ABI_DIRECT_DGRAD
             args = ConvArgs.from_problem(direct, direction="dgrad")
-        why = _grid_reason(grid, block[0], x_cap)
+        why = grid_reason(grid, block[0], x_cap, max_items=MAX_DISPATCH_ITEMS)
         if why:
             return None, why
         step = ConvDgradAotStep(
@@ -1852,7 +1815,7 @@ def _direct_plan(
             grid,
             block[0],
             (BUFFER_DY, BUFFER_W, BUFFER_DX),
-            _launch_values(args, tensors),
+            launch_values(args, tensors),
         )
         return ConvDgradAotPlan(launched=problem, steps=(step,)), "ok"
 
@@ -1865,9 +1828,9 @@ def _direct_plan(
     sizes = direct_dgrad_workspaces(direct, knobs)
     workspaces = [(BUFFER_WS_T, 0, sizes[BUFFER_WS_T])]
     if BUFFER_WS_COA in sizes:
-        offset = _align_up(sizes[BUFFER_WS_T], MFMA_WORKSPACE_ALIGNMENT)
+        offset = align_up(sizes[BUFFER_WS_T], MFMA_WORKSPACE_ALIGNMENT)
         workspaces.append((BUFFER_WS_COA, offset, sizes[BUFFER_WS_COA]))
-    if any(size > _INT32_MAX for _, _, size in workspaces):
+    if any(size > INT32_MAX for _, _, size in workspaces):
         return None, "an MFMA workspace exceeds the signed 32-bit kernel ABI"
     steps = []
     for helper, helper_knobs, src, dst in direct_dgrad_weight_transforms(
@@ -1875,7 +1838,7 @@ def _direct_plan(
     ):
         helper_spec = make_direct_spec(helper, direct, helper_knobs)
         grid, block = _direct.direct_launch_geometry(helper_spec)
-        why = _grid_reason(grid, block[0], _INT32_MAX)
+        why = grid_reason(grid, block[0], INT32_MAX, max_items=MAX_DISPATCH_ITEMS)
         if why:
             return None, f"{helper}: {why}"
         steps.append(
@@ -1890,7 +1853,7 @@ def _direct_plan(
         )
     weights = steps[-1].buffers[2]
     grid, block = _direct.direct_launch_geometry(rocke_spec)
-    why = _grid_reason(grid, block[0], x_cap)
+    why = grid_reason(grid, block[0], x_cap, max_items=MAX_DISPATCH_ITEMS)
     if why:
         return None, f"compute pass: {why}"
     steps.append(
@@ -1900,7 +1863,7 @@ def _direct_plan(
             grid,
             block[0],
             (BUFFER_DY, weights, BUFFER_DX),
-            _launch_values(
+            launch_values(
                 ConvArgs.from_problem(rocke_spec.problem, direction="fwd"),
                 tensors,
             ),
@@ -1970,7 +1933,13 @@ def _flavor_rank(flavor: str) -> int:
 
 
 def _require_packaged_flavor(target: ConvDgradAotTarget) -> None:
-    """Refuse to package under an LLVM older than the catalog's.
+    """:func:`require_packaged_flavor` of ``target``'s engine and flavor."""
+    require_packaged_flavor(target.engine, target.llvm_flavor)
+
+
+def require_packaged_flavor(engine: str, llvm_flavor: str) -> None:
+    """Refuse to package ``engine``'s ``llvm_flavor`` kernels under an LLVM
+    older than that (the catalog's).
 
     The catalog's instances are the kernels the rocKE sweep measured, lowered for
     the target's flavor (gfx950 ``llvm22``, gfx1250 ``llvm24``) and compiled by a
@@ -1986,12 +1955,12 @@ def _require_packaged_flavor(target: ConvDgradAotTarget) -> None:
     from rocke.core.lower_llvm import _resolve_llvm_flavor
 
     flavor = _resolve_llvm_flavor()
-    if _flavor_rank(flavor) < _flavor_rank(target.llvm_flavor):
+    if _flavor_rank(flavor) < _flavor_rank(llvm_flavor):
         raise ValueError(
-            f"{target.engine} packages {target.llvm_flavor} kernels, but this "
+            f"{engine} packages {llvm_flavor} kernels, but this "
             f"process lowers to {flavor} (an older COMGR): set "
             f"HIPKERNELPROVIDER_ROCKE_COMGR_LIB to a COMGR of LLVM "
-            f"{_flavor_rank(target.llvm_flavor)} or newer"
+            f"{_flavor_rank(llvm_flavor)} or newer"
         )
 
 

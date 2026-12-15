@@ -199,14 +199,18 @@ __all__ = [
     "conv_grouped_candidates",
     "conv_grouped_sweep_space",
     "dispatch_conv_grouped",
+    "direct_geometry",
     "dispatch_conv_grouped_all",
     "format_instance_list",
+    "implicit_wgrad_grid",
     "instance_list_is_set",
     "iter_dispatch_conv_grouped_all",
     "launch_plan_for",
     "load_instance_list",
     "registered_conv_grouped_combos",
     "registered_conv_grouped_instances",
+    "resolve_wgrad_split_k",
+    "wgrad_clears_dw",
 ]
 
 # ---------------------------------------------------------------------------
@@ -247,7 +251,11 @@ DEFAULT_LLVM_FLAVORS: dict[str, str] = {
 # binds dY to A and X to B (conv_abi.conv_direct_arg_names /
 # conv_arg_names: "direction='wgrad' binds dY (NHWK) to A and X (NHWC) to
 # B"), D is dW.
-_OPERANDS = {"fwd": ("x", "w", "y"), "dgrad": ("dy", "w", "dx"), "wgrad": ("dy", "x", "dw")}
+_OPERANDS = {
+    "fwd": ("x", "w", "y"),
+    "dgrad": ("dy", "w", "dx"),
+    "wgrad": ("dy", "x", "dw"),
+}
 
 # ---------------------------------------------------------------------------
 # Request
@@ -597,7 +605,7 @@ def _admits(identity: KernelIdentity, req: ConvGroupedRequest) -> tuple[bool, st
     return spec is not None, why
 
 
-def _direct_geometry(spec) -> tuple[tuple[int, int, int], tuple[int, int, int]]:
+def direct_geometry(spec) -> tuple[tuple[int, int, int], tuple[int, int, int]]:
     """``(grid, block)`` of a built direct spec, mirroring the AOT run path's
     own dispatch (:func:`benchmarks.common.direct_kernel_sweep._conv_step`):
     a few spec classes carry ``grid()`` + ``threads_per_block`` as two
@@ -638,7 +646,7 @@ def _instance_block(identity: KernelIdentity) -> tuple[int, int, int]:
         return (spec_launch_block_size(spec), 1, 1)
     # The block a spec launches at reads only the knobs, so any shape the
     # spec accepts at construction answers it -- the probe's grid (computed
-    # along the way by _direct_geometry) is discarded.
+    # along the way by direct_geometry) is discarded.
     probe = DirectConvProblem(
         N=1,
         H=16,
@@ -657,7 +665,7 @@ def _instance_block(identity: KernelIdentity) -> tuple[int, int, int]:
     spec = make_direct_spec(
         identity.algorithm, probe, _instance_knobs(identity), identity.wave_size
     )
-    return _direct_geometry(spec)[1]
+    return direct_geometry(spec)[1]
 
 
 def _ws_replicas(identity: KernelIdentity) -> int:
@@ -708,7 +716,9 @@ def _instance_helpers(identity: KernelIdentity) -> tuple[KernelIdentity, ...]:
         from kernels.conv.direct_aot_jobs import _caps_of, _helper_identity
 
         caps = _caps_of(identity)
-        fold_knobs = direct_wgrad_fold_knobs(identity.algorithm, caps.KH, caps.KW, caps.cpg)
+        fold_knobs = direct_wgrad_fold_knobs(
+            identity.algorithm, caps.KH, caps.KW, caps.cpg
+        )
         fold_id = _helper_identity(
             identity.arch,
             identity.wave_size,
@@ -783,9 +793,8 @@ def _sub_gemms(identity: KernelIdentity, req: ConvGroupedRequest) -> tuple:
     return tuple(dgrad_sub_gemms(identity, _gemm_problem(req)))
 
 
-@functools.lru_cache(maxsize=4096)
-def _wgrad_split_k(identity: KernelIdentity, req: ConvGroupedRequest) -> int:
-    """The split-K degree an implicit-GEMM wgrad instance runs ``req`` at.
+def resolve_wgrad_split_k(identity: KernelIdentity, problem: ConvProblem) -> int:
+    """The split-K degree an implicit-GEMM wgrad instance runs ``problem`` at.
 
     Resolved from the real problem shape by the same cost model
     :func:`~kernels.common.conv_implicit_gemm_wgrad.build_implicit_gemm_conv_wgrad`
@@ -803,6 +812,11 @@ def _wgrad_split_k(identity: KernelIdentity, req: ConvGroupedRequest) -> int:
     reads this same field this way (gating ``identity.split_k > 1`` against
     :func:`~kernels.common.conv_implicit_gemm_wgrad.wgrad_atomic_epilogue_available`),
     so this mirrors admission's own rule rather than inventing a new one.
+
+    Shared with the gfx942 wgrad AOT adapter
+    (:mod:`builders.common.convolution_backward_filter`), so the two cannot
+    drift apart. Raises ``ValueError`` for a two-stage instance on a problem it
+    cannot launch (it has no unsplit form to fall back to).
     """
     if identity.split_k == 1:
         return 1
@@ -810,7 +824,7 @@ def _wgrad_split_k(identity: KernelIdentity, req: ConvGroupedRequest) -> int:
 
     resolved = resolve_conv_split_k(
         "wgrad",
-        _conv_problem(req),
+        problem,
         arch=identity.arch,
         dtype=identity.dtype_d,
         tile_m=identity.tile_m,
@@ -826,13 +840,59 @@ def _wgrad_split_k(identity: KernelIdentity, req: ConvGroupedRequest) -> int:
     return resolved.split_k
 
 
+@functools.lru_cache(maxsize=4096)
+def _wgrad_split_k(identity: KernelIdentity, req: ConvGroupedRequest) -> int:
+    """:func:`resolve_wgrad_split_k` on ``req``'s implicit-GEMM problem."""
+    return resolve_wgrad_split_k(identity, _conv_problem(req))
+
+
+def implicit_wgrad_grid(
+    identity: KernelIdentity, problem: ConvProblem, split_k: int
+) -> tuple[int, int, int]:
+    """The grid an implicit-GEMM wgrad instance launches on ``problem`` at the
+    split-K degree ``split_k``.
+
+    WgradConvSpec runs its own (unfolded) problem -- no width-folding
+    patch-embedding trick, unlike fwd/dgrad (see _gemm_problem). Mirrors
+    benchmarks.common.benchmark_implicit_gemm_conv._grid_for("wgrad"):
+    ConvArgs.grid()'s own z (groups * split_k) does not know about
+    group_merge, so the z axis is recomputed here instead (a merged kernel
+    runs one workgroup per Gm groups, sharing z with the split-K slice);
+    gx/gy are unaffected by it.
+    """
+    from kernels.common.conv_args import ConvArgs
+
+    gx, gy, _ = ConvArgs.from_problem(
+        problem,
+        direction="wgrad",
+        tile_m=identity.tile_m,
+        tile_n=identity.tile_n,
+        tile_k=identity.tile_k,
+    ).grid()
+    grid_groups = max(1, problem.groups) // max(1, identity.group_merge)
+    return (gx, gy, grid_groups * split_k)
+
+
+def wgrad_clears_dw(identity: KernelIdentity) -> bool:
+    """Whether a one-stage implicit-GEMM wgrad instance needs dW cleared
+    before every launch.
+
+    A binary baked ``split_k > 1`` has the packed-atomic epilogue compiled in,
+    which adds into dW at every launch degree -- including a resolved degree
+    of 1 -- so dW is cleared whenever the binary is atomic, not only when the
+    resolved degree splits (as the AOT sweep times it:
+    benchmark_implicit_gemm_conv._cached_bind). A binary baked ``split_k == 1``
+    stores dW whole."""
+    return identity.split_k > 1
+
+
 def _grid(spec: ConvInstanceSpec, req: OperatorRequest) -> tuple[int, int, int]:
     assert isinstance(req, ConvGroupedRequest)
     if spec.is_direct:
         launch_spec, why = _direct_launch_spec(spec.identity, req)
         if launch_spec is None:
             raise ValueError(f"{spec.name} cannot run this request: {why}")
-        return _direct_geometry(launch_spec)[0]
+        return direct_geometry(launch_spec)[0]
     ident = spec.identity
     from kernels.common.conv_args import ConvArgs
 
@@ -845,23 +905,9 @@ def _grid(spec: ConvInstanceSpec, req: OperatorRequest) -> tuple[int, int, int]:
         )
         return (tiles, max(1, req.G), max(1, ident.split_k))
     if spec.direction == "wgrad":
-        # WgradConvSpec runs its own (unfolded) problem -- no width-folding
-        # patch-embedding trick, unlike fwd/dgrad (see _gemm_problem). Mirrors
-        # benchmarks.common.benchmark_implicit_gemm_conv._grid_for("wgrad"):
-        # ConvArgs.grid()'s own z (groups * split_k) does not know about
-        # group_merge, so the z axis is recomputed here instead (a merged
-        # kernel runs one workgroup per Gm groups, sharing z with the
-        # split-K slice); gx/gy are unaffected by it.
-        gx, gy, _ = ConvArgs.from_problem(
-            _conv_problem(req),
-            direction="wgrad",
-            tile_m=ident.tile_m,
-            tile_n=ident.tile_n,
-            tile_k=ident.tile_k,
-        ).grid()
-        split_k = _wgrad_split_k(ident, req)
-        grid_groups = max(1, req.G) // max(1, ident.group_merge)
-        return (gx, gy, grid_groups * split_k)
+        return implicit_wgrad_grid(
+            ident, _conv_problem(req), _wgrad_split_k(ident, req)
+        )
     gx, gy, gz = ConvArgs.from_problem(
         _gemm_problem(req), tile_m=ident.tile_m, tile_n=ident.tile_n
     ).grid()
@@ -1014,12 +1060,7 @@ def launch_plan_for(req: ConvGroupedRequest, spec: ConvInstanceSpec) -> ConvLaun
                 tile_k=ident.tile_k,
             )
             if not ident.needs_stage2:
-                # A binary baked split_k > 1 has the packed-atomic epilogue
-                # compiled in, which adds into dW at every launch degree --
-                # including 1 -- so dW is cleared whenever the binary is atomic,
-                # not only when the resolved degree splits (as the AOT sweep
-                # times it: benchmark_implicit_gemm_conv._cached_bind).
-                zero = ("dw",) if ident.split_k > 1 else ()
+                zero = ("dw",) if wgrad_clears_dw(ident) else ()
                 return ConvLaunchPlan((step(args),), split_k=split_k, zero=zero)
             return _wgrad_two_stage_plan(spec, problem, step(args), split_k)
         args = ConvArgs.from_problem(
@@ -1066,7 +1107,9 @@ def launch_plan_for(req: ConvGroupedRequest, spec: ConvInstanceSpec) -> ConvLaun
         launch_spec, _ = _direct_launch_spec(ident, req)
         args = ConvArgs.from_problem(problem, direction="wgrad")
         conv = dataclasses.replace(step(args), buffers=("dy", "x", "ws"))
-        fold_spec = make_direct_spec(DIRECT_WGRAD_FOLD, problem, _instance_knobs(fold_id))
+        fold_spec = make_direct_spec(
+            DIRECT_WGRAD_FOLD, problem, _instance_knobs(fold_id)
+        )
         channels = (
             launch_spec.fold_channels()
             if hasattr(launch_spec, "fold_channels")
@@ -1079,7 +1122,9 @@ def launch_plan_for(req: ConvGroupedRequest, spec: ConvInstanceSpec) -> ConvLaun
             block,
             tuple(dw_wgrad_fold_signature(fold_spec)),
             ("ws", None, "dw"),
-            scalars=tuple(zip(DW_WGRAD_FOLD_ARGS, (launch_spec.n_partitions(), channels))),
+            scalars=tuple(
+                zip(DW_WGRAD_FOLD_ARGS, (launch_spec.n_partitions(), channels))
+            ),
         )
         return ConvLaunchPlan((conv, fold), {"ws": launch_spec.workspace_bytes()})
     split_c = _split_c(ident)

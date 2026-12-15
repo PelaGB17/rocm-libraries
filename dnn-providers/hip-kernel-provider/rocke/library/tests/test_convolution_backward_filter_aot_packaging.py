@@ -15,7 +15,7 @@ it comes from (the dispatcher's registered gfx942 wgrad instances --
   dispatcher (``dispatch.grouped_convolution``) admits and plans, for a
   representative shape per family, including the resolved split-K degree for
   implicit-GEMM instances (cross-checked directly against
-  ``dispatch.grouped_convolution._wgrad_split_k`` / ``resolve_conv_split_k``);
+  ``dispatch.grouped_convolution.resolve_wgrad_split_k`` / ``resolve_conv_split_k``);
 * a two-stage implicit-GEMM instance plans its Stage 2 fold
   (``direct_wgrad_ws_reduce``) and scratch exactly as the dispatcher does,
   on odd and even dW rows alike, and is refused by name only where K cannot
@@ -31,7 +31,10 @@ from __future__ import annotations
 from dataclasses import replace
 
 import pytest
-from dispatch.grouped_convolution import ConvGroupedRequest, registered_conv_grouped_instances
+from dispatch.grouped_convolution import (
+    ConvGroupedRequest,
+    registered_conv_grouped_instances,
+)
 from kernels.common.conv_split_k import resolve_conv_split_k
 from kernels.conv.kernel_identity import KernelIdentity
 
@@ -174,7 +177,9 @@ def test_the_catalog_converts_and_reproduces_its_identities(catalog):
         assert ident.llvm_flavor == PACKAGED_LLVM_FLAVOR, ident.label()
         identity = spec.to_identity()
         if spec.is_direct:
-            assert replace(identity, knobs="") == replace(ident, knobs=""), ident.label()
+            assert replace(identity, knobs="") == replace(
+                ident, knobs=""
+            ), ident.label()
         else:
             assert identity.stable_hash() == spec.instance_id, ident.label()
             assert identity == ident, ident.label()
@@ -304,7 +309,7 @@ def test_every_family_is_reached_by_the_parametrized_shapes(catalog):
 def test_implicit_gemm_split_k_matches_resolve_conv_split_k(catalog, shape):
     """The split-K degree the plan resolves is exactly
     ``kernels.common.conv_split_k.resolve_conv_split_k`` called with Phase 0's
-    own arguments (``dispatch.grouped_convolution._wgrad_split_k``), cross-checked
+    own arguments (``dispatch.grouped_convolution.resolve_wgrad_split_k``), cross-checked
     both directly and through the dispatcher's own ``launch_plan_for``.
 
     Not every shape is reached by an implicit-GEMM instance (``group_merge``
@@ -329,7 +334,7 @@ def test_implicit_gemm_split_k_matches_resolve_conv_split_k(catalog, shape):
             # epilogue at all (WgradConvSpec's _needs_atomic), so it is held
             # to degree 1 regardless of what the resolver would otherwise
             # pick for this shape -- mirrors
-            # dispatch.grouped_convolution._wgrad_split_k's same gate.
+            # dispatch.grouped_convolution.resolve_wgrad_split_k's same gate.
             want = 1
         else:
             want = resolve_conv_split_k(
@@ -352,7 +357,14 @@ def test_implicit_gemm_split_k_matches_resolve_conv_split_k(catalog, shape):
         plan, why = gfx942_conv_wgrad_aot_plan(spec, problem)
         assert plan is not None, (ident.label(), why)
         assert plan.split_k == want
-        theirs_plan = gc.launch_plan_for(req, next(s for s in registered_conv_grouped_instances(_ARCH, direction="wgrad") if s.identity == ident))
+        theirs_plan = gc.launch_plan_for(
+            req,
+            next(
+                s
+                for s in registered_conv_grouped_instances(_ARCH, direction="wgrad")
+                if s.identity == ident
+            ),
+        )
         assert theirs_plan.split_k == want
         checked += 1
     # dense3x3 / dense_stride2 reach implicit-GEMM instances; the grouped and
@@ -439,7 +451,9 @@ def test_direct_plans_cast_their_fp32_dw_into_a_16_bit_one(catalog):
                 assert not half.zero_ws
             else:
                 assert half.workspaces == (("ws", 0, dw_f32),) and half.zero_ws
-                assert half.steps[0] == replace(fp32.steps[0], buffers=("dy", "x", "ws"))
+                assert half.steps[0] == replace(
+                    fp32.steps[0], buffers=("dy", "x", "ws")
+                )
                 assert cast.buffers == ("ws", None, "dw")
             assert gfx942_conv_wgrad_aot_cast_fields(spec) == {
                 "dtype": spec.dtype,

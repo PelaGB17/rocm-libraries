@@ -18,7 +18,7 @@ fp16/bf16 activations, symmetric padding. Eight families are packaged:
   record table and runs the problem exactly as the graph states it (no
   ``fold_width``/patch embedding, unlike fwd/dgrad). Its split-K *launch*
   degree is never baked -- the real degree is resolved per request by the
-  same cost model :func:`dispatch.grouped_convolution._wgrad_split_k` calls
+  same cost model :func:`dispatch.grouped_convolution.resolve_wgrad_split_k` calls
   (:func:`kernels.common.conv_split_k.resolve_conv_split_k`) -- but the
   catalog's own ``split_k`` field is not a placeholder: ``split_k == 1`` vs
   ``> 1`` is whether the packaged binary was built with an atomic-accumulate
@@ -69,26 +69,39 @@ import json
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
-from dispatch.grouped_convolution import ConvGroupedRequest
+from builders.common.convolution_backward_data import require_packaged_flavor
+from builders.common.conv_aot_launch import (
+    INT32_MAX,
+    fits_i32,
+    fnv1a64,
+    grid_reason,
+    launch_values,
+)
+from dispatch.grouped_convolution import (
+    DEFAULT_LLVM_FLAVORS,
+    ConvGroupedRequest,
+    direct_geometry,
+    implicit_wgrad_grid,
+    resolve_wgrad_split_k,
+    wgrad_clears_dw,
+)
 from kernels.common import conv_direct_grouped as _direct
 from kernels.common import conv_implicit_gemm_wgrad as _wgrad
 from kernels.common._conv_implicit_gemm_common import ConvDataSpec, ConvProblem
 from kernels.common.conv_abi import conv_args_signature, conv_direct_args_signature
 from kernels.common.conv_args import ConvArgs
+from kernels.common.launch_limits import HIP_GRID_YZ_MAX
 from rocke.core.ir import KernelDef
+from rocke.helpers.spec import align_up, ceil_div
 
 _ARCH = "gfx942"
-_INT32_MAX = (1 << 31) - 1
-#: Grid y and z, and every axis of the direct compute grids.
-_MAX_GRID_DIM = 65535
-_MAX_BLOCK_THREADS = 1024
 _WAVE_SIZE = 64
 _DTYPES = ("fp16", "bf16")
 #: ``KernelIdentity.stable_hash()`` is a SHA-1 hex digest.
 _INSTANCE_ID_LENGTH = 40
 #: The LLVM flavor the catalog's instances were swept, hashed and measured
 #: under (``gfx942_wgrad.json``'s instances all end in it).
-PACKAGED_LLVM_FLAVOR = "llvm24"
+PACKAGED_LLVM_FLAVOR = DEFAULT_LLVM_FLAVORS[_ARCH]
 
 #: ``kernel_family`` values; the metadata field is also an integer engine knob.
 KERNEL_FAMILY_IMPLICIT_GEMM = 0
@@ -135,7 +148,10 @@ _FOLDED_VARIANTS = (
 #: Families whose fold is per output channel (``KH*KW*cpg`` taps) rather than
 #: per depthwise group (``KH*KW``) -- ``direct_wgrad_fold_knobs``'s
 #: ``per_channel``.
-_PER_CHANNEL_FOLD_VARIANTS = (DIRECT_VARIANT_WGRAD_GATHER, DIRECT_VARIANT_WGRAD_GROUPED_MFMA)
+_PER_CHANNEL_FOLD_VARIANTS = (
+    DIRECT_VARIANT_WGRAD_GATHER,
+    DIRECT_VARIANT_WGRAD_GROUPED_MFMA,
+)
 
 #: Each wgrad direct-sweep algorithm and the ``(kernel_family, direct_variant)``
 #: an instance of it carries. A wgrad identity's ``algorithm`` already spells
@@ -282,10 +298,6 @@ _FAMILY_DEFAULTS = {
 }
 
 
-def _ceil_div(a: int, b: int) -> int:
-    return -(-a // b)
-
-
 # ---------------------------------------------------------------------------
 # The runtime problem
 # ---------------------------------------------------------------------------
@@ -400,14 +412,14 @@ def _problem_error(problem: Gfx942ConvWgradProblem) -> str:
     """The graph contract's problem checks; "" when accepted."""
     for name in ("N", "Hi", "Wi", "C", "K", "Y", "X", "sH", "sW", "dH", "dW"):
         value = getattr(problem, name)
-        if type(value) is not int or not 0 < value <= _INT32_MAX:
+        if type(value) is not int or not 0 < value <= INT32_MAX:
             return f"{name} must be a positive signed 32-bit integer"
     for name in ("pH", "pW"):
         value = getattr(problem, name)
-        if type(value) is not int or not 0 <= value <= _INT32_MAX:
+        if type(value) is not int or not 0 <= value <= INT32_MAX:
             return f"{name} must be a nonnegative signed 32-bit integer"
-    if type(problem.groups) is not int or not 0 < problem.groups <= _MAX_GRID_DIM:
-        return f"groups must be an integer in [1, {_MAX_GRID_DIM}] (grid z)"
+    if type(problem.groups) is not int or not 0 < problem.groups <= HIP_GRID_YZ_MAX:
+        return f"groups must be an integer in [1, {HIP_GRID_YZ_MAX}] (grid z)"
     if problem.C % problem.groups:
         return f"C={problem.C} is not divisible by groups={problem.groups}"
     if problem.K % problem.groups:
@@ -422,7 +434,7 @@ def _problem_error(problem: Gfx942ConvWgradProblem) -> str:
         ("effective filter height", problem.dH * (problem.Y - 1) + 1),
         ("effective filter width", problem.dW * (problem.X - 1) + 1),
     ):
-        if value > _INT32_MAX:
+        if value > INT32_MAX:
             return f"{label} exceeds signed 32-bit descriptor arithmetic"
     if problem.Ho <= 0 or problem.Wo <= 0:
         return "convolution has nonpositive output (dY) spatial dimensions"
@@ -433,7 +445,7 @@ def _problem_error(problem: Gfx942ConvWgradProblem) -> str:
     # too (conservatively, at the widest -- fp32 -- element width a packaged
     # family can bake), since nothing shrinks it either.
     for label, size in zip(("dY", "X", "dW"), problem.tensor_bytes(dw_bytes=4)):
-        if size > _INT32_MAX:
+        if size > INT32_MAX:
             return f"{label} byte count exceeds the signed 32-bit kernel ABI"
     return ""
 
@@ -522,7 +534,7 @@ class Gfx942ConvWgradAotSpec:
     (1, or > 1 recorded as 2): never the degree actually
     launched -- :func:`gfx942_conv_wgrad_aot_split_k` re-resolves the launch
     degree from the real problem, exactly as
-    ``dispatch.grouped_convolution._wgrad_split_k`` does -- but it *is* read
+    ``dispatch.grouped_convolution.resolve_wgrad_split_k`` does -- but it *is* read
     for one thing: ``split_k == 1`` means no atomic epilogue was built into
     this binary at all, so the resolved degree is held to 1 regardless of
     what the problem shape would otherwise call for. It otherwise exists so
@@ -690,10 +702,14 @@ class Gfx942ConvWgradAotSpec:
         if self.is_ws_reduce:
             from dataclasses import replace as _replace
 
-            from kernels.conv.direct_aot_jobs import wgrad_ws_reduce_identity as _ws_reduce_identity
+            from kernels.conv.direct_aot_jobs import (
+                wgrad_ws_reduce_identity as _ws_reduce_identity,
+            )
 
             return _replace(
-                _ws_reduce_identity(_ARCH, self.wave_size, self.ws_replicas, self.dtype),
+                _ws_reduce_identity(
+                    _ARCH, self.wave_size, self.ws_replicas, self.dtype
+                ),
                 llvm_flavor=PACKAGED_LLVM_FLAVOR,
             )
         if self.is_direct:
@@ -963,7 +979,7 @@ def _direct_error(spec: Gfx942ConvWgradAotSpec) -> str:
     for name, value in _DIRECT_PLACEHOLDERS.items():
         actual = getattr(spec, name)
         if name == "ws_replicas" and spec.is_ws_reduce:
-            if type(actual) is not int or not 1 <= actual <= _INT32_MAX:
+            if type(actual) is not int or not 1 <= actual <= INT32_MAX:
                 return "the Stage 2 fold records its ws_replicas, a positive count"
             continue
         if actual != value or type(actual) is not type(value):
@@ -983,7 +999,7 @@ def _direct_error(spec: Gfx942ConvWgradAotSpec) -> str:
     else:
         for name in _DIRECT_CAPABILITY_FIELDS:
             value = getattr(spec, name)
-            if type(value) is not int or not 0 <= value <= _INT32_MAX:
+            if type(value) is not int or not 0 <= value <= INT32_MAX:
                 return f"{name} must be a nonnegative signed 32-bit integer"
         for name in ("filter_h", "filter_w"):
             if getattr(spec, name) == 0:
@@ -1031,7 +1047,7 @@ def _direct_error(spec: Gfx942ConvWgradAotSpec) -> str:
         elif name in _BOOL_KNOBS:
             if value not in (0, 1):
                 return f"{name} must be 0 or 1"
-        elif not 0 <= value <= _INT32_MAX:
+        elif not 0 <= value <= INT32_MAX:
             return f"{name} must be a nonnegative signed 32-bit integer"
     return ""
 
@@ -1089,7 +1105,7 @@ def supports_gfx942_conv_wgrad_aot(
         "warp_tile_k",
     ):
         value = getattr(spec, name)
-        if type(value) is not int or not 0 < value <= _INT32_MAX:
+        if type(value) is not int or not 0 < value <= INT32_MAX:
             return False, f"{name} must be a positive signed 32-bit integer"
     if spec.wave_size != _WAVE_SIZE:
         return False, f"wave_size must be {_WAVE_SIZE} on {_ARCH}"
@@ -1172,7 +1188,11 @@ BUFFER_WS_DW = "ws_dw"
 _WORKSPACE_ALIGN = 256
 
 #: The integer codes :meth:`Gfx942ConvWgradPlan.serialize` writes.
-PLAN_KERNEL_CODES = {KERNEL_SELF: 0, HELPER_VARIANT_FOLD: 1, HELPER_VARIANT_WS_REDUCE: 2}
+PLAN_KERNEL_CODES = {
+    KERNEL_SELF: 0,
+    HELPER_VARIANT_FOLD: 1,
+    HELPER_VARIANT_WS_REDUCE: 2,
+}
 PLAN_ABI_CODES = {
     ABI_IMPLICIT: 0,
     ABI_DIRECT_WGRAD: 1,
@@ -1188,10 +1208,6 @@ PLAN_BUFFER_CODES = {
     BUFFER_WS: 3,
     BUFFER_WS_DW: 4,
 }
-
-_FNV_OFFSET = 0xCBF29CE484222325
-_FNV_PRIME = 0x100000001B3
-_U64 = (1 << 64) - 1
 
 
 @dataclass(frozen=True)
@@ -1279,11 +1295,7 @@ class Gfx942ConvWgradPlan:
 
     def digest(self) -> int:
         """FNV-1a 64 over :meth:`serialize`, each value as 8 little-endian bytes."""
-        h = _FNV_OFFSET
-        for value in self.serialize():
-            for byte in (value & _U64).to_bytes(8, "little"):
-                h = ((h ^ byte) * _FNV_PRIME) & _U64
-        return h
+        return fnv1a64(self.serialize())
 
 
 def gfx942_conv_wgrad_aot_step_signature(abi: str, dtype: str) -> list[dict]:
@@ -1311,77 +1323,16 @@ def gfx942_conv_wgrad_aot_step_signature(abi: str, dtype: str) -> list[dict]:
     raise ValueError(f"unknown step ABI {abi!r}")
 
 
-def _fits_i32(values) -> bool:
-    return all(-_INT32_MAX - 1 <= v <= _INT32_MAX for v in values)
-
-
-def _launch_values(conv_args, bytes_: tuple[int, int, int], **extra) -> tuple:
-    """``ConvArgs.to_launch_values`` past the operands and their sizes, as
-    ``(name, value)`` pairs in ABI order -- the by-value ones: a two-stage
-    launch's ``ws_ptr`` is the ``ws`` workspace, bound at launch."""
-    values = conv_args.to_launch_values(0, 0, 0, *bytes_, **extra)
-    names = [
-        name
-        for name, _ in conv_args.arg_names(two_stage="ws_ptr" in extra)
-        if name != "ws_ptr"
-    ]
-    return tuple((name, values[name]) for name in names[6:])
-
-
-def _grid_reason(grid, block: int, x_cap: int) -> str:
-    """Why a ``grid`` of ``block``-thread workgroups cannot launch, or ``""``."""
-    if not 1 <= block <= _MAX_BLOCK_THREADS:
-        return f"block of {block} threads exceeds {_MAX_BLOCK_THREADS}"
-    if min(grid) < 1:
-        return f"empty grid {grid}"
-    if grid[0] > x_cap:
-        return f"grid x = {grid[0]} exceeds {x_cap}"
-    for axis, extent in zip("yz", grid[1:]):
-        if extent > _MAX_GRID_DIM:
-            return f"grid {axis} = {extent} exceeds {_MAX_GRID_DIM}"
-    return ""
-
-
 def gfx942_conv_wgrad_aot_split_k(
     spec: Gfx942ConvWgradAotSpec, problem: Gfx942ConvWgradProblem
 ) -> int:
-    """The split-K degree an implicit-GEMM wgrad instance runs ``problem`` at.
-
-    Exactly ``dispatch.grouped_convolution._wgrad_split_k``'s call, with the
-    same argument derivation, so the two cannot drift apart. One field of the
-    catalog's baked ``spec.split_k`` *is* read, despite the rest of this
-    adapter treating it as a placeholder (see :class:`Gfx942ConvWgradAotSpec`'s
-    docstring): ``split_k == 1`` means the packaged binary was built with
-    ``WgradConvSpec._needs_atomic`` false, i.e. a plain direct-store epilogue
-    with no atomic-accumulate code at all (``kernels.conv.aot_jobs``: "split_k=1
-    (direct store, no atomics) is a structurally different kernel"). Handing
-    such a binary a resolved degree > 1 makes every grid-z block overwrite
-    ``dW`` instead of accumulating -- the same rule
-    ``dispatch.grouped_convolution._wgrad_split_k`` applies.
-    """
-    if spec.split_k == 1:
-        return 1
-    # Raises ValueError for a two-stage instance on a problem it cannot
-    # launch (one K tile, no gridDim.z budget, or a scratch past i32): it has
-    # no unsplit form to fall back to.
-    from kernels.common.conv_split_k import resolve_conv_split_k
-
-    resolved = resolve_conv_split_k(
-        "wgrad",
-        problem.to_problem(),
-        arch=_ARCH,
-        dtype=spec.dtype,
-        tile_m=spec.tile_m,
-        tile_n=spec.tile_n,
-        tile_k=spec.tile_k,
-        block_size=spec.warp_m * spec.warp_n * spec.wave_size,
-        group_merge=spec.group_merge,
-        ws_replicas=spec.ws_replicas or _wgrad._DEFAULT_WS_REPLICAS,
-        reduction="workspace" if spec.two_stage else "atomic",
-        epilogue=None if spec.two_stage else spec.epilogue,
-        allow_unsplit=not spec.two_stage,
-    )
-    return resolved.split_k
+    """The split-K degree an implicit-GEMM wgrad instance runs ``problem`` at:
+    the dispatcher's own :func:`dispatch.grouped_convolution.resolve_wgrad_split_k`
+    on the instance's identity, so the two cannot drift apart. A binary baked
+    ``split_k == 1`` (no atomic-accumulate epilogue) is held to degree 1;
+    raises ``ValueError`` for a two-stage instance on a problem it cannot
+    launch."""
+    return resolve_wgrad_split_k(spec.to_identity(), problem.to_problem())
 
 
 def _implicit_plan(
@@ -1406,21 +1357,17 @@ def _implicit_plan(
     args = ConvArgs.from_problem(
         p, direction="wgrad", tile_m=spec.tile_m, tile_n=spec.tile_n, tile_k=spec.tile_k
     )
-    # Mirrors dispatch._grid's wgrad branch exactly: gx/gy come from the
-    # unmerged problem (ConvArgs.grid()'s own z does not know about
-    # group_merge, so z is recomputed here instead).
-    gx, gy, _ = args.grid()
-    grid_groups = max(1, problem.groups) // max(1, spec.group_merge)
-    grid = (gx, gy, grid_groups * split_k)
-    why = _grid_reason(grid, threads, _INT32_MAX)
+    # The dispatcher's own wgrad grid (dispatch._grid's wgrad branch).
+    grid = implicit_wgrad_grid(identity, p, split_k)
+    why = grid_reason(grid, threads, INT32_MAX)
     if why:
         return None, f"wgrad tile grid: {why}"
     if problem.dw_fp32:
         return None, "an implicit-GEMM instance stores dW in the activation dtype"
     tensors = problem.tensor_bytes(dw_bytes=2)
     if not spec.two_stage:
-        values = _launch_values(args, tensors, split_k=split_k)
-        if not _fits_i32(v for _, v in values):
+        values = launch_values(args, tensors, split_k=split_k)
+        if not fits_i32(v for _, v in values):
             return None, "a launch value leaves the signed 32-bit kernel ABI"
         step = Gfx942ConvWgradStep(
             KERNEL_SELF,
@@ -1430,14 +1377,12 @@ def _implicit_plan(
             (BUFFER_DY, BUFFER_X, BUFFER_DW),
             values,
         )
-        # A binary baked split_k > 1 carries the packed-atomic epilogue, which
-        # adds into dW at every launch degree (1 included): dW is cleared
-        # whenever the binary is atomic, as dispatch.launch_plan_for does.
+        # dW is cleared by the dispatcher's rule (dispatch.wgrad_clears_dw).
         return (
             Gfx942ConvWgradPlan(
                 launched=problem,
                 steps=(step,),
-                zero_dw=spec.split_k > 1,
+                zero_dw=wgrad_clears_dw(identity),
                 split_k=split_k,
             ),
             "ok",
@@ -1455,8 +1400,8 @@ def _implicit_plan(
 
     replicas = spec.ws_replicas or _wgrad._DEFAULT_WS_REPLICAS
     ws_bytes = wgrad_workspace_nbytes(p, replicas)
-    values = _launch_values(args, tensors, split_k=split_k, ws_ptr=0, ws_bytes=ws_bytes)
-    if not _fits_i32(v for _, v in values):
+    values = launch_values(args, tensors, split_k=split_k, ws_ptr=0, ws_bytes=ws_bytes)
+    if not fits_i32(v for _, v in values):
         return None, "a launch value leaves the signed 32-bit kernel ABI"
     stage1 = Gfx942ConvWgradStep(
         KERNEL_SELF,
@@ -1470,7 +1415,7 @@ def _implicit_plan(
         problem=p, dtype_d=spec.dtype, groups=p.groups, ws_replicas=replicas
     )
     reduce_grid = wgrad_reduce_grid(reduce_spec)
-    why = _grid_reason(reduce_grid, reduce_spec.block_size, _INT32_MAX)
+    why = grid_reason(reduce_grid, reduce_spec.block_size, INT32_MAX)
     if why:
         return None, f"Stage 2: {why}"
     stage2 = Gfx942ConvWgradStep(
@@ -1499,17 +1444,6 @@ def _implicit_plan(
     )
 
 
-def _direct_geometry(rocke_spec) -> tuple[tuple[int, int, int], tuple[int, int, int]]:
-    """``(grid, block)`` of a built direct spec: the six families that carry
-    ``launch_geometry()`` (as for ``DwWgradFoldSpec``), or ``DirectConvWgradSpec``
-    (``direct_wgrad``), which ``conv_direct_grouped.direct_launch_geometry``
-    handles by isinstance -- mirrors ``dispatch.grouped_convolution._direct_geometry``
-    for the subset of spec classes wgrad actually has."""
-    if hasattr(rocke_spec, "launch_geometry"):
-        return rocke_spec.launch_geometry()
-    return _direct.direct_launch_geometry(rocke_spec)
-
-
 def _direct_plan(
     spec: Gfx942ConvWgradAotSpec, problem: Gfx942ConvWgradProblem
 ) -> tuple[Gfx942ConvWgradPlan | None, str]:
@@ -1535,10 +1469,10 @@ def _direct_plan(
     if rocke_spec is None:
         return None, why
     tensors = problem.tensor_bytes(dw_bytes=4)
-    if max(tensors) > _INT32_MAX:
+    if max(tensors) > INT32_MAX:
         return None, "a tensor exceeds the direct kernels' 2^31-byte operand addressing"
-    grid, block = _direct_geometry(rocke_spec)
-    why = _grid_reason(grid, block[0], _INT32_MAX)
+    grid, block = direct_geometry(rocke_spec)
+    why = grid_reason(grid, block[0], INT32_MAX)
     if why:
         return None, why
     args = ConvArgs.from_problem(direct, direction="wgrad")
@@ -1560,7 +1494,7 @@ def _direct_plan(
             grid,
             block[0],
             (BUFFER_DY, BUFFER_X, target),
-            _launch_values(args, tensors),
+            launch_values(args, tensors),
         )
         if cast is None:
             return (
@@ -1591,17 +1525,21 @@ def _direct_plan(
         grid,
         block[0],
         (BUFFER_DY, BUFFER_X, BUFFER_WS),
-        _launch_values(args, (tensors[0], tensors[1], workspace_bytes)),
+        launch_values(args, (tensors[0], tensors[1], workspace_bytes)),
     )
-    fold_knobs = direct_wgrad_fold_knobs(spec.algorithm, direct.KH, direct.KW, direct.cpg)
+    fold_knobs = direct_wgrad_fold_knobs(
+        spec.algorithm, direct.KH, direct.KW, direct.cpg
+    )
     taps = fold_knobs["taps"]
     channels = (
-        rocke_spec.fold_channels() if hasattr(rocke_spec, "fold_channels") else direct.groups
+        rocke_spec.fold_channels()
+        if hasattr(rocke_spec, "fold_channels")
+        else direct.groups
     )
     n_partitions = rocke_spec.n_partitions()
     fold_spec = DwWgradFoldSpec(taps=taps)
     fold_grid, fold_block = fold_spec.launch_geometry(channels)
-    why = _grid_reason(fold_grid, fold_block[0], _INT32_MAX)
+    why = grid_reason(fold_grid, fold_block[0], INT32_MAX)
     if why:
         return None, f"fold: {why}"
     fold_step = Gfx942ConvWgradStep(
@@ -1616,8 +1554,8 @@ def _direct_plan(
     if cast is None:
         steps = (conv_step, fold_step)
     else:
-        offset = _ceil_div(workspace_bytes, _WORKSPACE_ALIGN) * _WORKSPACE_ALIGN
-        if offset + dw_f32_bytes > _INT32_MAX:
+        offset = align_up(workspace_bytes, _WORKSPACE_ALIGN)
+        if offset + dw_f32_bytes > INT32_MAX:
             return None, "the workspace exceeds the signed 32-bit kernel ABI"
         workspaces += ((BUFFER_WS_DW, offset, dw_f32_bytes),)
         cast = replace(cast, buffers=(BUFFER_WS_DW, None, BUFFER_DW))
@@ -1644,8 +1582,8 @@ def _cast_step(
     reduce_spec = wgrad_reduce_aot_spec(spec.dtype, CAST_WS_REPLICAS)
     wg_m = problem.K
     wg_n = problem.Y * problem.X * problem.cpg
-    grid = (_ceil_div(wg_n, reduce_spec.tile_n), _ceil_div(wg_m, reduce_spec.tile_m), 1)
-    why = _grid_reason(grid, reduce_spec.block_size, _INT32_MAX)
+    grid = (ceil_div(wg_n, reduce_spec.tile_n), ceil_div(wg_m, reduce_spec.tile_m), 1)
+    why = grid_reason(grid, reduce_spec.block_size, INT32_MAX)
     if why:
         return None, why
     values = (
@@ -1718,25 +1656,6 @@ def gfx942_conv_wgrad_aot_runtime_candidates(
 # ---------------------------------------------------------------------------
 
 
-def _flavor_rank(flavor: str) -> int:
-    return int(flavor.removeprefix("llvm"))
-
-
-def _require_packaged_flavor() -> None:
-    """Refuse to package under an LLVM older than the catalog's -- see
-    ``builders.common.convolution_backward_data._require_packaged_flavor``,
-    whose rationale applies unchanged."""
-    from rocke.core.lower_llvm import _resolve_llvm_flavor
-
-    flavor = _resolve_llvm_flavor()
-    if _flavor_rank(flavor) < _flavor_rank(PACKAGED_LLVM_FLAVOR):
-        raise ValueError(
-            f"hipkernel:Gfx942ConvWgradAot packages {PACKAGED_LLVM_FLAVOR} kernels, "
-            f"but this process lowers to {flavor} (an older COMGR): set "
-            f"HIPKERNELPROVIDER_ROCKE_COMGR_LIB to a COMGR of LLVM 22 or newer"
-        )
-
-
 def build_gfx942_conv_wgrad_aot(
     spec: Gfx942ConvWgradAotSpec,
     *,
@@ -1754,7 +1673,7 @@ def build_gfx942_conv_wgrad_aot(
     ok, reason = supports_gfx942_conv_wgrad_aot(spec, arch=arch)
     if not ok:
         raise ValueError(f"invalid packaged AOT wgrad instance: {reason}")
-    _require_packaged_flavor()
+    require_packaged_flavor("hipkernel:Gfx942ConvWgradAot", PACKAGED_LLVM_FLAVOR)
     if spec.is_direct:
         from kernels.conv.direct_variants import select_direct_kernel_builder
 
