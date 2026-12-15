@@ -93,10 +93,49 @@ function(add_gtest_fwd test_group)
         set_tests_properties(${name} PROPERTIES TIMEOUT 3600)
         target_compile_definitions(${name} PRIVATE DataTypeConfig=${CPP_TYPE_${type}})
         if(GPU_TARGETS MATCHES "gfx125")
+            # the head dims of the instance list (--optdim) the suites register cases by
+            foreach(hdim 96 128 160 256 512)
+                if(sources MATCHES "fmha_fwd_d${hdim}_${type}_")
+                    target_compile_definitions(${name} PRIVATE CK_TILE_TEST_FMHA_HAS_D${hdim})
+                endif()
+            endforeach()
             if(type MATCHES "^(fp8|fp8bf16|mxfp8|mxfp8bf16)$")
                 target_compile_definitions(${name} PRIVATE CK_TILE_TEST_FMHA_NO_LSE)
                 if(NOT sources MATCHES "_${type}_[^;]*_bias_")
                     target_compile_definitions(${name} PRIVATE CK_TILE_TEST_FMHA_NO_FP8_BIAS)
+                endif()
+                # The head dims this build has FP8's per-head and block descales at; the tests
+                # skip the two scale kinds at the other head dims.
+                if(type MATCHES "^(fp8|fp8bf16)$")
+                    foreach(scale perhead blockscale)
+                        string(REGEX MATCHALL "fmha_fwd_d[0-9]+_${type}_[^;]*_${scale}_"
+                               scale_sources "${sources}")
+                        set(scale_hdims "")
+                        foreach(scale_source ${scale_sources})
+                            string(REGEX REPLACE "^fmha_fwd_d([0-9]+)_.*$" "\\1"
+                                   scale_hdim "${scale_source}")
+                            list(APPEND scale_hdims ${scale_hdim})
+                        endforeach()
+                        list(REMOVE_DUPLICATES scale_hdims)
+                        if(NOT scale_hdims)
+                            # Every test of the scale kind would skip. The default instance
+                            # list has to build it; a caller's own filter, head dims or receipt
+                            # may not.
+                            if(FMHA_FWD_INSTANCE_FILTER STREQUAL "" AND FMHA_FWD_OPTDIM STREQUAL ""
+                               AND FMHA_FWD_CODEGEN_RECEIPT EQUAL 0)
+                                message(FATAL_ERROR
+                                        "${name}: no ${type} ${scale} FMHA FWD instances "
+                                        "in the default instance list")
+                            else()
+                                message(WARNING "${name}: no ${type} ${scale} FMHA FWD instances, "
+                                        "its ${scale} tests skip")
+                            endif()
+                        endif()
+                        list(JOIN scale_hdims "," scale_hdims_arg)
+                        string(TOUPPER ${scale} scale_name)
+                        target_compile_definitions(${name} PRIVATE
+                            CK_TILE_TEST_FMHA_FP8_${scale_name}_HDIMS=${scale_hdims_arg})
+                    endforeach()
                 endif()
             endif()
             # The head dims with normal forward instances in this build; the tests skip the others.
@@ -565,8 +604,16 @@ add_test(
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_fmha_fwd_codegen.py -v
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
 )
+# Its tests that compile or run CMake scripts use this configuration's tools: named here,
+# a tool that does not run fails the tests instead of skipping.
+set(fmha_fwd_codegen_test_tools
+    "CK_FMHA_TEST_HOST_CXX=${CMAKE_CXX_COMPILER}"
+    "CK_FMHA_TEST_CMAKE=${CMAKE_COMMAND}"
+    "CK_FMHA_TEST_HIP_CXX=${CMAKE_HIP_COMPILER}"
+    "CK_FMHA_TEST_HIP_INCLUDE_DIR=${hip_INCLUDE_DIR}")
 set_tests_properties(test_ck_tile_fmha_fwd_codegen PROPERTIES
-    LABELS "${TEST_NAME};CK_TILE_FMHA_TESTS;CK_TILE_FMHA_CODEGEN_TESTS")
+    LABELS "${TEST_NAME};CK_TILE_FMHA_TESTS;CK_TILE_FMHA_CODEGEN_TESTS"
+    ENVIRONMENT "${fmha_fwd_codegen_test_tools}")
 
 # Receipt-4 (PyTorch) deterministic fmha_bwd codegen: emitted instances, trimmed tiles
 # and their dispatch. Pure Python, no GPU required.
