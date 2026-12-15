@@ -524,9 +524,9 @@ def build_filter(
     gid = b.add(b.mul(b.block_id_x(), _c(b, _FILTER_BLOCK)), b.thread_id_x())
     row_y = b.block_id_y()
     ok = b.cmp_lt(gid, items)
-    cg2 = b.mul(cg, _c(b, 2))
     taps = []
     if spec.dgrad:
+        cg2 = b.mul(cg, _c(b, 2))
         # cgv carries K here: neighbouring lanes take neighbouring outputs k,
         # whose taps are adjacent in the original [C][3][3][K] filter. Tap
         # (ky, kx) of this pass is original tap (2 - ky, 2 - kx), and each of
@@ -547,8 +547,10 @@ def build_filter(
                 row.append(vals)
             taps.append(row)
     else:
+        # The forward filter read, in the order of its C++ mirror.
         k, cm = cgv.divmod(gid)
         c = _mul_c(b, cm, vec)
+        cg2 = b.mul(cg, _c(b, 2))
         wbase = _oob(b, ok, b.mul(b.add(b.mul(k, b.mul(cg, _c(b, 9))), c), _c(b, 2)))
         off = wbase
         for ky in range(3):
