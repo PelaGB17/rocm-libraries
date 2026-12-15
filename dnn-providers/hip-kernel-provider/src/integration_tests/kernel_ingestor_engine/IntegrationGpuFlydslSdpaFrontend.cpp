@@ -424,7 +424,7 @@ TEST(IntegrationFlydslSdpaFrontendLane, ServesExactlyTheShippedArchitectures)
         EXPECT_TRUE(flydslSdpaServes(arch)) << arch;
     }
     for(const char* arch :
-        {"gfx1250", "gfx1251", "gfx1030", "gfx908", "gfx12", "gfx11", "gfx120", ""})
+        {"gfx1251", "gfx1030", "gfx908", "gfx12", "gfx11", "gfx120", ""})
     {
         EXPECT_FALSE(flydslSdpaServes(arch)) << arch;
     }

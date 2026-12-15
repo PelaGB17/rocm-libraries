@@ -413,8 +413,7 @@ bool gfx1250DecodeMatches(const MatchContext& context,
     const auto binding = flydslSdpaRdnaBinding(bound);
     const auto* attributes = sdpaNode(context);
     const bool hasMask = binding.rightBound != UNBOUNDED || binding.leftBound != UNBOUNDED;
-    const bool causalMatches
-        = *kernelCausal == 0 ? (!hasMask && binding.alignBottomRight == 0) : hasMask;
+    const bool causalMatches = (*kernelCausal != 0) == hasMask;
     if(attributes == nullptr || !causalMatches || binding.bias != NO_BIAS || binding.zeroBias
        || binding.sink != NO_SINK || binding.seqLenQ != NO_SEQ_LEN || binding.seqLenKv != NO_SEQ_LEN
        || binding.raggedOffsetQ != NO_SEQ_LEN || binding.raggedOffsetK != NO_SEQ_LEN

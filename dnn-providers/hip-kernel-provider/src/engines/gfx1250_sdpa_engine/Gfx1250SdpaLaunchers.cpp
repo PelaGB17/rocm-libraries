@@ -720,17 +720,17 @@ namespace
 {
 constexpr const char* HSACO = "Gfx1250Fp32Prefix";
 constexpr int D = 128;
-constexpr int Chunk = 128;
+constexpr int Chunk = 64;
 constexpr int TileQ = 8;
 constexpr int MaxH = 16;
-constexpr int MaxQ = 2048;
-constexpr int MaxKV = 2048;
-constexpr uint64_t MaxBytes = 16ULL * 1024ULL * 1024ULL;
+constexpr int MaxQ = 640;
+constexpr int MaxKV = 1024;
+constexpr uint64_t MaxBytes = 8ULL * 1024ULL * 1024ULL;
 constexpr int OnlineH = 8;
 constexpr int OnlineHk = 2;
 constexpr int OnlineSq = 384;
 constexpr int OnlineSk = 768;
-constexpr int OnlineQ = 4;
+constexpr int OnlineQ = 16;
 
 int splits(const Shape& p, int q)
 {

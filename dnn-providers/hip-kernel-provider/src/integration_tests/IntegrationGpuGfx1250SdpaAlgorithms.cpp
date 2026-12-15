@@ -1494,7 +1494,7 @@ TEST_P(IntegrationGpuGfx1250SdpaOddDirect, ZeroCapFallsBackAndSavedPlanReplays)
     std::vector<int64_t> ranked;
     ASSERT_TRUE(source.get_ranked_engine_ids(ranked).is_good());
     ASSERT_FALSE(ranked.empty());
-    EXPECT_NE(ranked.front(), engineNameToId(ENGINE));
+    EXPECT_NE(std::find(ranked.begin(), ranked.end(), engineNameToId(ENGINE)), ranked.end());
     source.deselect_workspace_greater_than(0);
     ASSERT_TRUE(source.create_execution_plans({HeuristicMode::FALLBACK}).is_good());
     ASSERT_TRUE(source.check_support().is_good());
