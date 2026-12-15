@@ -127,6 +127,7 @@ set(_ROCKE_LIBRARY_CONV_TESTS
     "test_conv_direct_grouped_backend_parity.py"
     "test_conv_engine_bridge_sched.py"
     "test_conv_engine_bridge_python_lowerer.py"
+    "test_conv_engine_bridge_cpp_refusals.py"
     "test_direct_lds_dma_mfma_caps.py"
     "test_direct_wgrad_specs.py"
     "test_conv_gradient_contract.py"
@@ -211,6 +212,7 @@ set(_ROCKE_LIBRARY_CONV_IR_TESTS
     "test_conv_split_k_planner.py"
     "test_conv_split_k_wgrad.py"
     "test_ceil_div_callers.py"
+    "test_launch_limits.py"
     "test_verify_dsl_docs_conv.py")
 rocke_library_pytest_entry(rocke_library_conv_ir_pytest
   TESTS ${_ROCKE_LIBRARY_CONV_IR_TESTS}

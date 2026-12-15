@@ -89,6 +89,7 @@ from rocke.core.ir import (
 )
 from kernels.common._conv_layouts import ConvKOuterFragmentReader
 from kernels.common.conv_abi import conv_direct_arg_names
+from kernels.common.launch_limits import HIP_GRID_YZ_MAX
 from rocke.helpers.fuse import dtype_to_ir
 from rocke.helpers.spec import ceil_div
 from rocke.helpers.grid import NUM_XCDS_GFX950, chiplet_transform_chunked_runtime
@@ -14413,7 +14414,7 @@ def build_direct_depthwise_col(
 DW_SPATIAL_MAX_BLOCK_H = 1024
 #: gridDim.z limit; the spatial launch puts ``N * ceil(Ho / block_h)`` blocks
 #: there (``N`` without a row tile).
-_DW_SPATIAL_MAX_GRID_Z = 65535
+_DW_SPATIAL_MAX_GRID_Z = HIP_GRID_YZ_MAX
 
 
 def _dw_spatial_block_h_reason(block_h: int) -> Optional[str]:

@@ -41,6 +41,7 @@
 #include "rocke/helper_rocke.helpers.spec.h" /* rocke_kernel_name_join, sig entry   */
 #include "rocke/instance_conv_direct_grouped_dw_dgrad.h" /* tiled dgrad padding */
 #include "rocke/instance_conv_direct_grouped_internal.h" /* ROCKE_DCONV4C_* bounds */
+#include "rocke/launch_limits.h" /* ROCKE_HIP_GRID_YZ_MAX */
 
 /* ===================================================================== *
  *  DirectConvProblem
@@ -1767,7 +1768,7 @@ int rocke_direct_depthwise_spatial_threads_per_block(
  * block_h stays well inside i32; the spatial launch puts N * ceil(Ho / block_h)
  * blocks on grid z. */
 #define ROCKE_DW_SPATIAL_MAX_BLOCK_H 1024
-#define ROCKE_DW_SPATIAL_MAX_GRID_Z 65535
+#define ROCKE_DW_SPATIAL_MAX_GRID_Z ROCKE_HIP_GRID_YZ_MAX
 
 /* Python: _dw_spatial_block_h_reason. True (and the reason) when block_h is out of
  * 0..ROCKE_DW_SPATIAL_MAX_BLOCK_H. */
