@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -265,6 +266,14 @@ public:
         // the class-level static_assert already requires THandle to supply a stream.
         knobOffsets.push_back(KnobFactory::createIntKnob(
             builder, BENCHMARKING_KNOB_NAME, "Enable benchmarking", 0, 0, 1, 1, {}));
+        knobOffsets.push_back(KnobFactory::createIntKnob(builder,
+                                                         WORKSPACE_SIZE_LIMIT_KNOB_NAME,
+                                                         "Workspace size limit in bytes",
+                                                         std::numeric_limits<int64_t>::max(),
+                                                         0,
+                                                         std::numeric_limits<int64_t>::max(),
+                                                         1,
+                                                         {}));
         for(const auto& knob : _planBuilder.getCustomKnobs(handle, opGraph))
         {
             knobOffsets.push_back(hipdnn_flatbuffers_sdk::data_objects::Knob::Pack(builder, &knob));

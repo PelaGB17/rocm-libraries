@@ -216,12 +216,14 @@ TEST(TestKernelIngestorEngine, GetEngineDetailsReportsTheBlockSizeKnob)
 
     const hipdnn_flatbuffers_sdk::flatbuffer_utilities::EngineDetailsWrapper wrapper(details.ptr,
                                                                                      details.size);
-    // block_size plus the benchmarking knob every descriptor-backed engine advertises
-    // out-of-band; looked up by name, since that knob is prepended.
-    ASSERT_EQ(wrapper.knobCount(), 2U);
+    // block_size plus the global knobs every descriptor-backed engine advertises
+    // out-of-band; looked up by name, since those knobs are prepended.
+    ASSERT_EQ(wrapper.knobCount(), 3U);
     EXPECT_EQ(wrapper.getKnobByName("block_size").knobId(), "block_size");
     EXPECT_EQ(wrapper.getKnobByName(hipdnn_plugin_sdk::BENCHMARKING_KNOB_NAME).knobId(),
               hipdnn_plugin_sdk::BENCHMARKING_KNOB_NAME);
+    EXPECT_EQ(wrapper.getKnobByName(hipdnn_plugin_sdk::WORKSPACE_SIZE_LIMIT_KNOB_NAME).knobId(),
+              hipdnn_plugin_sdk::WORKSPACE_SIZE_LIMIT_KNOB_NAME);
 }
 
 TEST(TestKernelIngestorEngine, GetMaxWorkspaceSizeReportsTheLargerBlocksRequirement)
