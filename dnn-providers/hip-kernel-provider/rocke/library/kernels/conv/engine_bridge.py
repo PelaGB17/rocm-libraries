@@ -118,6 +118,10 @@ def conv_implicit_gemm_spec_to_dict(spec: Any) -> Dict[str, Any]:
         # The register-prefetch K loop; dropped, the engine would build the
         # plain loop under the spec's name.
         prefetch_global_regs=spec.prefetch_global_regs,
+        # The patch-embedding forward (its own A/B addressing); dropped, the
+        # engine would build the plain split-addressing kernel under the
+        # patch spec's name and grid.
+        patch=spec.patch,
         chiplet_swizzle=spec.chiplet_swizzle,
         chiplet_wgm=spec.chiplet_wgm,
         chiplet_num_xcds=spec.chiplet_num_xcds,
@@ -332,15 +336,40 @@ def conv_direct_fwd_pp_mfma_spec_to_dict(spec: Any) -> Dict[str, Any]:
     )
 
 
+#: FwdFlexMfmaSpec's code-shaping knobs. The C++ flex builder has none of
+#: them yet: they are forwarded so the binding refuses a spec that sets one,
+#: instead of building the plain forward under its name.
+FWD_FLEX_MFMA_PYTHON_ONLY_KNOBS = (
+    "xcd",
+    "kmaj",
+    "c_tail",
+    "bx",
+    "cs",
+    "wt",
+    "ds",
+    "h1",
+    "zf",
+    "k_tail",
+    "flat",
+    "xt8",
+    "grp",
+    "sw",
+)
+
+
 def conv_direct_fwd_flex_mfma_spec_to_dict(spec: Any) -> Dict[str, Any]:
-    """:class:`FwdFlexMfmaSpec` -> flat dict (problem nested, dtype included)."""
-    return dict(
+    """:class:`FwdFlexMfmaSpec` -> flat dict (problem nested, dtype included),
+    with every knob of :data:`FWD_FLEX_MFMA_PYTHON_ONLY_KNOBS`."""
+    d = dict(
         problem=_fwd_small_problem_dict(spec.problem),
         bk=spec.bk,
         split_c=spec.split_c,
         name=spec.name,
         wave_size=spec.wave_size,
     )
+    for knob in FWD_FLEX_MFMA_PYTHON_ONLY_KNOBS:
+        d[knob] = int(getattr(spec, knob))
+    return d
 
 
 def conv_direct_dw_fwd_wmma_spec_to_dict(spec: Any) -> Dict[str, Any]:
