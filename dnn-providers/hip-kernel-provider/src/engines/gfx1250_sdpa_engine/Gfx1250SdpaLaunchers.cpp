@@ -17,6 +17,7 @@
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdPitchCopy.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <exception>
@@ -72,9 +73,10 @@ std::filesystem::path findPackedKdp(const std::string& arch)
         candidates.push_back(pluginDir / "arch_content" / "hip-kernel-provider" / arch / BUNDLE_DIR
                              / KDP_FILE);
     }
-    catch(const std::runtime_error&)
+    catch(const std::runtime_error& e)
     {
         // Static test binary without a shared library path; earlier roots still cover it.
+        HIPDNN_PLUGIN_LOG_INFO("findPackedKdp: skipping pluginDir lookup (" << e.what() << ")");
     }
 
     std::error_code ec;
@@ -280,14 +282,14 @@ private:
         {
             return false;
         }
-        auto specs = parsePackedKdp(kdpPath);
+        const auto specs = parsePackedKdp(kdpPath);
         if(specs.empty())
         {
             return false;
         }
 
         const std::lock_guard<std::mutex> lock(_mutex);
-        const auto it = _specsByArch.try_emplace(arch, std::move(specs)).first;
+        const auto it = _specsByArch.try_emplace(arch, specs).first;
         const auto modIt = it->second.find(moduleName);
         if(modIt == it->second.end())
         {
@@ -428,7 +430,7 @@ hipError_t
         return hipErrorInvalidConfiguration;
     }
     BwdPitchCopyArgs argsCopy = args;
-    void* params[] = {&argsCopy};
+    std::array<void*, 1> params = {&argsCopy};
     return launchKernel("FlydslSdpaBwdPitchCopy",
                         symbol,
                         static_cast<unsigned int>(gridX),
@@ -438,7 +440,7 @@ hipError_t
                         1,
                         1,
                         stream,
-                        params);
+                        params.data());
 }
 } // namespace hip_kernel_provider::kernel_ingestor_engine
 
@@ -472,7 +474,7 @@ hipError_t launch(hipStream_t stream, const Geometry& g, Buffers buffers)
     if(g.paddedMha)
     {
         const auto tiles = static_cast<unsigned int>((g.keys + KEYS_PER_TILE - 1) / KEYS_PER_TILE);
-        void* params[] = {&gCopy, &bCopy};
+        std::array<void*, 2> params = {&gCopy, &bCopy};
         return launchKernel(HSACO,
                             "hkp_single_visible_padded_mha",
                             tiles,
@@ -482,7 +484,7 @@ hipError_t launch(hipStream_t stream, const Geometry& g, Buffers buffers)
                             1,
                             1,
                             stream,
-                            params);
+                            params.data());
     }
     if(g.keys > 1)
     {
@@ -495,7 +497,7 @@ hipError_t launch(hipStream_t stream, const Geometry& g, Buffers buffers)
         int keys = g.keys;
         auto* dk = static_cast<uint16_t*>(buffers.data[DK]);
         auto* dv = static_cast<uint16_t*>(buffers.data[DV]);
-        void* params[] = {&keys, &dk, &dv};
+        std::array<void*, 3> params = {&keys, static_cast<void*>(&dk), static_cast<void*>(&dv)};
         if(const auto status = launchKernel(HSACO,
                                             "hkp_single_visible_invisible_keys",
                                             gridX,
@@ -505,13 +507,13 @@ hipError_t launch(hipStream_t stream, const Geometry& g, Buffers buffers)
                                             1,
                                             1,
                                             stream,
-                                            params);
+                                            params.data());
            status != hipSuccess)
         {
             return status;
         }
     }
-    void* params[] = {&gCopy, &bCopy};
+    std::array<void*, 2> params = {&gCopy, &bCopy};
     return launchKernel(HSACO,
                         "hkp_single_visible_key",
                         static_cast<unsigned int>(g.batch),
@@ -521,7 +523,7 @@ hipError_t launch(hipStream_t stream, const Geometry& g, Buffers buffers)
                         1,
                         1,
                         stream,
-                        params);
+                        params.data());
 }
 } // namespace hip_kernel_provider::gfx1250_sdpa_engine::single_visible_backward
 
@@ -565,9 +567,9 @@ hipError_t launch(hipStream_t stream, int heads, float scale, Buffers buffers)
     }
     Buffers bCopy = buffers;
     float sCopy = scale;
-    void* params[] = {&bCopy, &sCopy};
+    std::array<void*, 2> params = {&bCopy, &sCopy};
     return launchKernel(
-        HSACO, sym, 1, static_cast<unsigned int>(heads), 2, THREADS, 1, 1, stream, params);
+        HSACO, sym, 1, static_cast<unsigned int>(heads), 2, THREADS, 1, 1, stream, params.data());
 }
 
 hipError_t resolveKvOwnedKernels()
@@ -598,7 +600,7 @@ hipError_t launchKvOwned(hipStream_t stream,
     float* deltaCopy = delta;
     float* partialsCopy = partials;
 
-    void* p1[] = {&bCopy, &seqCopy, &headsCopy, &deltaCopy};
+    std::array<void*, 4> p1 = {&bCopy, &seqCopy, &headsCopy, static_cast<void*>(&deltaCopy)};
     if(const auto status = launchKernel(HSACO,
                                         "hkp_short_mha_prepare_delta",
                                         static_cast<unsigned int>(seq),
@@ -608,14 +610,19 @@ hipError_t launchKvOwned(hipStream_t stream,
                                         1,
                                         1,
                                         stream,
-                                        p1);
+                                        p1.data());
        status != hipSuccess)
     {
         return status;
     }
 
     const float* constDelta = delta;
-    void* p2[] = {&bCopy, &seqCopy, &headsCopy, &scaleCopy, &constDelta, &partialsCopy};
+    std::array<void*, 6> p2 = {&bCopy,
+                               &seqCopy,
+                               &headsCopy,
+                               &scaleCopy,
+                               static_cast<void*>(&constDelta),
+                               static_cast<void*>(&partialsCopy)};
     if(const auto status = launchKernel(HSACO,
                                         "hkp_short_mha_kv_owned",
                                         static_cast<unsigned int>(seq / SEQUENCE),
@@ -625,14 +632,15 @@ hipError_t launchKvOwned(hipStream_t stream,
                                         1,
                                         1,
                                         stream,
-                                        p2);
+                                        p2.data());
        status != hipSuccess)
     {
         return status;
     }
 
     const float* constPartials = partials;
-    void* p3[] = {&bCopy, &seqCopy, &headsCopy, &scaleCopy, &constPartials};
+    std::array<void*, 5> p3
+        = {&bCopy, &seqCopy, &headsCopy, &scaleCopy, static_cast<void*>(&constPartials)};
     return launchKernel(HSACO,
                         "hkp_short_mha_reduce_dq",
                         static_cast<unsigned int>(seq * HEAD_DIM / 128),
@@ -642,7 +650,7 @@ hipError_t launchKvOwned(hipStream_t stream,
                         1,
                         1,
                         stream,
-                        p3);
+                        p3.data());
 }
 } // namespace hip_kernel_provider::gfx1250_sdpa_engine::short_mha_backward
 
@@ -678,8 +686,10 @@ hipError_t resolveKernels()
     return hipSuccess;
 }
 
-hipError_t launch(const Problem& p, const Buffers& t, hipStream_t stream)
+hipError_t launch(const Problem& problem, const Buffers& buffers, hipStream_t stream)
 {
+    const Problem& p = problem;
+    const Buffers& t = buffers;
     const bool storeBias = t.data[DBIAS] != nullptr && p.dbiasBatch == p.batch
                            && p.dbiasHeads == p.heads && p.dbiasQueries == p.sq
                            && p.dbiasKeys == p.sk;
@@ -696,7 +706,7 @@ hipError_t launch(const Problem& p, const Buffers& t, hipStream_t stream)
     Problem pCopy = p;
     Buffers tCopy = t;
     bool storeBiasCopy = t.biasPartials != nullptr ? false : storeBias;
-    void* qParams[] = {&pCopy, &tCopy, &queries, &storeBiasCopy};
+    std::array<void*, 4> qParams = {&pCopy, &tCopy, &queries, &storeBiasCopy};
     if(const auto status = launchKernel(HSACO,
                                         t.biasPartials != nullptr ? "hkp_fp32_bwd_query_partial1"
                                                                   : "hkp_fp32_bwd_query_partial0",
@@ -707,15 +717,23 @@ hipError_t launch(const Problem& p, const Buffers& t, hipStream_t stream)
                                         1,
                                         1,
                                         stream,
-                                        qParams);
+                                        qParams.data());
        status != hipSuccess)
     {
         return status;
     }
 
-    void* kParams[] = {&pCopy, &tCopy, &keyRows, &rows};
-    if(const auto status = launchKernel(
-           HSACO, "hkp_fp32_bwd_key", blocks(rows, WAVES), 1, 1, THREADS, 1, 1, stream, kParams);
+    std::array<void*, 4> kParams = {&pCopy, &tCopy, &keyRows, &rows};
+    if(const auto status = launchKernel(HSACO,
+                                        "hkp_fp32_bwd_key",
+                                        blocks(rows, WAVES),
+                                        1,
+                                        1,
+                                        THREADS,
+                                        1,
+                                        1,
+                                        stream,
+                                        kParams.data());
        status != hipSuccess)
     {
         return status;
@@ -723,16 +741,24 @@ hipError_t launch(const Problem& p, const Buffers& t, hipStream_t stream)
 
     if(t.biasPartials != nullptr)
     {
-        void* sParams[] = {&tCopy, &queries};
-        return launchKernel(
-            HSACO, "hkp_fp32_bwd_reduce_scalar_bias", 1, 1, 1, THREADS, 1, 1, stream, sParams);
+        std::array<void*, 2> sParams = {&tCopy, &queries};
+        return launchKernel(HSACO,
+                            "hkp_fp32_bwd_reduce_scalar_bias",
+                            1,
+                            1,
+                            1,
+                            THREADS,
+                            1,
+                            1,
+                            stream,
+                            sParams.data());
     }
     if(t.data[DBIAS] != nullptr && !storeBias)
     {
         uint64_t count = static_cast<uint64_t>(p.dbiasBatch) * static_cast<uint64_t>(p.dbiasHeads)
                          * static_cast<uint64_t>(p.dbiasQueries)
                          * static_cast<uint64_t>(p.dbiasKeys);
-        void* bParams[] = {&pCopy, &tCopy, &count};
+        std::array<void*, 3> bParams = {&pCopy, &tCopy, &count};
         return launchKernel(HSACO,
                             "hkp_fp32_bwd_reduce_bias",
                             blocks(count, 1),
@@ -742,7 +768,7 @@ hipError_t launch(const Problem& p, const Buffers& t, hipStream_t stream)
                             1,
                             1,
                             stream,
-                            bParams);
+                            bParams.data());
     }
     return hipSuccess;
 }
@@ -754,33 +780,33 @@ namespace
 {
 constexpr const char* HSACO = "Gfx1250Fp32Prefix";
 constexpr int D = 128;
-constexpr int Chunk = 64;
-constexpr int TileQ = 8;
-constexpr int MaxH = 16;
-constexpr int MaxQ = 640;
-constexpr int MaxKV = 1024;
-constexpr uint64_t MaxBytes = 8ULL * 1024ULL * 1024ULL;
-constexpr int OnlineH = 8;
-constexpr int OnlineHk = 2;
-constexpr int OnlineSq = 384;
-constexpr int OnlineSk = 768;
-constexpr int OnlineQ = 16;
+constexpr int CHUNK = 64;
+constexpr int TILE_Q = 8;
+constexpr int MAX_H = 16;
+constexpr int MAX_Q = 640;
+constexpr int MAX_KV = 1024;
+constexpr uint64_t MAX_BYTES = 8ULL * 1024ULL * 1024ULL;
+constexpr int ONLINE_H = 8;
+constexpr int ONLINE_HK = 2;
+constexpr int ONLINE_SQ = 384;
+constexpr int ONLINE_SK = 768;
+constexpr int ONLINE_Q = 16;
 
 int splits(const Shape& p, int q)
 {
     const int n = q + 1 < p.sk ? q + 1 : p.sk;
-    return (n + Chunk - 1) / Chunk;
+    return (n + CHUNK - 1) / CHUNK;
 }
 
 uint64_t multiRows(const Shape& p)
 {
-    return p.sq > Chunk ? static_cast<uint64_t>(p.sq - Chunk) : 0;
+    return p.sq > CHUNK ? static_cast<uint64_t>(p.sq - CHUNK) : 0;
 }
 
 uint64_t tailStates(const Shape& p)
 {
     uint64_t total = 0;
-    for(int q = Chunk; q < p.sq; ++q)
+    for(int q = CHUNK; q < p.sq; ++q)
     {
         total += static_cast<uint64_t>(splits(p, q));
     }
@@ -794,21 +820,21 @@ bool packedBshd(Stride stride, int heads, int channels)
 
 bool onlineShape(const Shape& p)
 {
-    return p.h == OnlineH && p.hk == OnlineHk && p.sq == OnlineSq && p.sk == OnlineSk
-           && packedBshd(p.q, OnlineH, D) && packedBshd(p.k, OnlineHk, D)
-           && packedBshd(p.v, OnlineHk, D) && packedBshd(p.o, OnlineH, D)
-           && packedBshd(p.lse, OnlineH, 1) && std::isfinite(p.scale);
+    return p.h == ONLINE_H && p.hk == ONLINE_HK && p.sq == ONLINE_SQ && p.sk == ONLINE_SK
+           && packedBshd(p.q, ONLINE_H, D) && packedBshd(p.k, ONLINE_HK, D)
+           && packedBshd(p.v, ONLINE_HK, D) && packedBshd(p.o, ONLINE_H, D)
+           && packedBshd(p.lse, ONLINE_H, 1) && std::isfinite(p.scale);
 }
 
 uint64_t workspace(const Shape& p)
 {
-    if(p.h < 1 || p.h > MaxH || p.sq < 1 || p.sq > MaxQ || p.sk < 1 || p.sk > MaxKV)
+    if(p.h < 1 || p.h > MAX_H || p.sq < 1 || p.sq > MAX_Q || p.sk < 1 || p.sk > MAX_KV)
     {
         return UINT64_MAX;
     }
     const uint64_t bytes
         = static_cast<uint64_t>(p.h) * (tailStates(p) * (D + 2) + 2 * multiRows(p)) * sizeof(float);
-    return bytes <= MaxBytes ? bytes : UINT64_MAX;
+    return bytes <= MAX_BYTES ? bytes : UINT64_MAX;
 }
 } // namespace
 
@@ -830,8 +856,10 @@ uint64_t workspaceBytes(const Shape& shape)
     return workspace(shape);
 }
 
-hipError_t launch(const Shape& p, const Buffers& t, uint64_t bytes, hipStream_t stream)
+hipError_t launch(const Shape& shape, const Buffers& buffers, uint64_t bytes, hipStream_t stream)
 {
+    const Shape& p = shape;
+    const Buffers& t = buffers;
     const uint64_t needed = workspace(p);
     if(needed == UINT64_MAX || bytes < needed || (needed != 0 && t.ws == nullptr))
     {
@@ -840,40 +868,44 @@ hipError_t launch(const Shape& p, const Buffers& t, uint64_t bytes, hipStream_t 
     Shape pCopy = p;
     Buffers tCopy = t;
     const int n = splits(p, p.sq - 1);
-    void* params[] = {&pCopy, &tCopy};
+    std::array<void*, 2> params = {&pCopy, &tCopy};
     if(const auto status = launchKernel(HSACO,
                                         "hkp_fp32_prefix_slice",
-                                        static_cast<unsigned int>((p.sq + TileQ - 1) / TileQ),
+                                        static_cast<unsigned int>((p.sq + TILE_Q - 1) / TILE_Q),
                                         static_cast<unsigned int>(p.h),
                                         static_cast<unsigned int>(n),
                                         D,
                                         1,
                                         1,
                                         stream,
-                                        params);
+                                        params.data());
        status != hipSuccess || n == 1)
     {
         return status;
     }
     return launchKernel(HSACO,
                         "hkp_fp32_prefix_merge",
-                        static_cast<unsigned int>(p.sq - Chunk),
+                        static_cast<unsigned int>(p.sq - CHUNK),
                         static_cast<unsigned int>(p.h),
                         1,
                         D,
                         1,
                         1,
                         stream,
-                        params);
+                        params.data());
 }
 
-uint64_t onlineWorkspaceBytes(const Shape& p)
+uint64_t onlineWorkspaceBytes(const Shape& shape)
 {
-    return onlineShape(p) ? 0 : UINT64_MAX;
+    return onlineShape(shape) ? 0 : UINT64_MAX;
 }
 
-hipError_t launchOnline(const Shape& p, const Buffers& t, uint64_t, hipStream_t stream)
+hipError_t
+    launchOnline(const Shape& shape, const Buffers& buffers, uint64_t bytes, hipStream_t stream)
 {
+    static_cast<void>(bytes);
+    const Shape& p = shape;
+    const Buffers& t = buffers;
     if(!onlineShape(p) || t.q == nullptr || t.k == nullptr || t.v == nullptr || t.o == nullptr
        || t.lse == nullptr
        || (reinterpret_cast<uintptr_t>(t.q) | reinterpret_cast<uintptr_t>(t.k)
@@ -885,17 +917,17 @@ hipError_t launchOnline(const Shape& p, const Buffers& t, uint64_t, hipStream_t 
     }
     float scaleCopy = p.scale;
     Buffers tCopy = t;
-    void* params[] = {&scaleCopy, &tCopy};
+    std::array<void*, 2> params = {&scaleCopy, &tCopy};
     return launchKernel(HSACO,
                         "hkp_fp32_prefix_online",
-                        static_cast<unsigned int>(OnlineSq / OnlineQ),
-                        static_cast<unsigned int>(OnlineH),
+                        static_cast<unsigned int>(ONLINE_SQ / ONLINE_Q),
+                        static_cast<unsigned int>(ONLINE_H),
                         1,
                         D,
                         1,
                         1,
                         stream,
-                        params);
+                        params.data());
 }
 } // namespace hip_kernel_provider::gfx1250_sdpa_engine::fp32_prefix
 
@@ -959,14 +991,14 @@ hipError_t
     }
     Forward pCopy = shape;
     Buffers tCopy = buffers;
-    void* params[] = {&pCopy, &tCopy};
+    std::array<void*, 2> params = {&pCopy, &tCopy};
     const auto gridX
         = static_cast<unsigned int>((shape.heads / shape.kvHeads * shape.sq + R - 1) / R);
     const auto gridY = static_cast<unsigned int>(shape.batch * shape.kvHeads);
     const auto gridZ = static_cast<unsigned int>(shape.splits);
     const std::string seg = denseSegSymbol(bf16, shape);
     if(const auto status
-       = launchKernel(HSACO, seg.c_str(), gridX, gridY, gridZ, 128, 1, 1, stream, params);
+       = launchKernel(HSACO, seg.c_str(), gridX, gridY, gridZ, 128, 1, 1, stream, params.data());
        status != hipSuccess || shape.splits == 1)
     {
         return status;
@@ -981,7 +1013,7 @@ hipError_t
                         1,
                         1,
                         stream,
-                        params);
+                        params.data());
 }
 
 hipError_t launchPagedForward(bool bf16,
@@ -996,20 +1028,20 @@ hipError_t launchPagedForward(bool bf16,
     }
     PagedForward pCopy = shape;
     PagedBuffers tCopy = buffers;
-    void* params[] = {&pCopy, &tCopy};
+    std::array<void*, 2> params = {&pCopy, &tCopy};
     const auto gridX = static_cast<unsigned int>((p.heads / p.kvHeads * p.sq + R - 1) / R);
     const auto gridY = static_cast<unsigned int>(p.batch * p.kvHeads);
     const auto gridZ = static_cast<unsigned int>(p.splits);
     const std::string seg = pagedSegSymbol(bf16, p);
     if(const auto status
-       = launchKernel(HSACO, seg.c_str(), gridX, gridY, gridZ, 128, 1, 1, stream, params);
+       = launchKernel(HSACO, seg.c_str(), gridX, gridY, gridZ, 128, 1, 1, stream, params.data());
        status != hipSuccess || p.splits == 1)
     {
         return status;
     }
     Forward baseCopy = p;
     Buffers baseBufCopy = buffers.base;
-    void* mergeParams[] = {&baseCopy, &baseBufCopy};
+    std::array<void*, 2> mergeParams = {&baseCopy, &baseBufCopy};
     const int64_t nrows = static_cast<int64_t>(p.batch) * p.heads * p.sq;
     return launchKernel(HSACO,
                         mergeSymbol(bf16, p.dim).c_str(),
@@ -1020,6 +1052,6 @@ hipError_t launchPagedForward(bool bf16,
                         1,
                         1,
                         stream,
-                        mergeParams);
+                        mergeParams.data());
 }
 } // namespace hip_kernel_provider::gfx1250_sdpa_engine::splitkv

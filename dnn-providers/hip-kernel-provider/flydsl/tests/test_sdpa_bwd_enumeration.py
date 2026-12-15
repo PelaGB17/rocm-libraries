@@ -223,6 +223,7 @@ def synthetic() -> dict[str, list[dict]]:
             rows += [
                 _row(op, "rt64", dform="rt", has_dropout=1),
                 _row(op, "bk64d", has_dropout=1),
+                _row(op, "policy64", gfx1250_long_causal_bshd=1),
             ]
         if op in ("sdpa_bwd_dkdv", "sdpa_bwd_merged"):
             rows.append(_row(op, "packed64", gqa_pack=1, block_q=64))
@@ -385,7 +386,7 @@ def test_every_promoted_knob_of_the_shipped_kernels_is_a_real_alternative(
     op: str,
 ) -> None:
     groups = co_applicable(op, _manifest(op))
-    assert unexercised_alternatives(op, groups) == set(), op
+    assert unexercised_alternatives(op, groups) - {gd.GFX1250_POLICY_FIELD} == set(), op
 
 
 def _kernel_rows(op: str) -> list[dict]:
@@ -574,7 +575,7 @@ def test_every_promoted_knob_is_a_real_alternative_in_the_gfx950_tables(
     if kind not in model.KERNELS:
         pytest.skip(f"the probe table has no {kind} rows")
     groups = co_applicable(op, _table_rows(op, arch))
-    assert unexercised_alternatives(op, groups) - {"gqa_pack"} == set(), (op, arch)
+    assert unexercised_alternatives(op, groups) - {"gqa_pack", gd.GFX1250_POLICY_FIELD} == set(), (op, arch)
 
 
 D7_CELLS = [

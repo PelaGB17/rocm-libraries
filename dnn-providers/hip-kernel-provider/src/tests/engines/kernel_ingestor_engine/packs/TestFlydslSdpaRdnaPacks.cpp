@@ -758,9 +758,15 @@ const SweepAxes AIW_AXES{{{256, 256}, {256, 252}},
                          512,
                          SdpaStats::NONE,
                          {}};
-const SweepAxes DECODE_AXES{
-    DECODE_LENGTHS, {2, 8}, CAUSAL_OR_NOT, {0, 1, 2}, SdpaScale::ABSENT, 8, 512, SdpaStats::NONE,
-    {}};
+const SweepAxes DECODE_AXES{DECODE_LENGTHS,
+                            {2, 8},
+                            CAUSAL_OR_NOT,
+                            {0, 1, 2},
+                            SdpaScale::ABSENT,
+                            8,
+                            640,
+                            SdpaStats::NONE,
+                            {}};
 // The concrete objects require baked scale, 1 <= Sq <= 16, and Skv >= 64.
 const SweepAxes GFX1250_DECODE_AXES{{{1, 64}, {1, 101}, {1, 512}, {1, 32768}, {16, 256}},
                                     {2, 8},
