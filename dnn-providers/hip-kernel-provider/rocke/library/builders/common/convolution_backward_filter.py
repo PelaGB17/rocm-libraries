@@ -27,8 +27,9 @@ fp16/bf16 activations, symmetric padding. Eight families are packaged:
   otherwise pick. A two-stage instance (``two_stage``) splits K into an f32
   scratch of ``ws_replicas`` dW-sized slabs per group instead of
   atomic-adding a packed 16-bit pair into dW, so it carries no dW-row parity
-  rule: it serves every problem its binary takes on which K splits at least
-  two ways and the scratch fits the i32 ABI -- exactly
+  rule: it serves every problem its binary takes for which the split-K
+  resolution offers a degree (gfx942's CK formula can resolve degree 1, still
+  launched through the scratch) and the scratch fits the i32 ABI -- exactly
   ``dispatch.grouped_convolution._admits``'s two-stage offer -- and its plan
   zeroes the scratch, launches the instance, then the Stage 2 fold.
 * **Direct** (``kernel_family`` 1), every one of rocKE's seven wgrad direct

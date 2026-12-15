@@ -29,8 +29,10 @@ is held to degree 1 regardless of the resolved shape (:func:`_wgrad_split_k`).
 A two-stage instance (``two_stage``) reduces its split-K slices into an f32
 scratch of ``ws_replicas`` dW-sized slabs instead of into dW, so it serves
 every shape its binary takes -- including the odd dW rows the packed 16-bit
-atomic cannot address -- whenever the scratch fits the i32 ABI and K splits at
-least two ways; a second kernel, ``direct_wgrad_ws_reduce``
+atomic cannot address -- whenever the scratch fits the i32 ABI and the split-K
+resolution offers it a degree (at least two under gfx950's fitted cost model;
+gfx942's CK formula can resolve degree 1, which still launches through the
+scratch); a second kernel, ``direct_wgrad_ws_reduce``
 (:func:`kernels.conv.direct_aot_jobs.wgrad_ws_reduce_identity`), folds the slabs
 into dW (:func:`_instance_helpers`).
 The folded direct families store one partial dW slot per block instead of an
@@ -1697,7 +1699,7 @@ def format_instance_list(lst: InstanceList) -> str:
 #: a hand-tuned family preference (e.g. the windowed depthwise kernel sorting
 #: first in its catalog) that label order does not reproduce, and
 #: re-deriving it needs fresh measurement this change does not make. wgrad's
-#: catalog (``instances_wgrad_v2.txt``) carries no such hand-tuned
+#: catalog (``gfx942_wgrad.json``) carries no such hand-tuned
 #: order of its own -- it is the output of a generation sweep, not a curated
 #: priority list -- so it defaults to the same unordered-set treatment as
 #: dgrad rather than inventing one.
