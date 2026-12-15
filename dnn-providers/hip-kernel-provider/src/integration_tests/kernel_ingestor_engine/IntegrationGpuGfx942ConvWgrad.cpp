@@ -46,9 +46,9 @@
 #include <nlohmann/json.hpp>
 
 #include "../IntegrationGraphVerificationHarness.hpp"
-#include "engines/kernel_ingestor_engine/packs/Gfx942ConvWgradGeometry.hpp"
 #include "IngestorIntegrationSupport.hpp"
 #include "ScopedPluginLogCapture.hpp"
+#include "engines/kernel_ingestor_engine/packs/Gfx942ConvWgradGeometry.hpp"
 
 // ---- hipkernel:Gfx942ConvWgradAot: the shipped wgrad catalog on the GPU ----
 //
@@ -383,7 +383,10 @@ struct JsonMetadata
     const nlohmann::json& fields;
     std::vector<std::string> strings;
 
-    explicit JsonMetadata(const nlohmann::json& f) : fields(f) {}
+    explicit JsonMetadata(const nlohmann::json& f)
+        : fields(f)
+    {
+    }
 
     std::optional<int64_t> intField(std::string_view name) const
     {
@@ -587,8 +590,9 @@ const WgradCatalog& shippedCatalog()
             kernel.dilationW = metadata.at("dilation_w").get<int64_t>();
             kernel.cpg = metadata.at("cpg").get<int64_t>();
             kernel.kpg = metadata.at("kpg").get<int64_t>();
-            kernel.instance = hip_kernel_provider::kernel_ingestor_engine::gfx942_conv_wgrad::
-                parseAotInstance(JsonMetadata(metadata));
+            kernel.instance
+                = hip_kernel_provider::kernel_ingestor_engine::gfx942_conv_wgrad::parseAotInstance(
+                    JsonMetadata(metadata));
             for(const auto& knob : ued.at("knobs"))
             {
                 const auto name = knob.get<std::string>();
@@ -1084,7 +1088,8 @@ TEST_P(IntegrationGpuGfx942ConvWgradAotCatalog, EveryAdmittedInstanceMatchesCpuR
     std::cout << "[ wgrad    ] " << variant.name << ": " << covered.size() << " of "
               << selectable.size() << " instances (" << helpers << " helper(s) excluded) ran, "
               << executions << " pinned executions checked against the CPU reference; "
-              << uncovered.size() << " instance(s) not reached by this representative graph "
+              << uncovered.size()
+              << " instance(s) not reached by this representative graph "
                  "set\n";
 }
 

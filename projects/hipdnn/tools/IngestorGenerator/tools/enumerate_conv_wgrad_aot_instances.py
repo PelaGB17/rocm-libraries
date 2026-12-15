@@ -176,12 +176,16 @@ def cast_identities(identity: dict) -> list:
 
     from benchmarks.common.kernel_cache import KernelIdentity
     from builders.common.convolution_backward_filter import CAST_WS_REPLICAS
-    from kernels.conv.direct_aot_jobs import wgrad_ws_reduce_identity as _ws_reduce_identity
+    from kernels.conv.direct_aot_jobs import (
+        wgrad_ws_reduce_identity as _ws_reduce_identity,
+    )
 
     if identity["direction"] != "direct_wgrad":
         return []
     ident = KernelIdentity.from_dict(identity)
-    cast = _ws_reduce_identity(ident.arch, ident.wave_size, CAST_WS_REPLICAS, ident.dtype_a)
+    cast = _ws_reduce_identity(
+        ident.arch, ident.wave_size, CAST_WS_REPLICAS, ident.dtype_a
+    )
     return [replace(cast, llvm_flavor=ident.llvm_flavor).to_dict()]
 
 

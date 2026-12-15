@@ -60,7 +60,8 @@ def _label(identity):
 def test_the_catalog_holds_both_dtypes_and_no_packed_atomic_split(catalog):
     """The gfx942 catalog is the cases_wgrad.txt fast-rank sweep's 1% cover, chosen per
     dtype (so the dtypes need not list the same kernels), and leaves out the one-stage
-    packed 16-bit atomic split-K binaries (split_k > 1 without two_stage) for accuracy."""
+    packed 16-bit atomic split-K binaries (split_k > 1 without two_stage) for accuracy.
+    """
     dtypes = {identity["dtype_a"] for identity in catalog}
     assert dtypes == set(tool.DTYPES)
     for identity in catalog:
